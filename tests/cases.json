@@ -8,6 +8,7 @@
     {"id": "FIXTURE-EMPTY", "kind": "host", "fixture": true,
      "run": {"type": "cargo-test", "filter": "no_such_test_exists_anywhere"}},
     {"id": "LAB-A3", "kind": "host", "run": {"type": "cargo-test", "filter": "lab_a3_"}},
-    {"id": "LAB-A4", "kind": "host", "run": {"type": "cargo-test", "filter": "lab_a4_"}}
+    {"id": "LAB-A4", "kind": "host", "run": {"type": "cargo-test", "filter": "lab_a4_"}},
+    {"id": "LAB-C5", "kind": "boot", "archs": ["x86_64", "aarch64"], "run": {"type": "builtin", "name": "lab-c5"}}
   ]
 }

@@ -15,6 +15,10 @@ pub fn dispatch(cmd: &str, rest: &[String]) -> Option<Exit> {
 }
 
 /// Run a built-in (boot) case.
-pub fn run_builtin(name: &str, _arch: Option<&str>) -> Outcome {
-    Outcome::Blocked(format!("built-in case `{name}` is not registered"))
+pub fn run_builtin(name: &str, arch: Option<&str>) -> Outcome {
+    let root = crate::repo::root();
+    match (name, arch) {
+        ("lab-c5", Some(a)) => crate::qemu::boot::lab_c5(&root, a),
+        _ => Outcome::Blocked(format!("built-in case `{name}` is not registered")),
+    }
 }

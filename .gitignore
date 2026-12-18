@@ -24,3 +24,4 @@ rustc-ice-*.txt
 #.idea/
 hw-aida64.xml
 hw-hwinfo.XML
+out/
