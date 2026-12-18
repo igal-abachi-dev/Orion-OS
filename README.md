@@ -62,3 +62,45 @@ with a modern desktop and installer , apps runs in wasm sandbox
 - **Built-In Claude Agent Integration:**
   - Native desktop/shell Claude assistant + right-click file/folder context actions ("Talk to Claude").
   - Spawns isolated WASI helper sub-agents granted *only* attenuated `Rights::READ` capabilities on selected files and a scoped UI window buffer (e.g., dynamically generating a live CSV chart viewer app without access to the rest of the filesystem or raw network).
+
+
+
+---
+
+
+ Orion OS still uses Quartz, a mostly safe Rust capability microkernel, with drivers, storage, networking, graphics, and agents in isolated user-space processes. plan.md chooses among alternatives in the blueprint and specifies how the system should behave. backlog.md turns those choices into implementation tasks and adds some stricter release dependencies. 
+ 
+ see Main blueprint · Plan · Backlog
+
+## What changed in the architecture
+
+| Area | Blueprint → plan and backlog |
+|---|---|
+| Boot and CPU support | The blueprint contains both an Arm-first proposal and a Limine hybrid UEFI/BIOS ISO proposal. The plan chooses x86-64 Q35 UEFI first, with an early parallel AArch64 QEMU track. Limine stays. Raw GPT/FAT32 becomes the reference image, and BIOS drops out of the initial profile. Quartz initially uses Limine’s parked CPU handoff and checked iretq returns. Manual INIT/SIPI or PSCI and the sysretq fast path can come later. |
+| Safe Rust and kernel boundaries | The blueprint’s safe-core goal becomes a crate boundary. quartz-core and quartz-abi forbid unsafe code. Platform entry, page tables, user copies, and context switching live in audited boundary crates. The 10–15k lines figure becomes a review budget. The plan specifies what firmware, Quartz, and individual trusted services must protect. |
+| Capabilities and ABI | The first 26 syscall numbers stay. ABI v0 proposes six additions: IommuUnmap, TaskStop, TaskWait, ClockRead, DeviceControl, and FaultReply. Stable v1 comes after cross-architecture tests. A CapId is a process-local slot plus generation, with typed rights and tracked derivation. Files, sockets, and sessions are user-space service objects accessed through endpoints that carry a kernel-verified caller identity. |
+| IPC and scheduling | Synchronous calls, shared rings, futexes, and preemption stay. The initial implementation uses four inline words, bounded capability transfers, explicit cancellation, and single-core priority queues before SMP. Direct thread handoff moves to a later benchmark. The plan uses bounded low-latency budgets for audio and input. Hard real-time claims require separate timing analysis. |
+| Driver isolation and your PC | Generic Intel/Realtek coverage gives way to actual targets: AQC107 Ethernet, AMD xHCI with the hub and Logitech receivers, NVMe/AHCI, and GOP output through the RTX 2070 SUPER. Driver restart now requires fencing DMA and interrupts, verifying reset, and reconnecting through a fresh endpoint. Devices that cannot be isolated remain unbound. AX200 Wi‑Fi and NVIDIA acceleration are separate driver projects. |
+| Storage and snapshots | The blueprint’s FAT32 + ext2 first becomes RAM VFS → OrionFS. FAT32 serves boot media, and ext2 becomes a read-only importer. OrionFS gets checksummed copy-on-write transactions and two durability barriers. Agent edits use a separate writable branch with a reviewed, atomic publish step. Filesystem branches, Git worktrees, and the kernel’s VmoClone have distinct semantics. |
+| Installer, login, and updates | The signed installer concept grows into a RAM-only live environment, explicit spare-disk selection, encrypted user data, offline recovery, and A/B system updates. The plan adds Argon2id login, wrapped recovery keys, a signed UEFI slot selector, authenticated system blocks, TUF update metadata, trial boot, and rollback. |
+| Desktop and apps | Software-first graphics was already in the blueprint. The backlog explicitly starts with a bounded copy on surface commit, plus focus isolation and a trusted attention key. tiny-skia is tested on the guest and Slint remains an evaluation. System software uses static ELF64. Third-party tools start with wasmi, a limited WASI interface, and a separate process per trust domain. POSIX and musl work starts with recompiled tools. Native Chromium, Wine, and existing binary compatibility remain separate projects. |
+| Networking and credentials | smoltcp and rustls stay. The plan adds destination-scoped DNS and sockets, revocation, and explicit clock and entropy checks. The offline vault still signs on behalf of clients. For bearer-token APIs, a separate provider credential service presents the token only to the verified TLS peer. Tor and WireGuard become optional profiles. |
+| Claude, Codex, and Chrome | The plan separates Orion’s app SDK, native HTTPS to Claude Messages and OpenAI Responses, and official agent runtimes on a paired, isolated host. Responses runs Orion’s tool loop. The Codex SDK runs actual Codex tasks. Chrome starts with a selection-based extension and Native Messaging on an existing OS. File access, upload, tool execution, and publishing each have their own permission decision. |
+
+## What moved out of the baseline
+
+- Semantic storage and generative UI. Directory-based files and conventional windows remain the foundation. Semantic search becomes an opt-in index, and a sandboxed chart viewer becomes the first dynamic UI example.
+- Kernel NPU scheduling and HPC storage. GPU and NPU policy moves to later user-space services. OpenZFS and RDMA drop out of the initial server architecture. The first server profile focuses on headless operation, workload isolation, updates, and restore.
+- Shared WASI hosting and kernel time-travel debugging. The shared host proposal gives way to process isolation per trust domain. Debugging uses bounded traces, symbolized panics, and replayable test fixtures. Full deterministic kernel replay has no implementation card.
+- Strong privacy claims. The RAM-only live mode remains. The blueprint’s zero-forensic-trace claim, default MAC randomization, and broad anti-fingerprinting guarantees are absent from the baseline. The plan documents residual risks for shared-kernel isolation and network privacy.
+
+## Where the backlog is stricter than the plan
+
+I added several gating decisions when writing the backlog. These affect what can count as complete.
+
+| Difference | Practical effect |
+|---|---|
+| AQC107 is mandatory for the named X570 preview. The plan allows a qualified add-in NIC as a fallback while AQC107 remains open. The backlog requires actual AQC107 traffic to close M11. Laptop and server qualification also depend on that M11 gate, so this one driver can delay all three tracks. X570 acceptance · Laptop gate · Server gate |  |
+| Offline agent work is coupled to networking. The plan allows mock workflows to begin after storage and desktop work. The backlog’s session broker depends on the vault and the HTTPS retry path, so the integrated local chart and mock patch inherit those prerequisites. Agent session |  |
+| The live M10 gate is broader. It requires Claude Messages, OpenAI Responses, official Codex, the Claude Agent SDK companion, and Chrome evidence. Arm sign-off repeats the paired-agent and live checks. That makes provider accounts and companion availability dependencies for full M10 closure. Live provider gate · Arm sign-off |  |
+| Some deferred features still lack cards. The plan mentions later HTTP/2 and a qualified fallback NIC. The backlog has an HTTP/1.1 task and AQC107 tasks, without dedicated follow-up cards for either. HTTP transport · Driver choices |  |
