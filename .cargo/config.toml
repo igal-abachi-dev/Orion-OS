@@ -1,0 +1,5 @@
+# `cargo xtask <command>` runs the repository's own build and test harness.
+# Keep this file minimal: Cargo applies it to every directory below the root,
+# including the read-only examples under more-ideas/.
+[alias]
+xtask = "run --quiet --locked --package xtask --"

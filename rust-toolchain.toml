@@ -1,0 +1,13 @@
+# LAB-A2: one pinned stable compiler for every host and guest build.
+# 1.100.0 is the compiler the plan's measurements were taken with.
+# Nightly is pinned separately, only for tooling that needs it (none yet).
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = [
+  "x86_64-unknown-none",
+  "x86_64-unknown-uefi",
+  "aarch64-unknown-none-softfloat",
+  "aarch64-unknown-uefi",
+]

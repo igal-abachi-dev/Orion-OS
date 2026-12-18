@@ -1,0 +1,36 @@
+# Orion OS production workspace (LAB-A1).
+#
+# Host tools and guest code live in separate build roots: `cargo xtask` builds
+# guest crates with an explicit --target and its own --target-dir, so host
+# features, allocator and panic settings cannot leak into guest builds.
+# `more-ideas/**` holds read-only reference examples with their own workspaces.
+[workspace]
+resolver = "3"
+members = ["xtask"]
+default-members = ["xtask"]
+exclude = ["more-ideas", "out", "target", "templates"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "BSD-3-Clause"
+publish = false
+
+# Shared lint policy (LAB-A3). Crates opt in with `[lints] workspace = true`.
+# Safe leaf crates additionally carry `#![forbid(unsafe_code)]` in their source,
+# which `cargo xtask layering` verifies.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
