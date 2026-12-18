@@ -101,16 +101,25 @@ const SKIP: &[&str] = &[
 ];
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    copy_filtered(from, to, SKIP)
+}
+
+fn copy_registry(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Cargo updates its locks and index even in offline mode. Preserve sparse index .cache files.
+    copy_filtered(&from.join("registry"), &to.join("registry"), &[])
+}
+
+fn copy_filtered(from: &Path, to: &Path, skip: &[&str]) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from)? {
         let e = e?;
         let name = e.file_name();
-        if SKIP.contains(&name.to_string_lossy().as_ref()) {
+        if skip.contains(&name.to_string_lossy().as_ref()) {
             continue;
         }
         let (src, dst) = (e.path(), to.join(&name));
         if src.is_dir() {
-            copy_tree(&src, &dst)?;
+            copy_filtered(&src, &dst, skip)?;
         } else {
             fs::copy(&src, &dst)?;
         }
@@ -161,7 +170,11 @@ pub fn run_entry(root: &Path, e: &Entry) -> Status {
     cmd.env("CARGO_TARGET_DIR", tmp.path().join("target"))
         .env("PYTHONDONTWRITEBYTECODE", "1");
     if let Some(h) = &e.cargo_home {
-        cmd.env("CARGO_HOME", root.join(h));
+        let private = tmp.path().join("cargo-home");
+        if let Err(err) = copy_registry(&root.join(h), &private) {
+            return Status::Unavailable(format!("cannot isolate registry: {err}"));
+        }
+        cmd.env("CARGO_HOME", private);
     }
     let out = match cmd.output() {
         Ok(o) => o,
@@ -194,6 +207,28 @@ pub fn report_path(root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lab_c3_reference_cargo_is_locked_and_cache_is_private() {
+        let dir = crate::tmp::TempDir::new("registry");
+        let from = dir.path().join("original");
+        let to = dir.path().join("private");
+        fs::create_dir_all(from.join("registry/index/.cache")).unwrap();
+        fs::write(from.join("registry/index/.cache/a"), b"a").unwrap();
+        copy_registry(&from, &to).unwrap();
+        fs::write(to.join("registry/index/.cache/a"), b"b").unwrap();
+        assert_eq!(
+            fs::read(from.join("registry/index/.cache/a")).unwrap(),
+            b"a"
+        );
+        for entry in load(&crate::repo::root())
+            .unwrap()
+            .iter()
+            .filter(|e| e.runner == "cargo")
+        {
+            assert!(entry.args.contains(&"--locked".into()));
+        }
+    }
 
     #[test]
     fn lab_c3_catalog_records_22_eight_and_four() {
