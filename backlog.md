@@ -8,7 +8,7 @@ This is the working issue register for [Orion OS and Quartz](plan.md). The [main
 
 ## Milestones
 
-**37 epics · 42 stories · 53 enablers · 347 implementation subtasks.** The combined v1 release depends on 321 subtasks, including its own sign-off. Another 26 cover extensions. Counts describe the initial breakdown. The status on each card is the living record.
+**37 epics · 42 stories · 54 enablers · 352 implementation subtasks.** The combined v1 release depends on 321 subtasks, including its own sign-off. Another 31 cover extensions and stretch goals such as AQC107. Counts describe the initial breakdown. The status on each card is the living record.
 
 | Plan | Closing subtask | Evidence required |
 |---|---|---|
@@ -20,13 +20,16 @@ This is the working issue register for [Orion OS and Quartz](plan.md). The [main
 | M5 | [FS-C4](#fs-c4) | A synced project survives cold boot, conflict and torn-root recovery. |
 | M6 | [DMA-B5](#dma-b5) · [ARM-C3](#arm-c3) | Separate x86 and Arm tests prove translation, teardown and processor isolation. |
 | M7 | [GUI-C5](#gui-c5) | A user signs in, switches windows, edits, locks and recovers focus. |
+| v0.1 | [AGT-B6](#agt-b6) | On top of M7, an offline mock patch is reviewed, then accepted or rejected without changing the base. |
 | M8 | [SET-C5](#set-c5) | A disposable machine installs, upgrades, rolls back and restores offline. |
 | M9 | [NET-C3](#net-c3) | Approved traffic succeeds while DNS, TLS and vault denials hold. |
 | M10 | [LINK-C6](#link-c6) · [PAR-A4](#par-a4) | Review and cancel agent work on x86, then repeat with Arm parity evidence. |
-| M11 | [LAN-C2](#lan-c2) | Signed physical X570 preview passes using spare storage and the actual wired NIC. |
+| M11 | [LAN-C2](#lan-c2) | Signed physical X570 preview passes using spare storage and a qualified 82574L NIC. |
 | M12 | [SHIP-C4](#ship-c4) | Desktop, laptop and server kits qualify independently, then close the combined release. |
 
 The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need their own qualifying image plus the [release kit](#ship-c3). A failed laptop qualification holds that SKU and the combined sign-off. A qualified desktop can still ship. No task in the two **Later** epics is a prerequisite for v1.
+
+**v0.1 is the first usable release.** It covers 119 subtasks and runs in a VM with synthetic data only, because DMA confinement, encrypted storage and verified boot arrive at M6 and M8. Install, A/B updates and recovery follow at M8.
 
 ### First sprint
 
@@ -37,7 +40,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | 3 | [LAB-B2](#lab-b2) then [LAB-B3](#lab-b3), alongside [LAB-C3](#lab-c3) | Host preflight, safe temporary media and reference checks. |
 | 4 | [LAB-C1](#lab-c1) through [LAB-C5](#lab-c5) as prerequisites clear | QMP supervision, mandatory CI and two observed firmware boots. |
 
-Next, pull the boot image, host ABI models and QEMU fixtures in parallel when their own prerequisites clear. [PC-A1](#pc-a1), [LAN-A1](#lan-a1) and [MOBPC-A1](#mobpc-a1) can surface hardware blockers early. Start [QA-A1](#qa-a1) as soon as the capability model exists. The index groups work by outcome. **Use the dependency links for execution order**, including links forward to another epic.
+**Until [IPC-C5](#ipc-c5) is Done, pull only its prerequisites** and the paper checks [PC-A1](#pc-a1), [LAN-A1](#lan-a1) and [MOBPC-A1](#mobpc-a1), which can surface hardware blockers early. Other cards wait even when their own prerequisites clear. Start [QA-A1](#qa-a1) as soon as [USER-A3](#user-a3) is Done, since M3 cannot close without it. The index groups work by outcome. **Use the dependency links for execution order**, including links forward to another epic.
 
 ## Epic index
 
@@ -48,7 +51,7 @@ Next, pull the boot image, host ABI models and QEMU fixtures in parallel when th
 | [BOOT · From UEFI to Quartz on Q35](#boot) | M1 | [BOOT-A](#boot-a) · [BOOT-B](#boot-b) · [BOOT-C](#boot-c) | 13 |
 | [MEM · Address spaces and the object ABI](#mem) | M2 | [MEM-A](#mem-a) · [MEM-B](#mem-b) · [MEM-C](#mem-c) | 10 |
 | [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) | 11 |
-| [IPC · Scheduling, IPC and service recovery](#ipc) | M3 | [IPC-A](#ipc-a) · [IPC-B](#ipc-b) · [IPC-C](#ipc-c) | 12 |
+| [IPC · Scheduling, IPC and service recovery](#ipc) | M3 | [IPC-A](#ipc-a) · [IPC-B](#ipc-b) · [IPC-C](#ipc-c) | 13 |
 | [BUS · Supervised drivers and virtual devices](#bus) | M4 | [BUS-A](#bus-a) · [BUS-B](#bus-b) · [BUS-C](#bus-c) | 10 |
 | [CON · An interactive RAM workstation](#con) | M4 | [CON-A](#con-a) · [CON-B](#con-b) · [CON-C](#con-c) | 9 |
 | [FS · Persistent OrionFS and project snapshots](#fs) | M5 | [FS-A](#fs-a) · [FS-B](#fs-b) · [FS-C](#fs-c) | 12 |
@@ -62,21 +65,21 @@ Next, pull the boot image, host ABI models and QEMU fixtures in parallel when th
 | [NET · Scoped sockets and trustworthy transport](#net) | M9 | [NET-A](#net-a) · [NET-B](#net-b) · [NET-C](#net-c) | 10 |
 | [APP · Native packages and sandboxed apps](#app) | M10 | [APP-A](#app-a) · [APP-B](#app-b) | 8 |
 | [API · Native streaming SDK and provider adapters](#api) | M10 | [API-A](#api-a) · [API-B](#api-b) | 8 |
-| [AGT · Reviewed actions from Files, shell and Assistant](#agt) | M10 | [AGT-A](#agt-a) · [AGT-B](#agt-b) | 9 |
+| [AGT · Reviewed actions from Files, shell and Assistant](#agt) | M10 | [AGT-A](#agt-a) · [AGT-B](#agt-b) | 11 |
 | [LINK · Codex, Claude and browser companions](#link) | M10 | [LINK-A](#link-a) · [LINK-B](#link-b) · [LINK-C](#link-c) | 12 |
 | [PAR · Finish Arm emulator parity](#par) | M7–M10 | [PAR-A](#par-a) | 4 |
 | [PC · Safe X570 hardware discovery](#pc) | M11 | [PC-A](#pc-a) · [PC-B](#pc-b) | 6 |
 | [USB · Native USB keyboard and pointer](#usb) | M11 | [USB-A](#usb-a) · [USB-B](#usb-b) | 7 |
 | [DISK · Native storage controllers](#disk) | M11 | [DISK-A](#disk-a) · [DISK-B](#disk-b) · [DISK-C](#disk-c) | 8 |
 | [SCALE · Scale persistent storage beyond test images](#scale) | M11 | [SCALE-A](#scale-a) | 5 |
-| [LAN · AQC107 wired networking and hardware preview](#lan) | M11 | [LAN-A](#lan-a) · [LAN-B](#lan-b) · [LAN-C](#lan-c) | 9 |
+| [LAN · Wired networking and hardware preview](#lan) | M11 | [LAN-A](#lan-a) · [LAN-B](#lan-b) · [LAN-C](#lan-c) · [LAN-D](#lan-d) | 11 |
 | [OPS · Service tooling and observability](#ops) | M12 | [OPS-A](#ops-a) · [OPS-B](#ops-b) | 6 |
 | [DESK · An accessible everyday desktop](#desk) | M12 | [DESK-A](#desk-a) · [DESK-B](#desk-b) · [DESK-C](#desk-c) | 12 |
 | [MEDIA · Sound, playback and calls](#media) | M12 | [MEDIA-A](#media-a) · [MEDIA-B](#media-b) | 7 |
 | [MOVE · Migration and software compatibility](#move) | M12 | [MOVE-A](#move-a) · [MOVE-B](#move-b) · [MOVE-C](#move-c) | 11 |
 | [MOBPC · Qualify a specific UEFI laptop](#mobpc) | M12 | [MOBPC-A](#mobpc-a) · [MOBPC-B](#mobpc-b) · [MOBPC-C](#mobpc-c) | 11 |
 | [SRV · An independently usable headless server](#srv) | M12 | [SRV-A](#srv-a) · [SRV-B](#srv-b) · [SRV-C](#srv-c) | 9 |
-| [QA · Continuous verification and ABI stability](#qa) | M12 | [QA-A](#qa-a) · [QA-B](#qa-b) | 8 |
+| [QA · Continuous verification and ABI stability](#qa) | M3–M12 | [QA-A](#qa-a) · [QA-B](#qa-b) | 8 |
 | [SHIP · Integrate and publish a recoverable release](#ship) | M12 | [SHIP-A](#ship-a) · [SHIP-B](#ship-b) · [SHIP-C](#ship-c) | 10 |
 | [EVOLVE · Extend the platform after v1](#evolve) | Later | [EVOLVE-A](#evolve-a) · [EVOLVE-B](#evolve-b) · [EVOLVE-C](#evolve-c) | 15 |
 | [PHONE · Move from virtual Arm to mobile devices](#phone) | Later | [PHONE-A](#phone-a) · [PHONE-B](#phone-b) · [PHONE-C](#phone-c) | 11 |
@@ -122,7 +125,7 @@ for ($i = $start; $i -lt $lines.Count; $i++) {
 
 ## Eligible work
 
-This read-only PowerShell query lists Ready and Backlog cards whose recorded prerequisites are all Done. Check equipment, authorization and available capacity before claiming one. Keep the status and dependency line in the same format when editing. At kickoff the expected result is LAB-A1 and LAB-B1. When LAB-A1 is Done, LAB-A2 and LAB-A3 become eligible.
+This read-only PowerShell query lists Ready and Backlog cards whose recorded prerequisites are all Done. Check equipment, authorization and available capacity before claiming one. Until IPC-C5 is Done, also apply the limit under [First sprint](#first-sprint). Keep the status and dependency line in the same format when editing. At kickoff the expected result is LAB-A1 and LAB-B1. When LAB-A1 is Done, LAB-A2 and LAB-A3 become eligible.
 
 ```powershell
 $cards = [ordered]@{}
@@ -1004,12 +1007,22 @@ A client can revoke a running server’s data access and reconnect after a crash
 <a id="ipc-c5"></a>
 #### IPC-C5 · Prove two-process recovery
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B4](#ipc-b4), [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4), [RIG-A5](#rig-a5)
+**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B4](#ipc-b4), [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4), [RIG-A5](#rig-a5), [IPC-C6](#ipc-c6), [QA-A1](#qa-a1)
 
 - **Description** Close M3 with the plan’s opening demonstration.
 - **How to implement** Transfer a read-only VMO, verify denied write and disk access, revoke while waiting, kill the server and reconnect. Check budgets and emit [QZ:IPC].
 - **Acceptance criteria** The guest completes in bounded time, a missing negative check fails the harness and all temporary grants are gone.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C5`
+
+<a id="ipc-c6"></a>
+#### IPC-C6 · Stress revocation and restart
+
+**Priority** P0 · **Status** Backlog · **Depends on** [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4)
+
+- **Description** Show that revocation and recovery hold under load, beyond one scripted pass.
+- **How to implement** Run several clients on the preemptive single-core scheduler. Over at least 1,000 seeded rounds, revoke access and kill the server at varied points while grants, calls and waits are in flight. Time each kill to the first successful call on the new endpoint. Cross-CPU races belong to [SMP-A3](#smp-a3) and [SMP-B4](#smp-b4).
+- **Acceptance criteria** After each revoke, the old handle, its descendants, queued transfers, shared mappings and futex aliases are all denied while a sibling still works. Object and page budgets return to baseline. The reconnect time distribution is recorded and later runs fail beyond the bound set from the first baseline. Removing the unmap step or the generation check makes the case fail.
+- **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C6`
 
 <a id="bus"></a>
 ## Epic BUS · Supervised drivers and virtual devices
@@ -1394,7 +1407,7 @@ Each CPU owns initialization state before sharing the scheduler. **Work area** `
 <a id="smp-a1"></a>
 #### SMP-A1 · Make ownership transitions concurrent
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-C5](#ipc-c5)
+**Priority** P0 · **Status** Backlog · **Depends on** [IPC-C5](#ipc-c5), [QA-A2](#qa-a2)
 
 - **Description** Specify lock order and CPU-local state.
 - **How to implement** Start with a bounded kernel lock, per-CPU trap stacks and interrupt masking guards. Model lock acquisition, nested interrupts and exits with a fake HAL.
@@ -2347,8 +2360,8 @@ Untrusted tools cannot escape the authority and resources granted for a run. **W
 **Priority** P0 · **Status** Backlog · **Depends on** [APP-B2](#app-b2), [CON-C1](#con-c1), [GUI-A3](#gui-a3)
 
 - **Description** Make selected files and a single drawing surface useful.
-- **How to implement** Implement explicit Preview 1 imports for bounded I/O, preopened descriptors and monotonic time. Check guest ranges before copying. Isolate drawing in a versioned custom interface.
-- **Acceptance criteria** A signed viewer reads a chosen file. Missing preopens, forged descriptors, out-of-bounds memory, sibling files and sockets are denied.
+- **How to implement** Implement explicit Preview 1 imports for bounded I/O, preopened descriptors and monotonic time. Check guest ranges before copying. Back each descriptor with one handle held by the runner and add no second permission table. Isolate drawing in a versioned custom interface.
+- **Acceptance criteria** A signed viewer reads a chosen file. Missing preopens, forged descriptors, out-of-bounds memory, sibling files and sockets are denied. The same denial fixtures return the same errors from a native client and a Wasm client.
 - **Check** `cargo xtask test-boot --arch x86_64 --case APP-B3`
 
 <a id="app-b4"></a>
@@ -2506,6 +2519,16 @@ An untrusted model can propose actions without gaining authority. **Work area** 
 - **Acceptance criteria** Nested budgets cannot exceed the parent. Lock prevents late execution and an audit scan finds no raw prompt, attachment or key.
 - **Check** `cargo xtask test-boot --arch x86_64 --case AGT-A4`
 
+<a id="agt-a5"></a>
+#### AGT-A5 · Make the decision log tamper-evident
+
+**Priority** P1 · **Status** Backlog · **Depends on** [AGT-A4](#agt-a4)
+
+- **Description** Let a user detect later edits to the record of agent activity.
+- **How to implement** Append encrypted records for each grant, branch path touched and publish decision. Include the previous record’s hash in each one and anchor the chain head in the vault. Show verification status in the job history.
+- **Acceptance criteria** Editing, dropping, reordering or truncating records is detected. A normal restart verifies cleanly and no prompt, file content or key appears. Documentation states that a compromised kernel or vault is outside this guarantee.
+- **Check** `cargo xtask test-boot --arch x86_64 --case AGT-A5`
+
 <a id="agt-b"></a>
 ### AGT-B · Story · Produce a chart or a reviewed code change
 
@@ -2528,16 +2551,16 @@ A user can safely get useful work from untrusted input. **Work area** `user/tool
 
 - **Description** Run edits and tests without touching the actual checkout.
 - **How to implement** Create a disposable project head with secret and hook exclusions, limited writable paths and explicit read-only tools. Launch approved test executables using argument arrays, clean environment and bounded output.
-- **Acceptance criteria** A passing and failing test are reported. A hook, undeclared program or path escape cannot mutate the base tree.
+- **Acceptance criteria** A passing and failing test are reported. A hook, undeclared program or path escape cannot mutate the base tree. Unrelated processes cannot list or open the branch.
 - **Check** `cargo xtask test-boot --arch x86_64 --case AGT-B2`
 
 <a id="agt-b3"></a>
 #### AGT-B3 · Review and publish selected changes
 
-**Priority** P0 · **Status** Backlog · **Depends on** [AGT-B2](#agt-b2)
+**Priority** P0 · **Status** Backlog · **Depends on** [AGT-B2](#agt-b2), [AGT-A5](#agt-a5), [AGT-B6](#agt-b6)
 
 - **Description** Protect against changes between review and commit.
-- **How to implement** Show file diffs, deletes, binary and mode changes. Bind selected changes to an approved digest and both generations. Use one VFS transaction for apply or drop the branch on discard.
+- **How to implement** Extend the isolated reviewer from [AGT-B6](#agt-b6) to show file diffs, deletes, binary and mode changes. Bind selected changes to an approved digest and both generations. Use one VFS transaction for apply or drop the branch on discard.
 - **Acceptance criteria** A subset applies atomically. Concurrent edits, reordered proposals, denied changes and cancellation leave the base unchanged.
 - **Check** `cargo xtask test-boot --arch x86_64 --case AGT-B3`
 
@@ -2560,6 +2583,16 @@ A user can safely get useful work from untrusted input. **Work area** `user/tool
 - **How to implement** Connect a desktop window, Files selection and shell command to the same SDK. Show provider, mode, context, costs, status, cancellation and review. Provide an honest offline fixture mode and a switch to disable all agent services.
 - **Acceptance criteria** All three surfaces complete a local chart and a mock reviewed patch. Denial or disconnection preserves edits and cannot silently change provider.
 - **Check** `cargo xtask test-boot --arch x86_64 --case AGT-B5`
+
+<a id="agt-b6"></a>
+#### AGT-B6 · Review an offline mock patch
+
+**Priority** P0 · **Status** Backlog · **Depends on** [GUI-C5](#gui-c5), [AGT-A2](#agt-a2), [API-A4](#api-a4), [FS-C3](#fs-c3)
+
+- **Description** Close v0.1 with a complete reviewed edit that needs no network or vault.
+- **How to implement** Place a recorded mock proposal on a private branch. Run the diff reviewer as its own process with read-only handles to both pinned heads and one surface. Have trusted UI issue the receipt and a separate service holding the publish grant apply it. Run no provider call, Wasm module or project command.
+- **Acceptance criteria** Accept publishes exactly the reviewed digest. Reject, a changed base, self-approval by the coordinator and a write by the reviewer leave the base unchanged. No other process can list or open the branch before acceptance. Evidence is labelled mock and uses synthetic data only.
+- **Check** `cargo xtask test-boot --arch x86_64 --case AGT-B6`
 
 <a id="link"></a>
 ## Epic LINK · Codex, Claude and browser companions
@@ -2777,7 +2810,7 @@ Physical tests begin with a supported recovery path and no writable home disks. 
 **Priority** P0 · **Status** Backlog · **Depends on** [PC-A1](#pc-a1)
 
 - **Description** Avoid depending on nonexistent hardware or firmware permissions.
-- **How to implement** Document approved owner trust path, recovery media, test machine, spare disk, wired input, known network peer and emergency stop criteria. Identify missing resources explicitly.
+- **How to implement** Document approved owner trust path, recovery media, test machine, spare disk, an 82574L add-in NIC, wired input, known network peer and emergency stop criteria. Identify missing resources explicitly.
 - **Acceptance criteria** A checklist distinguishes physical work from emulation. Both existing disks and the Windows ESP are protected. Unavailable resources have an owner and next step.
 - **Check** Review
 
@@ -3072,7 +3105,7 @@ Available storage grows without a full-memory walk at every normal mount. **Work
 - **Check** `cargo xtask test-boot --arch x86_64 --case SCALE-A5`
 
 <a id="lan"></a>
-## Epic LAN · AQC107 wired networking and hardware preview
+## Epic LAN · Wired networking and hardware preview
 
 **Target** M11 · [Plan · Reference desktop and bring up order](plan.md#reference-desktop-and-bring-up-order) · [Blueprint lines 965–977](main-blueprint.md#L965-L977) · [Index](#epic-index)
 
@@ -3084,9 +3117,9 @@ Drivers receive only a verified matching firmware asset. **Work area** `user/pla
 <a id="lan-a1"></a>
 #### LAN-A1 · Qualify the AQC107 revision
 
-**Priority** P0 · **Status** Backlog · **Depends on** [PC-A1](#pc-a1)
+**Priority** P2 · **Status** Backlog · **Depends on** [PC-A1](#pc-a1)
 
-- **Description** Resolve the largest PC-specific dependency early.
+- **Description** Decide early whether the on-board NIC is feasible.
 - **How to implement** Identify usable register, descriptor, mailbox and reset documentation for 1d6a:07b1 rev 02. Document permitted firmware acquisition, versions, notices, hardware access and unsupported features.
 - **Acceptance criteria** A reviewer can trace each planned operation to evidence. Missing documentation or rights block that implementation and a fallback cannot count as AQC107.
 - **Check** Review
@@ -3094,7 +3127,7 @@ Drivers receive only a verified matching firmware asset. **Work area** `user/pla
 <a id="lan-a2"></a>
 #### LAN-A2 · Build a firmware catalog
 
-**Priority** P0 · **Status** Backlog · **Depends on** [TRUST-A1](#trust-a1), [PC-A1](#pc-a1)
+**Priority** P1 · **Status** Backlog · **Depends on** [TRUST-A1](#trust-a1), [PC-A1](#pc-a1)
 
 - **Description** Bind a device identity to an approved signed asset.
 - **How to implement** Index model, revision range, version, digest, source and redistribution state. Support firmware already resident on the device without reflashing.
@@ -3104,7 +3137,7 @@ Drivers receive only a verified matching firmware asset. **Work area** `user/pla
 <a id="lan-a3"></a>
 #### LAN-A3 · Serve firmware through a narrow process
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAN-A2](#lan-a2), [BUS-A2](#bus-a2)
+**Priority** P1 · **Status** Backlog · **Depends on** [LAN-A2](#lan-a2), [BUS-A2](#bus-a2)
 
 - **Description** Remove general filesystem access from drivers.
 - **How to implement** Give the loader a verified package view and device-specific request badges. Return immutable VMOs only after matching and checking the digest.
@@ -3112,14 +3145,14 @@ Drivers receive only a verified matching firmware asset. **Work area** `user/pla
 - **Check** `cargo xtask test-boot --arch x86_64 --case LAN-A3`
 
 <a id="lan-b"></a>
-### LAN-B · Enabler · Bring up the physical NIC
+### LAN-B · Enabler · Bring up the on-board AQC107
 
-Wired traffic crosses the reported controller under the same isolation policy. **Work area** `user/drivers/aqc107/`, `tests/hardware/ethernet/`
+Stretch goal. Wired traffic crosses the reported controller under the same isolation policy. No release gate depends on it. M11 uses [LAN-D](#lan-d). **Work area** `user/drivers/aqc107/`, `tests/hardware/ethernet/`
 
 <a id="lan-b1"></a>
 #### LAN-B1 · Model descriptors and mailbox states
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAN-A1](#lan-a1), [NET-A1](#net-a1)
+**Priority** P2 · **Status** Backlog · **Depends on** [LAN-A1](#lan-a1), [NET-A1](#net-a1)
 
 - **Description** Validate the control path before touching hardware.
 - **How to implement** Encode the documented descriptors, reset, firmware-ready and link states with bounded timeouts. Simulate wrap, completion ordering and loss of carrier.
@@ -3129,7 +3162,7 @@ Wired traffic crosses the reported controller under the same isolation policy. *
 <a id="lan-b2"></a>
 #### LAN-B2 · Read firmware and negotiate link
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAN-B1](#lan-b1), [LAN-A3](#lan-a3), [PC-B3](#pc-b3)
+**Priority** P2 · **Status** Backlog · **Depends on** [LAN-B1](#lan-b1), [LAN-A3](#lan-a3), [PC-B3](#pc-b3)
 
 - **Description** Attach the actual controller without enabling offloads.
 - **How to implement** Acquire approved MMIO and interrupt leases. Confirm firmware compatibility, initialize the documented control path and observe carrier on an isolated test switch.
@@ -3139,7 +3172,7 @@ Wired traffic crosses the reported controller under the same isolation policy. *
 <a id="lan-b3"></a>
 #### LAN-B3 · Implement one RX and TX queue
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAN-B2](#lan-b2)
+**Priority** P2 · **Status** Backlog · **Depends on** [LAN-B2](#lan-b2)
 
 - **Description** Exchange test frames through the IOMMU.
 - **How to implement** Post pinned receive buffers, publish transmit descriptors, handle completions and MSI-X and return ownership to the shared network protocol. Keep offloads disabled.
@@ -3149,7 +3182,7 @@ Wired traffic crosses the reported controller under the same isolation policy. *
 <a id="lan-b4"></a>
 #### LAN-B4 · Recover the network stack on link changes
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAN-B3](#lan-b3), [NET-C3](#net-c3)
+**Priority** P2 · **Status** Backlog · **Depends on** [LAN-B3](#lan-b3), [NET-C3](#net-c3)
 
 - **Description** Qualify DHCP, name resolution and secure traffic.
 - **How to implement** Bind sys-net to this driver, test a local TLS peer then disconnect, reconnect and restart the driver while transferring verified files.
@@ -3164,7 +3197,7 @@ A desktop user can install, work, recover and use supervised agents on a spare d
 <a id="lan-c1"></a>
 #### LAN-C1 · Install and recover on the spare
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USB-B3](#usb-b3), [DISK-C2](#disk-c2), [LAN-B4](#lan-b4), [SET-C5](#set-c5), [SCALE-A5](#scale-a5)
+**Priority** P0 · **Status** Backlog · **Depends on** [USB-B3](#usb-b3), [DISK-C2](#disk-c2), [LAN-D2](#lan-d2), [SET-C5](#set-c5), [SCALE-A5](#scale-a5)
 
 - **Description** Join physical boot, input, storage and network.
 - **How to implement** Verify signed media and target identity again. Install with local confirmation, remove media, log in offline, save a note, reboot, fail an update and restore a separate backup.
@@ -3178,7 +3211,32 @@ A desktop user can install, work, recover and use supervised agents on a spare d
 
 - **Description** Close M11 with recorded physical evidence.
 - **How to implement** Exercise the assistant through the wired gateway with a synthetic authorized job, reject one change, approve another and repeat offline login. Record board, firmware and per-device status.
-- **Acceptance criteria** A physical transcript covers actual input, AQC107 traffic, restored files and approved diff. Fallback NIC, simulated input or VM-only evidence leaves this preview open.
+- **Acceptance criteria** A physical transcript covers actual input, traffic through the named 82574L, restored files and approved diff. An unqualified NIC, simulated input or VM-only evidence leaves this preview open. Report AQC107 separately as untested, partial or qualified.
+- **Check** Hardware
+
+<a id="lan-d"></a>
+### LAN-D · Enabler · Bring up the gate NIC
+
+One documented adapter carries the M11 wired evidence and can be tested in QEMU first. **Work area** `user/drivers/e1000e/`, `docs/hardware/82574l/`, `tests/hardware/ethernet/`
+
+<a id="lan-d1"></a>
+#### LAN-D1 · Drive the emulated 82574L
+
+**Priority** P0 · **Status** Backlog · **Depends on** [NET-A1](#net-a1), [DMA-B5](#dma-b5)
+
+- **Description** Finish the driver in a VM before any card is installed.
+- **How to implement** Record the datasheet revision used. Bind only `8086:10d3`. Implement bounded reset, link status, one RX and one TX queue, interrupts and driver restart behind the shared network protocol. Use QEMU’s `e1000e` device with translated DMA and keep offloads disabled.
+- **Acceptance criteria** A controlled peer confirms exact frames in both directions across ring wrap. Short, oversized and timed-out completions do not leak pins. An out-of-range DMA faults, a restart under load recovers and any other device ID stays unbound.
+- **Check** `cargo xtask test-boot --arch x86_64 --case LAN-D1`
+
+<a id="lan-d2"></a>
+#### LAN-D2 · Qualify the 82574L on the X570
+
+**Priority** P0 · **Status** Backlog · **Depends on** [LAN-D1](#lan-d1), [PC-B3](#pc-b3), [NET-C3](#net-c3)
+
+- **Description** Provide the wired path for the hardware preview.
+- **How to implement** Use the adapter listed in [PC-A2](#pc-a2) after the owner approves and installs it. Confirm revision and isolation group, then test DHCP, name resolution and a local TLS peer on an isolated switch. Disconnect, reconnect and restart the driver during verified transfers.
+- **Acceptance criteria** Checksums survive sustained transfers. Link loss releases grants and DHCP obtains a fresh lease. An ambiguous isolation group leaves the adapter unbound and this card open.
 - **Check** Hardware
 
 <a id="ops"></a>
@@ -3854,7 +3912,7 @@ A failed release can be recovered without graphical access. **Work area** `user/
 <a id="qa"></a>
 ## Epic QA · Continuous verification and ABI stability
 
-**Target** M12 · [Plan · Verification and release](plan.md#verification-and-release) · [Blueprint lines 1753–1853](main-blueprint.md#L1753-L1853) · [Index](#epic-index)
+**Target** M3–M12 · [Plan · Verification and release](plan.md#verification-and-release) · [Blueprint lines 1753–1853](main-blueprint.md#L1753-L1853) · [Index](#epic-index)
 
 <a id="qa-a"></a>
 ### QA-A · Enabler · Exercise the kernel continuously
