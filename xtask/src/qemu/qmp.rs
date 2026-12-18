@@ -367,6 +367,9 @@ impl Qmp {
                 Ok(Item::Msg(m)) => {
                     if m.get("event").is_some() {
                         self.seen_events.push(m.clone());
+                        if accept(&m) {
+                            return Ok(m);
+                        }
                         self.events.push_back(m);
                     } else if accept(&m) {
                         return Ok(m);
@@ -471,15 +474,11 @@ impl Qmp {
     pub fn wait_event(&mut self, name: &str, timeout: Duration) -> Result<Value, QmpError> {
         let deadline = Instant::now() + timeout;
         let what = format!("event {name}");
-        loop {
-            if let Some(pos) = self.events.iter().position(|e| e["event"] == name) {
-                return Ok(self.events.remove(pos).unwrap_or(Value::Null));
-            }
-            // Events are queued inside `recv_until`; anything else is unexpected here.
-            if let Err(e) = self.recv_until(deadline, &what, timeout, |_| false) {
-                return Err(self.fail(e));
-            }
+        if let Some(pos) = self.events.iter().position(|e| e["event"] == name) {
+            return Ok(self.events.remove(pos).unwrap_or(Value::Null));
         }
+        self.recv_until(deadline, &what, timeout, |m| m["event"] == name)
+            .map_err(|e| self.fail(e))
     }
 
     /// Every event observed so far, in arrival order.
