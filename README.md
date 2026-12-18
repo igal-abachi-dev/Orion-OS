@@ -5,7 +5,17 @@ with a modern desktop and installer , apps runs in wasm sandbox
 ---
  **Orion-OS**  a modern, zero-trust, capability-based microkernel OS written in **Rust** (`#![no_std]`), designed to boot on both QEMU and real UEFI laptops (`x86_64`, arch-abstracted for `aarch64`), run isolated Ring 3 drivers and a Copy-on-Write (CoW) filesystem, render a graphical desktop compositor with login/installer, and host autonomous AI agents (Claude/Codex) inside strict capability-scoped sandboxes.
 
+
 ---
+
+## 1. Core Components 
+- Quartz — capability-based Rust microkernel, memory management, IPC, SMP scheduling and hardware isolation.
+- Boot and drivers — x86-64 and ARM64 QEMU, UEFI, NVMe, USB, networking and your specific X570 hardware.
+- OrionFS — persistent CoW storage, snapshots and crash recovery.
+- Desktop — graphical installer, login, compositor, applications and updates.
+- Claude and Codex — native HTTPS SDK, sandboxed agents, Chrome integration and permission controls.
+- Long-term roadmap — desktop migration(from windows 10/11,linux/macOs), and support for: servers/hpc, laptops(and touch) and mobile devices.
+
 
 ## 2. Core Architectural Principles 
 1. **Strict Privilege Separation:**
