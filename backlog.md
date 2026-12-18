@@ -190,7 +190,7 @@ A contributor can build the real tree independently of the examples. **Work area
 <a id="lab-a1"></a>
 #### LAB-A1 · Create the Cargo workspace
 
-**Priority** P0 · **Status** In review · **Depends on** None
+**Priority** P0 · **Status** Done · **Depends on** None
 
 - **Description** Give host tools and guest code separate build roots.
 - **How to implement** Create root Cargo.toml with resolver 3, edition 2024 and explicit members starting with xtask. Add xtask/Cargo.toml and src/main.rs with a dependency-free help command. Add the alias in .cargo/config.toml, generate Cargo.lock and exclude more-ideas and all generated trees.
@@ -199,11 +199,12 @@ A contributor can build the real tree independently of the examples. **Work area
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A1` (3 tests); `cargo metadata --locked --no-deps` lists only `xtask`; `cargo xtask bogus` exits 2. Deviation: `xtask` already depends on `sha2`, `serde_json`, `getrandom` and `ed25519-dalek` for later M0 cards; `help` itself needs neither them nor QEMU.
+- **Evidence** e834a0e clean · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-A1` · Independent review passed, 3 tests · `out/evidence/review/LAB-A1.txt`
 
 <a id="lab-a2"></a>
 #### LAB-A2 · Pin the compiler and target matrix
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-A1](#lab-a1)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-A1](#lab-a1)
 
 - **Description** Make the compiler choice reproducible on Windows and CI.
 - **How to implement** Pin the plan’s tested stable compiler with rustfmt and Clippy. Document the Windows host, x86_64-unknown-none, aarch64-unknown-none-softfloat and both UEFI targets. Add a target preflight to xtask and document the missing-target setup.
@@ -212,11 +213,12 @@ A contributor can build the real tree independently of the examples. **Work area
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A2` (6 tests); `cargo xtask doctor` reports the pin and all four targets; a pin missing a target and a missing Arm library produce actionable diagnostics. Quickstart: `docs/lab.md`.
+- **Evidence** e834a0e clean · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-A2` · Independent review passed, 6 tests · `out/evidence/review/LAB-A2.txt`
 
 <a id="lab-a3"></a>
 #### LAB-A3 · Set safety and layering checks
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-A1](#lab-a1)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-A1](#lab-a1)
 
 - **Description** Prevent accidental unsafe or host dependencies in Quartz.
 - **How to implement** Define workspace lint policy, a no_std leaf crate template and an allowed dependency graph. Check target-specific cargo metadata and track unsafe crates separately.
@@ -225,11 +227,12 @@ A contributor can build the real tree independently of the examples. **Work area
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A3` (11 tests): std import and unsafe in a safe leaf fail, audited HAL fixture passes, real workspace clean; `cargo xtask layering` ok. Template: `templates/safe-leaf/`.
+- **Evidence** e834a0e clean · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-A3` · Independent review passed, 11 tests · `out/evidence/review/LAB-A3.txt`
 
 <a id="lab-a4"></a>
 #### LAB-A4 · Dispatch builds and named tests
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-A2](#lab-a2), [LAB-A3](#lab-a3)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-A2](#lab-a2), [LAB-A3](#lab-a3)
 
 - **Description** Give every later card a stable test selector.
 - **How to implement** Add doctor, build, test-host and test-boot with explicit package, target, profile and output paths. Resolve --case IDs from a checked manifest. Permit a case to name an existing test or script. Forward failures and reject unknown or empty selections.
@@ -238,6 +241,7 @@ A contributor can build the real tree independently of the examples. **Work area
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A4` (11 tests). FIXTURE-PASS exit 0, FIXTURE-FAIL exit 1, FIXTURE-EMPTY exit 4, unknown case exit 3, paths with spaces covered. Manifest: `tests/cases.json`.
+- **Evidence** e834a0e clean · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-A4` · Independent review passed, 11 tests · `out/evidence/review/LAB-A4.txt`
 
 <a id="lab-b"></a>
 ### LAB-B · Enabler · Inventory build inputs
@@ -247,7 +251,7 @@ A clean checkout reports precisely what is missing without trusting a stale cach
 <a id="lab-b1"></a>
 #### LAB-B1 · Record input provenance
 
-**Priority** P0 · **Status** In review · **Depends on** None
+**Priority** P0 · **Status** Done · **Depends on** None
 
 - **Description** Separate reference implementations from redistributable inputs.
 - **How to implement** Inventory root and example licenses, firmware, Limine, fonts and future vendored code. Define source, version, hash, notices and approval fields in docs/decisions/inputs.md.
@@ -256,11 +260,12 @@ A clean checkout reports precisely what is missing without trusting a stale cach
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. Review `docs/decisions/inputs.md`: record fields, five review states, every initial artifact has a state; os1/os2-os4 and hardware reports are blocked; no hardware report content in any manifest.
+- **Evidence** e834a0e clean · Windows 11, Rust 1.100.0 · `Get-Content docs/decisions/inputs.md,profiles/lab/inputs.json` · Independent review passed, provenance and approval states checked · `out/evidence/review/LAB-B1.txt`
 
 <a id="lab-b2"></a>
 #### LAB-B2 · Resolve tools and immutable inputs
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-A4](#lab-a4), [LAB-B1](#lab-b1)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-A4](#lab-a4), [LAB-B1](#lab-b1)
 
 - **Description** Pin QEMU, loader and firmware identities.
 - **How to implement** Prefer explicit paths then the Windows locations in the plan. Verify image sizes and SHA-256 against reviewed pairs, including the local x86 vars exception. Never silently download or mix builds.
@@ -269,11 +274,12 @@ A clean checkout reports precisely what is missing without trusting a stale cach
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-B2` (8 tests); `cargo xtask doctor` reports QEMU 11.1.94 and verified hashes for both architectures; substituted code, absent vars and wrong architecture fail naming the file. Manifest: `profiles/lab/inputs.json`.
+- **Evidence** e834a0e clean · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-B2` · Independent review passed, 8 tests and both firmware pairs verified · `out/evidence/review/LAB-B2.txt`
 
 <a id="lab-b3"></a>
 #### LAB-B3 · Create disposable run directories
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-B2](#lab-b2)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-B2](#lab-b2)
 
 - **Description** Ensure lab tests cannot mutate source media or another run.
 - **How to implement** Generate a unique directory per case. Copy vars, keep code read-only and accept only newly created image files under that directory. Reject aliases, reparse escapes and device paths.
@@ -282,6 +288,7 @@ A clean checkout reports precisely what is missing without trusting a stale cach
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-B3` (7 tests): independent vars per run, originals hash-checked, outside paths, aliases and device paths refused.
+- **Evidence** e834a0e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-B3` · Independent review passed after junction fix, 8 tests including redirected run base · `out/evidence/review/LAB-B3.txt`
 
 <a id="lab-c"></a>
 ### LAB-C · Story · Boot both virtual boards from one command
@@ -291,7 +298,7 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 <a id="lab-c1"></a>
 #### LAB-C1 · Build the QEMU argument vectors
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-B3](#lab-b3)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-B3](#lab-b3)
 
 - **Description** Represent the Q35 and Arm virt profiles as typed settings.
 - **How to implement** Use TCG, one CPU, 1 GiB, no network or display, separate pflash drives, serial file and QMP stdio. Select max or cortex-a72 with GICv3 per plan.
@@ -300,6 +307,7 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C1` (7 tests): golden x86_64 Q35 and AArch64 virt argument vectors, no writable code flash, no physical device, spaces preserved.
+- **Evidence** e834a0e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-C1` · Independent review passed, 7 tests including both boards · `out/evidence/review/LAB-C1.txt`
 
 <a id="lab-c2"></a>
 #### LAB-C2 · Implement the QMP supervisor

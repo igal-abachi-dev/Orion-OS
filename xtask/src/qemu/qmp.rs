@@ -613,6 +613,20 @@ mod tests {
     }
 
     #[test]
+    fn lab_c2_wait_for_new_event_keeps_unrelated_events() {
+        let (t, _peer) = FakePeer::start(greeting(), |v| {
+            let mut acts = standard(v);
+            acts.push(Act::raw("{\"event\":\"RESET\"}\n{\"event\":\"STOP\"}\n"));
+            acts
+        });
+        let mut q = Qmp::connect(t, T).unwrap();
+        assert_eq!(q.wait_event("STOP", T).unwrap()["event"], "STOP");
+        assert_eq!(q.wait_event("RESET", T).unwrap()["event"], "RESET");
+        assert!(q.poll_events().is_empty());
+        assert_eq!(q.observed_events().len(), 2);
+    }
+
+    #[test]
     fn lab_c2_interleaved_events_are_demultiplexed_in_order() {
         let handler = |v: &Value| -> Vec<Act> {
             let mut acts = vec![Act::raw(

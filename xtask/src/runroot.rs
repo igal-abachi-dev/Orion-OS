@@ -93,13 +93,31 @@ impl RunRoot {
         {
             return Err(format!("invalid case name `{case}`"));
         }
-        fs::create_dir_all(base).map_err(|e| format!("cannot create {}: {e}", base.display()))?;
-        let base = plain(
-            fs::canonicalize(base)
-                .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?,
-        );
-        let case_dir = base.join(case);
-        fs::create_dir_all(&case_dir).map_err(|e| e.to_string())?;
+        // Canonicalizing first would silently bless a redirected output directory.
+        let requested = base.join(case);
+        reject_device_path(&requested)?;
+        if requested.components().any(|c| c == Component::ParentDir) {
+            return Err("parent traversal in run base".into());
+        }
+        let absolute = std::path::absolute(requested).map_err(|e| e.to_string())?;
+        for dir in absolute.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            if !matches!(dir.components().next_back(), Some(Component::Normal(_))) {
+                continue;
+            }
+            if let Err(e) = fs::create_dir(dir)
+                && e.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(format!("cannot create {}: {e}", dir.display()));
+            }
+            let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+            if is_reparse(&meta) || !meta.is_dir() {
+                return Err(format!(
+                    "{}: expected a directory without redirection",
+                    dir.display()
+                ));
+            }
+        }
+        let case_dir = plain(fs::canonicalize(absolute).map_err(|e| e.to_string())?);
         let run_id = format!(
             "{}-{}-{}",
             crate::util::utc_stamp(),
@@ -111,6 +129,9 @@ impl RunRoot {
         fs::create_dir(&root)
             .map_err(|e| format!("cannot create run directory {}: {e}", root.display()))?;
         let root = plain(fs::canonicalize(&root).map_err(|e| e.to_string())?);
+        if root != case_dir.join(&run_id) {
+            return Err("run directory was redirected".into());
+        }
         if root.to_string_lossy().contains(',') {
             return Err(format!(
                 "{}: QEMU option syntax cannot carry ',' in paths; choose another output directory",
@@ -369,6 +390,30 @@ mod tests {
         }
         assert!(reject_device_path(Path::new(r"\\?\C:\work\run\a.img")).is_ok());
         assert!(reject_device_path(Path::new("disks/scratch.img")).is_ok());
+    }
+
+    #[test]
+    fn lab_b3_case_and_base_must_not_redirect_run_creation() {
+        let dir = TempDir::new("runroot-case");
+        let target = dir.path().join("outside");
+        fs::create_dir(&target).unwrap();
+        let link = dir.path().join("LAB-B3");
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(RunRoot::create(dir.path(), "LAB-B3").is_err());
+        assert!(RunRoot::create(&link.join("runs"), "LAB-B3").is_err());
+        assert!(fs::read_dir(target).unwrap().next().is_none());
     }
 
     #[test]
