@@ -1,0 +1,45 @@
+[package]
+name = "drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autobins = false
+
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "devmgr"
+path = "src/devmgr.rs"
+test = false
+
+[[bin]]
+name = "ps2"
+path = "src/ps2.rs"
+test = false
+
+[[bin]]
+name = "nvme"
+path = "src/nvme.rs"
+test = false
+
+[[bin]]
+name = "e1000e"
+path = "src/e1000e.rs"
+test = false
+
+[[bin]]
+name = "ahci"
+path = "src/ahci.rs"
+test = false
+
+[[bin]]
+name = "xhci"
+path = "src/xhci.rs"
+test = false
+
+[dependencies]
+ostd.workspace = true
+proto.workspace = true
+abi.workspace = true

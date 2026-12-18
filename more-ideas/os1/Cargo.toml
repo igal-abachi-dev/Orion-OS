@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+  "boot", "kernel", "xtask", "tools/orion-vm",
+  "crates/abi", "crates/kcore", "crates/bootcore", "crates/ofs", "crates/disk",
+  "user/ostd", "user/proto", "user/ui", "user/drivers", "user/servers", "user/apps",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+abi = { path = "crates/abi" }
+kcore = { path = "crates/kcore" }
+bootcore = { path = "crates/bootcore" }
+ofs = { path = "crates/ofs" }
+disk = { path = "crates/disk" }
+ostd = { path = "user/ostd" }
+proto = { path = "user/proto" }
+ui = { path = "user/ui" }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+dlmalloc = { version = "0.2", default-features = false }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"

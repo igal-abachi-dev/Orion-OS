@@ -1,0 +1,12 @@
+waitlog 30 lock screen shown
+wait 600
+type lovelace\n
+waitlog 10 desktop ready for ada
+app term
+waitlog 10 started terminal
+wait 700
+type cat notes/a.txt | log\n
+waitlog 5 survives a reboot
+type echo written just before the power fails > notes/b.txt\n
+wait 1800
+quit

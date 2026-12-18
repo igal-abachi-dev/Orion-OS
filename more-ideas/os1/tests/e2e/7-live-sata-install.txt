@@ -1,0 +1,17 @@
+# args: --usb-input --disk build/e2e-sata.img --sata
+waitlog 30 lock screen shown
+wait 500
+click 760 455
+waitlog 10 started installer
+wait 1300
+key enter
+wait 400
+type grace\thopper\thopper\n
+wait 500
+click 320 332
+wait 300
+click 826 555
+waitlog 5 installing to block/sata0p0
+waitlog 60 installation complete
+key enter
+waitexit 20

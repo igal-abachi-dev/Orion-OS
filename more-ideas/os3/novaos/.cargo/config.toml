@@ -1,0 +1,6 @@
+# Do not force a freestanding target by default; that breaks host tools.
+# Build the kernel explicitly with:
+#   cargo build -p kernel --target x86_64-unknown-none
+
+[unstable]
+bindeps = true

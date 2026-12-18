@@ -1,0 +1,54 @@
+[package]
+name = "apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autobins = false
+
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "shell"
+path = "src/shell.rs"
+test = false
+
+[[bin]]
+name = "assistant"
+path = "src/assistant.rs"
+test = false
+
+[[bin]]
+name = "terminal"
+path = "src/terminal.rs"
+test = false
+
+[[bin]]
+name = "files"
+path = "src/files.rs"
+test = false
+
+[[bin]]
+name = "monitor"
+path = "src/monitor.rs"
+test = false
+
+[[bin]]
+name = "settings"
+path = "src/settings.rs"
+test = false
+
+[[bin]]
+name = "installer"
+path = "src/installer.rs"
+test = false
+
+[dependencies]
+ostd.workspace = true
+proto.workspace = true
+ui.workspace = true
+disk.workspace = true
+ofs.workspace = true
+postcard.workspace = true
+serde_json = { version = "1", default-features = false, features = ["alloc"] }

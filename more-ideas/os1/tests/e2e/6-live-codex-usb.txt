@@ -1,0 +1,26 @@
+# args: --usb-input --disk build/e2e-sata.img --sata
+waitlog 30 lock screen shown
+wait 500
+click 530 455
+waitlog 10 desktop ready for live
+app assist
+waitlog 10 started assistant
+wait 900
+click 332 89
+wait 300
+type What is running on this computer?\n
+waitlog 10 tool system_info ok
+waitlog 10 tool run_command ok
+wait 1200
+shot build/e2e-codex.png
+# Refusing a change must reach the model as a refusal, not break the chat.
+type Please write a todo file\n
+waitlog 10 tool list_files ok
+wait 1200
+key pgdn
+shot build/e2e-codex2.png
+click 587 552
+waitlog 10 tool write_file refused or failed
+wait 900
+shot build/e2e-denied.png
+quit

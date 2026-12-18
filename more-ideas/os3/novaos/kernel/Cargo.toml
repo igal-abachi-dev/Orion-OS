@@ -1,0 +1,16 @@
+[package]
+name = "kernel"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bootinfo = { workspace = true }
+nova-abi = { workspace = true }
+
+# Architecture support (will be expanded)
+# x86_64 = "0.15"
+# uart_16550 = "0.3"
+# spin = "0.9"
+
+[features]
+default = []

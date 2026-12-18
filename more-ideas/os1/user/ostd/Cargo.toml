@@ -1,0 +1,16 @@
+[package]
+name = "ostd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+abi.workspace = true
+bootcore.workspace = true
+dlmalloc.workspace = true
+serde.workspace = true
+postcard.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "boot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bootx64"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+abi.workspace = true
+bootcore.workspace = true
+uefi = { version = "0.42", default-features = false, features = ["panic_handler"] }

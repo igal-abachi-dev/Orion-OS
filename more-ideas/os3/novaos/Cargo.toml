@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "boot",
+    "kernel",
+    "libs/bootinfo",
+    "libs/nova-abi",
+    "drivers/disk",
+    "drivers/keyboard",
+    "drivers/net",
+    "services/fs",
+    "services/window",
+    "services/login",
+    "services/installer",
+    "services/agent",
+    "apps/shell",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["NovaOS Contributors"]
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+bootinfo = { path = "libs/bootinfo" }
+nova-abi = { path = "libs/nova-abi" }

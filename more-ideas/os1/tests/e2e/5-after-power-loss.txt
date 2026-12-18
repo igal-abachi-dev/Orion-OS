@@ -1,0 +1,25 @@
+waitlog 30 mounted "Orion System"
+waitlog 30 lock screen shown
+wait 600
+type lovelace\n
+waitlog 10 desktop ready for ada
+app term
+waitlog 10 started terminal
+wait 700
+type cat notes/b.txt | log\n
+waitlog 5 written just before the power fails
+type cat notes/a.txt | log\n
+waitlog 5 survives a reboot
+app monitor
+waitlog 10 started monitor
+wait 2500
+shot build/e2e-monitor.png
+app files
+waitlog 10 started files
+wait 1000
+shot build/e2e-files.png
+app settings
+waitlog 10 started settings
+wait 1000
+shot build/e2e-settings.png
+quit

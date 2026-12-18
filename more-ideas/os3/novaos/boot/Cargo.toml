@@ -1,0 +1,16 @@
+[package]
+name = "boot"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nova-boot"
+path = "src/main.rs"
+
+[dependencies]
+bootinfo = { workspace = true }
+
+# In a real setup we would depend on:
+# uefi = "0.28"
+# uefi-services = "..."
+# and use artifact dependencies for the kernel binary.

@@ -1,0 +1,23 @@
+waitlog 30 mounted "Orion System"
+waitlog 30 lock screen shown
+wait 600
+shot build/e2e-login.png
+type wrong\n
+waitlog 10 sign-in refused
+wait 300
+type lovelace\n
+waitlog 10 desktop ready for ada
+app term
+waitlog 10 started terminal
+wait 700
+type cat welcome.txt | log\n
+waitlog 5 Welcome to Orion, ada.
+type mkdir notes\n
+type echo survives a reboot > notes/a.txt\n
+type cat notes/a.txt | log\n
+waitlog 5 survives a reboot
+wait 300
+key super
+wait 400
+click 305 712
+waitexit 20

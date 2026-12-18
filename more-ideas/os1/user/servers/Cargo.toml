@@ -1,0 +1,55 @@
+[package]
+name = "servers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autobins = false
+
+[[bin]]
+name = "init"
+path = "src/init.rs"
+test = false
+
+[[bin]]
+name = "windowd"
+path = "src/windowd.rs"
+test = false
+
+[[bin]]
+name = "fsd"
+path = "src/fsd.rs"
+test = false
+
+[[bin]]
+name = "authd"
+path = "src/authd.rs"
+test = false
+
+[[bin]]
+name = "netd"
+path = "src/netd.rs"
+test = false
+
+[[bin]]
+name = "llmd"
+path = "src/llmd/main.rs"
+test = false
+
+[dependencies]
+ostd.workspace = true
+proto.workspace = true
+abi.workspace = true
+ui.workspace = true
+ofs.workspace = true
+disk.workspace = true
+smoltcp = { version = "0.14", default-features = false, features = [
+  "alloc", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "proto-dns",
+  "socket-tcp", "socket-dns", "socket-dhcpv4", "auto-icmp-echo-reply", "dns-max-name-size-255",
+] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+rustls = { version = "0.23", default-features = false, features = ["custom-provider"] }
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["alloc"] }
+webpki-roots = "1"
+getrandom = { version = "0.4", default-features = false }
+serde.workspace = true
+postcard.workspace = true

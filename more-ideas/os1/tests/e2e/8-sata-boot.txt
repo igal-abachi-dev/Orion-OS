@@ -1,0 +1,7 @@
+# args: --usb-input --disk build/e2e-sata.img --sata
+waitlog 30 mounted "Orion System" from block/sata0p0
+waitlog 30 lock screen shown
+wait 600
+type hopper\n
+waitlog 10 desktop ready for grace
+quit

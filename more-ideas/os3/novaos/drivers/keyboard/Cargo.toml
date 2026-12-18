@@ -1,0 +1,7 @@
+[package]
+name = "driver-keyboard"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nova-abi = { workspace = true }

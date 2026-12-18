@@ -1,0 +1,11 @@
+[package]
+name = "orion-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+disk.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Hypervisor", "Win32_System_Memory", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }

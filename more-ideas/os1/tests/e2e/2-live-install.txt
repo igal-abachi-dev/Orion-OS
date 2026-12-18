@@ -1,0 +1,18 @@
+waitlog 30 lock screen shown
+wait 500
+click 760 455
+waitlog 10 started installer
+wait 1300
+key enter
+wait 400
+type ada\tlovelace\tlovelace\n
+wait 500
+click 320 332
+wait 300
+click 826 555
+waitlog 5 installing to block/nvme0
+waitlog 60 installation complete
+wait 500
+shot build/e2e-installed.png
+key enter
+waitexit 20

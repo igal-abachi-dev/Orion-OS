@@ -1,0 +1,15 @@
+# args: --usb-input
+# config: fault_inject = netd
+waitlog 30 lock screen shown
+wait 600
+click 530 455
+waitlog 20 injecting a fault: killing netd
+waitlog 10 netd exited
+# A fresh network stack takes over and the desktop never noticed.
+waitlog 10 address 10.0.2.15
+app term
+waitlog 10 started terminal
+wait 800
+type net | log\n
+waitlog 10 gateway  10.0.2.2
+quit

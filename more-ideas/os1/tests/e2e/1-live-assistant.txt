@@ -1,0 +1,23 @@
+waitlog 30 lock screen shown
+wait 500
+click 530 455
+waitlog 10 desktop ready for live
+app assist
+waitlog 10 started assistant
+wait 900
+type Write a to-do list for today into todo.txt\n
+waitlog 10 tool list_files ok
+wait 1200
+shot build/e2e-approve.png
+click 318 468
+waitlog 10 tool write_file ok
+wait 900
+# The file must really be there, with every character intact.
+app term
+waitlog 10 started terminal
+wait 700
+type cat todo.txt | log\n
+waitlog 5 Say "hello" to Claude
+waitlog 5 Ship it ✓
+shot build/e2e-live.png
+quit

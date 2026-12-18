@@ -1,0 +1,18 @@
+[package]
+name = "kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi.workspace = true
+kcore.workspace = true
+bootcore.workspace = true
+dlmalloc.workspace = true
+font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }

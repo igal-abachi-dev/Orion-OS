@@ -1,0 +1,17 @@
+[package]
+name = "proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+ostd.workspace = true
+serde.workspace = true
+postcard.workspace = true
+disk.workspace = true
+ofs.workspace = true
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }

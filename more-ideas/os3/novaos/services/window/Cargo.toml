@@ -1,0 +1,7 @@
+[package]
+name = "service-window"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nova-abi = { workspace = true }
