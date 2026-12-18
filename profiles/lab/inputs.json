@@ -1,0 +1,46 @@
+{
+  "_comment": "Reviewed lab inputs (LAB-B1/B2). Rights and review state are explained in docs/decisions/inputs.md. Never add a hardware report here.",
+  "qemu": {
+    "accepted_versions": ["11.1.94"],
+    "windows_dir": "C:\\Program Files\\qemu",
+    "note": "Development build v11.2.0-rc4-12141-g2c859dc401. Executables are tools, never redistributed."
+  },
+  "firmware": [
+    {
+      "id": "edk2-x86_64-code", "arch": "x86_64", "role": "code", "secure": false,
+      "file": "edk2-x86_64-code.fd", "size": 3653632,
+      "sha256": "3c50ff1f61152d1d859c091714b2eb491fcaba53aefdb6449714de12cc31dfae",
+      "review": "approved-tool"
+    },
+    {
+      "id": "edk2-i386-vars", "arch": "x86_64", "role": "vars", "secure": false,
+      "file": "edk2-i386-vars.fd", "size": 540672,
+      "sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e",
+      "review": "local-exception",
+      "local_fallback": "more-ideas/os2/.cache/qemu/share/edk2-i386-vars.fd"
+    },
+    {
+      "id": "edk2-x86_64-secure-code", "arch": "x86_64", "role": "code", "secure": true,
+      "file": "edk2-x86_64-secure-code.fd", "size": 3653632,
+      "sha256": "1e2520561f1b75208f62241c2ba3f7fb79dde151d21e02bdcfec6c1ac66c845f",
+      "review": "approved-tool"
+    },
+    {
+      "id": "edk2-aarch64-code", "arch": "aarch64", "role": "code", "secure": false,
+      "file": "edk2-aarch64-code.fd", "size": 67108864,
+      "sha256": "67b319d14dc0d20333950b22df5732c8f1a5d39de22208783341be2f9052d3c0",
+      "review": "approved-tool"
+    },
+    {
+      "id": "edk2-aarch64-vars", "arch": "aarch64", "role": "vars", "secure": false,
+      "file": "edk2-aarch64-vars.fd", "size": 67108864,
+      "sha256": "b3b855c5a80310168051164986855692d1bdb06e67619856177965cd87c6774f",
+      "review": "approved-tool"
+    }
+  ],
+  "pairs": [
+    {"id": "x86_64-q35", "arch": "x86_64", "code": "edk2-x86_64-code", "vars": "edk2-i386-vars"},
+    {"id": "x86_64-q35-secure", "arch": "x86_64", "code": "edk2-x86_64-secure-code", "vars": "edk2-i386-vars"},
+    {"id": "aarch64-virt", "arch": "aarch64", "code": "edk2-aarch64-code", "vars": "edk2-aarch64-vars"}
+  ]
+}

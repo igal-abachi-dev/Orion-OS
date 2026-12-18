@@ -29,8 +29,8 @@ pub fn parse_pin(text: &str) -> Result<Pin, String> {
     let mut current: Option<&'static str> = None;
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() || line.starts_with('[') && line.ends_with(']') && !line.contains('=') {
-            if current.is_none() { continue; }
+        if line.is_empty() || (line.starts_with('[') && !line.contains('=') && current.is_none()) {
+            continue;
         }
         if let Some((key, value)) = line.split_once('=') {
             let key = key.trim();

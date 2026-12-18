@@ -1,0 +1,7 @@
+{
+  "_comment": "Every workspace member must be classified here (LAB-A3). Classes: safe-leaf, audited-unsafe, host.",
+  "crates": {
+    "xtask": "host"
+  },
+  "allowed_external": []
+}

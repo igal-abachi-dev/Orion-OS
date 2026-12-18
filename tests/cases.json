@@ -1,0 +1,13 @@
+{
+  "_comment": "Case manifest (LAB-A4). IDs are backlog card IDs. cargo-test filters are substring matches on the full test path.",
+  "cases": [
+    {"id": "FIXTURE-PASS", "kind": "host", "fixture": true,
+     "run": {"type": "cargo-test", "filter": "cases::tests::fixture_passing", "exact": true}},
+    {"id": "FIXTURE-FAIL", "kind": "host", "fixture": true,
+     "run": {"type": "cargo-test", "filter": "cases::tests::fixture_failing", "exact": true, "ignored": true}},
+    {"id": "FIXTURE-EMPTY", "kind": "host", "fixture": true,
+     "run": {"type": "cargo-test", "filter": "no_such_test_exists_anywhere"}},
+    {"id": "LAB-A3", "kind": "host", "run": {"type": "cargo-test", "filter": "lab_a3_"}},
+    {"id": "LAB-A4", "kind": "host", "run": {"type": "cargo-test", "filter": "lab_a4_"}}
+  ]
+}
