@@ -1,0 +1,7 @@
+/target
+/build
+/.tools
+*.img
+# May contain API keys
+/ORION.CFG
+__pycache__
