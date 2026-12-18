@@ -33,7 +33,11 @@ impl Framer {
 
     /// Next complete value, `Ok(None)` if more bytes are needed.
     pub fn next_value(&mut self) -> Result<Option<Value>, String> {
-        let start = self.buf.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(self.buf.len());
+        let start = self
+            .buf
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(self.buf.len());
         self.buf.drain(..start);
         if self.buf.is_empty() {
             return Ok(None);
@@ -46,7 +50,11 @@ impl Framer {
             Some(Ok(v)) => {
                 let used = stream.byte_offset();
                 self.buf.drain(..used);
-                if v.is_object() { Ok(Some(v)) } else { Err(format!("QMP message is not an object: {v}")) }
+                if v.is_object() {
+                    Ok(Some(v))
+                } else {
+                    Err(format!("QMP message is not an object: {v}"))
+                }
             }
             Some(Err(e)) if e.is_eof() => Ok(None),
             Some(Err(e)) => Err(format!("invalid JSON from QEMU: {e}")),
@@ -96,11 +104,34 @@ pub enum QmpError {
 
 impl fmt::Display for QmpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tail = |s: &str| if s.is_empty() { String::new() } else { format!("\n--- qemu stderr ---\n{s}") };
+        let tail = |s: &str| {
+            if s.is_empty() {
+                String::new()
+            } else {
+                format!("\n--- qemu stderr ---\n{s}")
+            }
+        };
         match self {
-            QmpError::Timeout { what, waited, stderr } => write!(f, "timed out after {waited:?} waiting for {what}{}", tail(stderr)),
-            QmpError::PeerExited { what, status, stderr } => {
-                write!(f, "QEMU exited ({}) while waiting for {what}{}", status.as_deref().unwrap_or("status unknown"), tail(stderr))
+            QmpError::Timeout {
+                what,
+                waited,
+                stderr,
+            } => write!(
+                f,
+                "timed out after {waited:?} waiting for {what}{}",
+                tail(stderr)
+            ),
+            QmpError::PeerExited {
+                what,
+                status,
+                stderr,
+            } => {
+                write!(
+                    f,
+                    "QEMU exited ({}) while waiting for {what}{}",
+                    status.as_deref().unwrap_or("status unknown"),
+                    tail(stderr)
+                )
             }
             QmpError::Protocol(m) => write!(f, "QMP protocol error: {m}"),
             QmpError::Remote { class, desc } => write!(f, "QMP command failed: {class}: {desc}"),
@@ -132,7 +163,12 @@ pub struct Transport {
 impl Transport {
     /// Transport with no child and no stderr (in-memory peers).
     pub fn bare(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Transport {
-        Transport { reader, writer, child: None, stderr: Arc::new(Mutex::new(Vec::new())) }
+        Transport {
+            reader,
+            writer,
+            child: None,
+            stderr: Arc::new(Mutex::new(Vec::new())),
+        }
     }
 }
 
@@ -151,7 +187,11 @@ pub struct Qmp {
 
 impl Qmp {
     /// Spawn `exe args…` with piped stdio and connect.
-    pub fn spawn(exe: &Path, args: &[std::ffi::OsString], handshake: Duration) -> Result<Qmp, QmpError> {
+    pub fn spawn(
+        exe: &Path,
+        args: &[std::ffi::OsString],
+        handshake: Duration,
+    ) -> Result<Qmp, QmpError> {
         let mut child = Command::new(exe)
             .args(args)
             .stdin(Stdio::piped())
@@ -159,9 +199,18 @@ impl Qmp {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| QmpError::Io(format!("cannot start {}: {e}", exe.display())))?;
-        let stdin = child.stdin.take().ok_or_else(|| QmpError::Io("no stdin".into()))?;
-        let stdout = child.stdout.take().ok_or_else(|| QmpError::Io("no stdout".into()))?;
-        let mut stderr_pipe = child.stderr.take().ok_or_else(|| QmpError::Io("no stderr".into()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| QmpError::Io("no stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| QmpError::Io("no stdout".into()))?;
+        let mut stderr_pipe = child
+            .stderr
+            .take()
+            .ok_or_else(|| QmpError::Io("no stderr".into()))?;
         let captured = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&captured);
         thread::spawn(move || {
@@ -176,7 +225,15 @@ impl Qmp {
                 }
             }
         });
-        Qmp::connect(Transport { reader: Box::new(stdout), writer: Box::new(stdin), child: Some(child), stderr: captured }, handshake)
+        Qmp::connect(
+            Transport {
+                reader: Box::new(stdout),
+                writer: Box::new(stdin),
+                child: Some(child),
+                stderr: captured,
+            },
+            handshake,
+        )
     }
 
     /// Greeting and capability negotiation over an existing transport.
@@ -189,7 +246,9 @@ impl Qmp {
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {
-                        let _ = tx.send(Item::Eof { truncated: framer.has_partial() });
+                        let _ = tx.send(Item::Eof {
+                            truncated: framer.has_partial(),
+                        });
                         return;
                     }
                     Ok(n) => framer.push(&buf[..n]),
@@ -222,7 +281,9 @@ impl Qmp {
             dead: None,
         };
         let deadline = Instant::now() + handshake;
-        if let Err(e) = q.recv_until(deadline, "the QMP greeting", handshake, |m| m.get("QMP").is_some()) {
+        if let Err(e) = q.recv_until(deadline, "the QMP greeting", handshake, |m| {
+            m.get("QMP").is_some()
+        }) {
             return Err(q.fail(e));
         }
         match q.execute_with("qmp_capabilities", None, handshake) {
@@ -255,7 +316,11 @@ impl Qmp {
     fn fail(&mut self, e: QmpError) -> QmpError {
         // Give a just-exited process a moment so the exit status makes it into the message.
         let e = match e {
-            QmpError::PeerExited { what, status: None, stderr } => {
+            QmpError::PeerExited {
+                what,
+                status: None,
+                stderr,
+            } => {
                 let status = self.child.as_mut().and_then(|c| {
                     for _ in 0..20 {
                         if let Ok(Some(st)) = c.try_wait() {
@@ -265,7 +330,15 @@ impl Qmp {
                     }
                     None
                 });
-                QmpError::PeerExited { what, status, stderr: if stderr.is_empty() { self.stderr_tail() } else { stderr } }
+                QmpError::PeerExited {
+                    what,
+                    status,
+                    stderr: if stderr.is_empty() {
+                        self.stderr_tail()
+                    } else {
+                        stderr
+                    },
+                }
             }
             other => other,
         };
@@ -274,11 +347,21 @@ impl Qmp {
         e
     }
 
-    fn recv_until(&mut self, deadline: Instant, what: &str, allowed: Duration, mut accept: impl FnMut(&Value) -> bool) -> Result<Value, QmpError> {
+    fn recv_until(
+        &mut self,
+        deadline: Instant,
+        what: &str,
+        allowed: Duration,
+        mut accept: impl FnMut(&Value) -> bool,
+    ) -> Result<Value, QmpError> {
         loop {
             let now = Instant::now();
             if now >= deadline {
-                return Err(QmpError::Timeout { what: what.into(), waited: allowed, stderr: self.stderr_tail() });
+                return Err(QmpError::Timeout {
+                    what: what.into(),
+                    waited: allowed,
+                    stderr: self.stderr_tail(),
+                });
             }
             match self.rx.recv_timeout(deadline - now) {
                 Ok(Item::Msg(m)) => {
@@ -288,27 +371,48 @@ impl Qmp {
                     } else if accept(&m) {
                         return Ok(m);
                     } else {
-                        return Err(QmpError::Protocol(format!("unexpected message while waiting for {what}: {m}")));
+                        return Err(QmpError::Protocol(format!(
+                            "unexpected message while waiting for {what}: {m}"
+                        )));
                     }
                 }
                 Ok(Item::Bad(e)) => return Err(QmpError::Protocol(e)),
                 Ok(Item::Eof { truncated }) => {
                     if truncated {
-                        return Err(QmpError::Protocol(format!("stream ended in the middle of a message while waiting for {what}")));
+                        return Err(QmpError::Protocol(format!(
+                            "stream ended in the middle of a message while waiting for {what}"
+                        )));
                     }
-                    return Err(QmpError::PeerExited { what: what.into(), status: None, stderr: self.stderr_tail() });
+                    return Err(QmpError::PeerExited {
+                        what: what.into(),
+                        status: None,
+                        stderr: self.stderr_tail(),
+                    });
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(QmpError::Timeout { what: what.into(), waited: allowed, stderr: self.stderr_tail() });
+                    return Err(QmpError::Timeout {
+                        what: what.into(),
+                        waited: allowed,
+                        stderr: self.stderr_tail(),
+                    });
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(QmpError::PeerExited { what: what.into(), status: None, stderr: self.stderr_tail() });
+                    return Err(QmpError::PeerExited {
+                        what: what.into(),
+                        status: None,
+                        stderr: self.stderr_tail(),
+                    });
                 }
             }
         }
     }
 
-    fn execute_with(&mut self, cmd: &str, args: Option<Value>, timeout: Duration) -> Result<Value, QmpError> {
+    fn execute_with(
+        &mut self,
+        cmd: &str,
+        args: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value, QmpError> {
         if let Some(e) = &self.dead {
             return Err(e.clone());
         }
@@ -323,12 +427,22 @@ impl Qmp {
         self.writer
             .write_all(line.as_bytes())
             .and_then(|_| self.writer.flush())
-            .map_err(|e| QmpError::PeerExited { what: format!("`{cmd}` to be written ({e})"), status: None, stderr: self.stderr_tail() })?;
-        let reply = self.recv_until(Instant::now() + timeout, &format!("the reply to `{cmd}`"), timeout, |m| {
-            m.get("return").is_some() || m.get("error").is_some()
-        })?;
+            .map_err(|e| QmpError::PeerExited {
+                what: format!("`{cmd}` to be written ({e})"),
+                status: None,
+                stderr: self.stderr_tail(),
+            })?;
+        let reply = self.recv_until(
+            Instant::now() + timeout,
+            &format!("the reply to `{cmd}`"),
+            timeout,
+            |m| m.get("return").is_some() || m.get("error").is_some(),
+        )?;
         if reply.get("id").and_then(Value::as_str) != Some(id.as_str()) {
-            return Err(QmpError::Protocol(format!("reply id {:?} does not match command id {id}", reply.get("id"))));
+            return Err(QmpError::Protocol(format!(
+                "reply id {:?} does not match command id {id}",
+                reply.get("id")
+            )));
         }
         if let Some(err) = reply.get("error") {
             return Err(QmpError::Remote {
@@ -340,7 +454,12 @@ impl Qmp {
     }
 
     /// Run one command and wait for its acknowledged reply. Fatal failures reap the child.
-    pub fn execute(&mut self, cmd: &str, args: Option<Value>, timeout: Duration) -> Result<Value, QmpError> {
+    pub fn execute(
+        &mut self,
+        cmd: &str,
+        args: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value, QmpError> {
         match self.execute_with(cmd, args, timeout) {
             Err(e @ QmpError::Remote { .. }) => Err(e),
             Err(e) => Err(self.fail(e)),
@@ -433,12 +552,17 @@ mod tests {
     const SHORT: Duration = Duration::from_millis(300);
 
     fn greeting() -> Vec<Act> {
-        vec![Act::raw("{\"QMP\":{\"version\":{\"qemu\":{\"major\":11}},\"capabilities\":[\"oob\"]}}\n")]
+        vec![Act::raw(
+            "{\"QMP\":{\"version\":{\"qemu\":{\"major\":11}},\"capabilities\":[\"oob\"]}}\n",
+        )]
     }
 
     fn standard(v: &Value) -> Vec<Act> {
         match v["execute"].as_str() {
-            Some("query-status") => vec![Act::raw(format!("{{\"return\":{{\"status\":\"running\",\"running\":true}},\"id\":{}}}\n", v["id"]))],
+            Some("query-status") => vec![Act::raw(format!(
+                "{{\"return\":{{\"status\":\"running\",\"running\":true}},\"id\":{}}}\n",
+                v["id"]
+            ))],
             _ => ok_reply(v),
         }
     }
@@ -474,27 +598,47 @@ mod tests {
         let mut q = Qmp::connect(t, T).unwrap();
         let st = q.execute("query-status", None, T).unwrap();
         assert_eq!(st["status"], "running");
-        let got: Vec<String> = peer.received().iter().map(|v| v["execute"].as_str().unwrap().to_string()).collect();
+        let got: Vec<String> = peer
+            .received()
+            .iter()
+            .map(|v| v["execute"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(got, ["qmp_capabilities", "query-status"]);
-        let ids: Vec<String> = peer.received().iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
+        let ids: Vec<String> = peer
+            .received()
+            .iter()
+            .map(|v| v["id"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(ids, ["orion-1", "orion-2"]);
     }
 
     #[test]
     fn lab_c2_interleaved_events_are_demultiplexed_in_order() {
         let handler = |v: &Value| -> Vec<Act> {
-            let mut acts = vec![Act::raw("{\"event\":\"RTC_CHANGE\",\"data\":{\"offset\":0}}\n")];
+            let mut acts = vec![Act::raw(
+                "{\"event\":\"RTC_CHANGE\",\"data\":{\"offset\":0}}\n",
+            )];
             acts.extend(standard(v));
             acts.push(Act::raw("{\"event\":\"STOP\"}\n"));
             acts
         };
         let (t, _peer) = FakePeer::start(greeting(), handler);
         let mut q = Qmp::connect(t, T).unwrap();
-        assert_eq!(q.execute("query-status", None, T).unwrap()["status"], "running");
+        assert_eq!(
+            q.execute("query-status", None, T).unwrap()["status"],
+            "running"
+        );
         let stop = q.wait_event("STOP", T).unwrap();
         assert_eq!(stop["event"], "STOP");
-        let names: Vec<&str> = q.observed_events().iter().map(|e| e["event"].as_str().unwrap()).collect();
-        assert!(names.starts_with(&["RTC_CHANGE"]) && names.contains(&"STOP"), "{names:?}");
+        let names: Vec<&str> = q
+            .observed_events()
+            .iter()
+            .map(|e| e["event"].as_str().unwrap())
+            .collect();
+        assert!(
+            names.starts_with(&["RTC_CHANGE"]) && names.contains(&"STOP"),
+            "{names:?}"
+        );
         let rtc = names.iter().position(|n| *n == "RTC_CHANGE").unwrap();
         let stop_pos = names.iter().rposition(|n| *n == "STOP").unwrap();
         assert!(rtc < stop_pos);
@@ -505,7 +649,11 @@ mod tests {
         let handler = |v: &Value| -> Vec<Act> {
             let reply = format!("{{\"return\":{{}},\"id\":{}}}\n", v["id"]);
             let (a, b) = reply.split_at(9);
-            vec![Act::raw(a.to_string()), Act::Sleep(Duration::from_millis(40)), Act::raw(b.to_string())]
+            vec![
+                Act::raw(a.to_string()),
+                Act::Sleep(Duration::from_millis(40)),
+                Act::raw(b.to_string()),
+            ]
         };
         let (t, _p) = FakePeer::start(greeting(), handler);
         let mut q = Qmp::connect(t, T).unwrap();
@@ -515,7 +663,11 @@ mod tests {
     #[test]
     fn lab_c2_hung_peer_times_out_with_a_diagnostic() {
         let handler = |v: &Value| -> Vec<Act> {
-            if v["execute"] == "qmp_capabilities" { ok_reply(v) } else { vec![Act::Hang] }
+            if v["execute"] == "qmp_capabilities" {
+                ok_reply(v)
+            } else {
+                vec![Act::Hang]
+            }
         };
         let (t, _p) = FakePeer::start(greeting(), handler);
         let mut q = Qmp::connect(t, T).unwrap();
@@ -530,13 +682,20 @@ mod tests {
     fn lab_c2_no_greeting_times_out() {
         let (t, _p) = FakePeer::start(vec![Act::Hang], standard);
         let e = Qmp::connect(t, SHORT).err().unwrap();
-        assert!(matches!(e, QmpError::Timeout { ref what, .. } if what.contains("greeting")), "{e}");
+        assert!(
+            matches!(e, QmpError::Timeout { ref what, .. } if what.contains("greeting")),
+            "{e}"
+        );
     }
 
     #[test]
     fn lab_c2_early_exit_is_reported_as_peer_exit() {
         let handler = |v: &Value| -> Vec<Act> {
-            if v["execute"] == "qmp_capabilities" { ok_reply(v) } else { vec![Act::Close] }
+            if v["execute"] == "qmp_capabilities" {
+                ok_reply(v)
+            } else {
+                vec![Act::Close]
+            }
         };
         let (t, _p) = FakePeer::start(greeting(), handler);
         let mut q = Qmp::connect(t, T).unwrap();
@@ -547,35 +706,58 @@ mod tests {
     #[test]
     fn lab_c2_exit_before_greeting_and_truncated_json() {
         let (t, _p) = FakePeer::start(vec![Act::Close], standard);
-        assert!(matches!(Qmp::connect(t, T).err().unwrap(), QmpError::PeerExited { .. }));
+        assert!(matches!(
+            Qmp::connect(t, T).err().unwrap(),
+            QmpError::PeerExited { .. }
+        ));
         let (t, _p) = FakePeer::start(vec![Act::raw("{\"QMP\":{\"ver"), Act::Close], standard);
         let e = Qmp::connect(t, T).err().unwrap();
-        assert!(matches!(e, QmpError::Protocol(ref m) if m.contains("middle of a message")), "{e}");
+        assert!(
+            matches!(e, QmpError::Protocol(ref m) if m.contains("middle of a message")),
+            "{e}"
+        );
     }
 
     #[test]
     fn lab_c2_garbage_and_mismatched_ids_are_protocol_errors() {
         let (t, _p) = FakePeer::start(vec![Act::raw("hello\n")], standard);
-        assert!(matches!(Qmp::connect(t, T).err().unwrap(), QmpError::Protocol(_)));
+        assert!(matches!(
+            Qmp::connect(t, T).err().unwrap(),
+            QmpError::Protocol(_)
+        ));
         let handler = |v: &Value| -> Vec<Act> {
-            if v["execute"] == "qmp_capabilities" { ok_reply(v) } else { vec![Act::raw("{\"return\":{},\"id\":\"someone-else\"}\n")] }
+            if v["execute"] == "qmp_capabilities" {
+                ok_reply(v)
+            } else {
+                vec![Act::raw("{\"return\":{},\"id\":\"someone-else\"}\n")]
+            }
         };
         let (t, _p) = FakePeer::start(greeting(), handler);
         let mut q = Qmp::connect(t, T).unwrap();
-        assert!(matches!(q.execute("x", None, T).unwrap_err(), QmpError::Protocol(m) if m.contains("does not match")));
+        assert!(
+            matches!(q.execute("x", None, T).unwrap_err(), QmpError::Protocol(m) if m.contains("does not match"))
+        );
     }
 
     #[test]
     fn lab_c2_remote_errors_do_not_kill_the_session() {
         let handler = |v: &Value| -> Vec<Act> {
             match v["execute"].as_str() {
-                Some("bad") => vec![Act::raw(format!("{{\"error\":{{\"class\":\"GenericError\",\"desc\":\"nope\"}},\"id\":{}}}\n", v["id"]))],
+                Some("bad") => vec![Act::raw(format!(
+                    "{{\"error\":{{\"class\":\"GenericError\",\"desc\":\"nope\"}},\"id\":{}}}\n",
+                    v["id"]
+                ))],
                 _ => standard(v),
             }
         };
         let (t, _p) = FakePeer::start(greeting(), handler);
         let mut q = Qmp::connect(t, T).unwrap();
-        assert!(matches!(q.execute("bad", None, T).unwrap_err(), QmpError::Remote { desc, .. } if desc == "nope"));
-        assert_eq!(q.execute("query-status", None, T).unwrap()["status"], "running");
+        assert!(
+            matches!(q.execute("bad", None, T).unwrap_err(), QmpError::Remote { desc, .. } if desc == "nope")
+        );
+        assert_eq!(
+            q.execute("query-status", None, T).unwrap()["status"],
+            "running"
+        );
     }
 }

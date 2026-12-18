@@ -18,7 +18,10 @@ pub struct RunRoot {
 }
 
 /// Reserved Windows device names, which must never be used as image names.
-const DEVICE_NAMES: &[&str] = &["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+const DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
 
 /// Standard subdirectories created in every run.
 pub const SUBDIRS: &[&str] = &["vars", "disks", "logs", "evidence", "scratch"];
@@ -35,13 +38,29 @@ fn is_reparse(meta: &fs::Metadata) -> bool {
     }
 }
 
+/// Drop the `\\?\` verbatim prefix from a canonical drive path (QEMU and tools prefer plain paths).
+pub fn plain(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.len() > 2 && rest.as_bytes()[1] == b':' => {
+            PathBuf::from(rest.to_string())
+        }
+        _ => p,
+    }
+}
+
 /// Reject names that refer to devices rather than files.
 pub fn reject_device_path(p: &Path) -> Result<(), String> {
     let s = p.to_string_lossy();
     let norm = s.replace('/', "\\");
     let lower = norm.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("\\\\.\\").or_else(|| lower.strip_prefix("\\\\?\\")) {
-        let drive = rest.len() >= 2 && rest.as_bytes()[1] == b':' && rest.as_bytes()[0].is_ascii_alphabetic();
+    if let Some(rest) = lower
+        .strip_prefix("\\\\.\\")
+        .or_else(|| lower.strip_prefix("\\\\?\\"))
+    {
+        let drive = rest.len() >= 2
+            && rest.as_bytes()[1] == b':'
+            && rest.as_bytes()[0].is_ascii_alphabetic();
         if !drive && !rest.starts_with("unc\\") {
             return Err(format!("{}: device path refused", p.display()));
         }
@@ -54,7 +73,10 @@ pub fn reject_device_path(p: &Path) -> Result<(), String> {
             let c = c.to_string_lossy();
             let stem = c.split('.').next().unwrap_or("").to_ascii_uppercase();
             if DEVICE_NAMES.contains(&stem.as_str()) {
-                return Err(format!("{}: reserved device name `{c}` refused", p.display()));
+                return Err(format!(
+                    "{}: reserved device name `{c}` refused",
+                    p.display()
+                ));
             }
         }
     }
@@ -64,25 +86,45 @@ pub fn reject_device_path(p: &Path) -> Result<(), String> {
 impl RunRoot {
     /// Create `<base>/<case>/<stamp>-<pid>-<random>` and its standard subdirectories.
     pub fn create(base: &Path, case: &str) -> Result<RunRoot, String> {
-        if case.is_empty() || !case.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if case.is_empty()
+            || !case
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             return Err(format!("invalid case name `{case}`"));
         }
         fs::create_dir_all(base).map_err(|e| format!("cannot create {}: {e}", base.display()))?;
-        let base = fs::canonicalize(base).map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
+        let base = plain(
+            fs::canonicalize(base)
+                .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?,
+        );
         let case_dir = base.join(case);
         fs::create_dir_all(&case_dir).map_err(|e| e.to_string())?;
-        let run_id = format!("{}-{}-{}", crate::util::utc_stamp(), std::process::id(), crate::util::random_hex(4));
+        let run_id = format!(
+            "{}-{}-{}",
+            crate::util::utc_stamp(),
+            std::process::id(),
+            crate::util::random_hex(4)
+        );
         let root = case_dir.join(&run_id);
         // `create_dir` (not `create_dir_all`) fails if the directory already exists.
-        fs::create_dir(&root).map_err(|e| format!("cannot create run directory {}: {e}", root.display()))?;
-        let root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
+        fs::create_dir(&root)
+            .map_err(|e| format!("cannot create run directory {}: {e}", root.display()))?;
+        let root = plain(fs::canonicalize(&root).map_err(|e| e.to_string())?);
         if root.to_string_lossy().contains(',') {
-            return Err(format!("{}: QEMU option syntax cannot carry ',' in paths; choose another output directory", root.display()));
+            return Err(format!(
+                "{}: QEMU option syntax cannot carry ',' in paths; choose another output directory",
+                root.display()
+            ));
         }
         for s in SUBDIRS {
             fs::create_dir(root.join(s)).map_err(|e| e.to_string())?;
         }
-        Ok(RunRoot { root, case: case.to_string(), run_id })
+        Ok(RunRoot {
+            root,
+            case: case.to_string(),
+            run_id,
+        })
     }
 
     /// Absolute, canonical run directory.
@@ -111,7 +153,11 @@ impl RunRoot {
     /// component that is a symlink or junction.
     pub fn confine(&self, p: &Path) -> Result<PathBuf, String> {
         reject_device_path(p)?;
-        let abs = if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) };
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.root.join(p)
+        };
         if abs.components().any(|c| matches!(c, Component::ParentDir)) {
             return Err(format!("{}: `..` is not allowed", p.display()));
         }
@@ -123,16 +169,26 @@ impl RunRoot {
         let lexical_root = strip(&self.root);
         let lexical = strip(&abs);
         if !lexical.starts_with(&lexical_root) {
-            return Err(format!("{}: outside run root {}", p.display(), self.root.display()));
+            return Err(format!(
+                "{}: outside run root {}",
+                p.display(),
+                self.root.display()
+            ));
         }
         // Walk existing components from the root down looking for reparse points.
-        let rel = lexical.strip_prefix(&lexical_root).map_err(|e| e.to_string())?;
+        let rel = lexical
+            .strip_prefix(&lexical_root)
+            .map_err(|e| e.to_string())?;
         let mut cur = self.root.clone();
         for comp in rel.components() {
             cur.push(comp);
             match fs::symlink_metadata(&cur) {
                 Ok(meta) if is_reparse(&meta) => {
-                    return Err(format!("{}: component {} is a symlink or junction", p.display(), cur.display()));
+                    return Err(format!(
+                        "{}: component {} is a symlink or junction",
+                        p.display(),
+                        cur.display()
+                    ));
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => break,
@@ -175,7 +231,8 @@ impl RunRoot {
     ///
     /// The template is opened read-only and never modified.
     pub fn copy_vars(&self, template: &Path, name: &str) -> Result<PathBuf, String> {
-        let mut src = File::open(template).map_err(|e| format!("cannot open vars template {}: {e}", template.display()))?;
+        let mut src = File::open(template)
+            .map_err(|e| format!("cannot open vars template {}: {e}", template.display()))?;
         let (dest, mut out) = self.create_new_file(&Path::new("vars").join(name))?;
         let mut buf = vec![0u8; 1 << 20];
         loop {
@@ -200,7 +257,10 @@ pub struct HashGuard {
 impl HashGuard {
     /// Hash `path` now.
     pub fn new(path: &Path) -> io::Result<HashGuard> {
-        Ok(HashGuard { path: path.to_path_buf(), sha256: sha256_file(path)? })
+        Ok(HashGuard {
+            path: path.to_path_buf(),
+            sha256: sha256_file(path)?,
+        })
     }
 
     /// Recompute and compare.
@@ -209,7 +269,11 @@ impl HashGuard {
         if now == self.sha256 {
             Ok(())
         } else {
-            Err(format!("{} changed during the run (was {}, now {now})", self.path.display(), self.sha256))
+            Err(format!(
+                "{} changed during the run (was {}, now {now})",
+                self.path.display(),
+                self.sha256
+            ))
         }
     }
 
@@ -242,11 +306,19 @@ mod tests {
         let vb = b.copy_vars(&t, "OVMF_VARS.fd").unwrap();
         assert_ne!(va, vb);
         fs::write(&va, b"scribble").unwrap();
-        assert_eq!(fs::read(&vb).unwrap(), vec![0xA5u8; 4096], "run B must not see run A's writes");
+        assert_eq!(
+            fs::read(&vb).unwrap(),
+            vec![0xA5u8; 4096],
+            "run B must not see run A's writes"
+        );
         let (da, _fa) = a.create_new_file(Path::new("disks/scratch.img")).unwrap();
         let (db, _fb) = b.create_new_file(Path::new("disks/scratch.img")).unwrap();
         assert_ne!(da, db);
-        assert_eq!(sha256_file(&t).unwrap(), before, "template must be untouched");
+        assert_eq!(
+            sha256_file(&t).unwrap(),
+            before,
+            "template must be untouched"
+        );
     }
 
     #[test]
@@ -254,7 +326,11 @@ mod tests {
         let base = TempDir::new("runroot-exist");
         let r = RunRoot::create(base.path(), "LAB-B3").unwrap();
         r.create_new_file(Path::new("disks/a.img")).unwrap();
-        assert!(r.create_new_file(Path::new("disks/a.img")).unwrap_err().contains("never reused"));
+        assert!(
+            r.create_new_file(Path::new("disks/a.img"))
+                .unwrap_err()
+                .contains("never reused")
+        );
     }
 
     #[test]
@@ -263,15 +339,32 @@ mod tests {
         let r = RunRoot::create(base.path(), "LAB-B3").unwrap();
         let outside = base.path().join("victim.img");
         fs::write(&outside, b"precious").unwrap();
-        assert!(r.confine(&outside).unwrap_err().contains("outside run root"));
-        assert!(r.confine(Path::new("../victim.img")).unwrap_err().contains(".."));
-        assert!(r.create_new_file(Path::new("disks/../../victim2.img")).is_err());
+        assert!(
+            r.confine(&outside)
+                .unwrap_err()
+                .contains("outside run root")
+        );
+        assert!(
+            r.confine(Path::new("../victim.img"))
+                .unwrap_err()
+                .contains("..")
+        );
+        assert!(
+            r.create_new_file(Path::new("disks/../../victim2.img"))
+                .is_err()
+        );
         assert_eq!(fs::read(&outside).unwrap(), b"precious");
     }
 
     #[test]
     fn lab_b3_device_paths_are_refused() {
-        for bad in [r"\\.\PhysicalDrive0", r"\\?\GLOBALROOT\Device\Harddisk0", "disks/NUL", "disks/com1.img", "/dev/sda"] {
+        for bad in [
+            r"\\.\PhysicalDrive0",
+            r"\\?\GLOBALROOT\Device\Harddisk0",
+            "disks/NUL",
+            "disks/com1.img",
+            "/dev/sda",
+        ] {
             assert!(reject_device_path(Path::new(bad)).is_err(), "{bad}");
         }
         assert!(reject_device_path(Path::new(r"\\?\C:\work\run\a.img")).is_ok());
@@ -299,8 +392,13 @@ mod tests {
             eprintln!("cannot create a junction or symlink here; skipping");
             return;
         }
-        let err = r.create_new_file(Path::new("disks/alias/escape.img")).unwrap_err();
-        assert!(err.contains("symlink or junction") || err.contains("outside"), "{err}");
+        let err = r
+            .create_new_file(Path::new("disks/alias/escape.img"))
+            .unwrap_err();
+        assert!(
+            err.contains("symlink or junction") || err.contains("outside"),
+            "{err}"
+        );
         assert!(!target.join("escape.img").exists());
     }
 
@@ -310,7 +408,11 @@ mod tests {
         assert!(RunRoot::create(base.path(), "../x").is_err());
         assert!(RunRoot::create(base.path(), "").is_err());
         let comma = base.path().join("a,b");
-        assert!(RunRoot::create(&comma, "LAB-B3").unwrap_err().contains("','"));
+        assert!(
+            RunRoot::create(&comma, "LAB-B3")
+                .unwrap_err()
+                .contains("','")
+        );
     }
 
     #[test]

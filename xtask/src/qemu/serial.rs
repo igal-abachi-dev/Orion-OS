@@ -40,7 +40,10 @@ impl Expectation {
             boot_start: None,
             markers: markers.iter().map(|m| m.to_string()).collect(),
             fault: None,
-            panic_patterns: ["panic", "double fault", "triple fault", "kernel fault"].iter().map(|s| s.to_string()).collect(),
+            panic_patterns: ["panic", "double fault", "triple fault", "kernel fault"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             deadline: Duration::from_secs(120),
             progress_timeout: Duration::from_secs(60),
             quiet_period: Duration::from_millis(500),
@@ -183,14 +186,21 @@ impl SerialMatcher {
         self.lines += 1;
         let lower = text.to_ascii_lowercase();
         let is_fault_line = self.exp.fault.as_deref().is_some_and(|f| text.contains(f));
-        let looks_like_panic = self.exp.panic_patterns.iter().any(|p| lower.contains(&p.to_ascii_lowercase()));
+        let looks_like_panic = self
+            .exp
+            .panic_patterns
+            .iter()
+            .any(|p| lower.contains(&p.to_ascii_lowercase()));
 
         if looks_like_panic {
             if is_fault_line && self.all_markers_seen() && !self.fault_seen {
                 self.fault_seen = true;
             } else if !(is_fault_line && self.fault_seen) {
                 let after_ready = self.all_markers_seen();
-                self.failed(Failure::Panic { line: text.to_string(), after_ready });
+                self.failed(Failure::Panic {
+                    line: text.to_string(),
+                    after_ready,
+                });
                 return;
             }
         } else if is_fault_line && self.all_markers_seen() {
@@ -199,9 +209,15 @@ impl SerialMatcher {
 
         if let Some(want) = &self.exp.run_id {
             if let Some(pos) = text.find("run=") {
-                let found: String = text[pos + 4..].chars().take_while(|c| !c.is_whitespace() && *c != ']').collect();
+                let found: String = text[pos + 4..]
+                    .chars()
+                    .take_while(|c| !c.is_whitespace() && *c != ']')
+                    .collect();
                 if &found != want {
-                    self.failed(Failure::StaleRun { found, expected: want.clone() });
+                    self.failed(Failure::StaleRun {
+                        found,
+                        expected: want.clone(),
+                    });
                     return;
                 }
             }
@@ -225,14 +241,28 @@ impl SerialMatcher {
 
         if let Some(expected) = self.exp.markers.get(self.next).cloned() {
             if text.contains(&expected) {
-                self.matched.push(Matched { marker: expected, line: self.lines, at: now });
+                self.matched.push(Matched {
+                    marker: expected,
+                    line: self.lines,
+                    at: now,
+                });
                 self.next += 1;
-            } else if let Some(early) = self.exp.markers[self.next + 1..].iter().find(|m| text.contains(m.as_str())).cloned() {
-                self.failed(Failure::OutOfOrder { got: early, expected });
+            } else if let Some(early) = self.exp.markers[self.next + 1..]
+                .iter()
+                .find(|m| text.contains(m.as_str()))
+                .cloned()
+            {
+                self.failed(Failure::OutOfOrder {
+                    got: early,
+                    expected,
+                });
                 return;
             }
         }
-        if self.ready_at.is_none() && self.all_markers_seen() && (self.exp.fault.is_none() || self.fault_seen) {
+        if self.ready_at.is_none()
+            && self.all_markers_seen()
+            && (self.exp.fault.is_none() || self.fault_seen)
+        {
             self.ready_at = Some(now);
         }
     }
@@ -245,7 +275,9 @@ impl SerialMatcher {
         self.partial.extend_from_slice(bytes);
         while let Some(pos) = self.partial.iter().position(|b| *b == b'\n') {
             let raw: Vec<u8> = self.partial.drain(..=pos).collect();
-            let text = String::from_utf8_lossy(&raw).trim_end_matches(['\r', '\n']).to_string();
+            let text = String::from_utf8_lossy(&raw)
+                .trim_end_matches(['\r', '\n'])
+                .to_string();
             if self.verdict == Verdict::Running || matches!(self.verdict, Verdict::Pass) {
                 self.line(&text, now);
             }
@@ -303,7 +335,10 @@ pub struct Follower {
 impl Follower {
     /// Open the sink. It must exist (QEMU creates or truncates it).
     pub fn open(path: &Path) -> std::io::Result<Follower> {
-        Ok(Follower { file: File::open(path)?, pos: 0 })
+        Ok(Follower {
+            file: File::open(path)?,
+            pos: 0,
+        })
     }
 
     /// New bytes since the last call.
@@ -334,7 +369,8 @@ mod tests {
         e
     }
 
-    const GOOD: &str = "firmware noise\n[QZ:ENTRY] run=r1 build=b\n[QZ:MEM] run=r1 pages=10\n[QZ:BOOT] run=r1\n";
+    const GOOD: &str =
+        "firmware noise\n[QZ:ENTRY] run=r1 build=b\n[QZ:MEM] run=r1 pages=10\n[QZ:BOOT] run=r1\n";
 
     fn replay(e: Expectation, text: &str) -> Verdict {
         let mut m = SerialMatcher::new(e);
@@ -365,15 +401,28 @@ mod tests {
     #[test]
     fn rig_a1_out_of_order_markers_fail() {
         let text = "[QZ:ENTRY] run=r1\n[QZ:BOOT] run=r1\n[QZ:MEM] run=r1\n";
-        assert_eq!(replay(expect(), text), Verdict::Fail(Failure::OutOfOrder { got: "[QZ:BOOT]".into(), expected: "[QZ:MEM]".into() }));
+        assert_eq!(
+            replay(expect(), text),
+            Verdict::Fail(Failure::OutOfOrder {
+                got: "[QZ:BOOT]".into(),
+                expected: "[QZ:MEM]".into()
+            })
+        );
     }
 
     #[test]
     fn rig_a1_duplicate_boot_and_reset_loop_fail() {
         let twice = format!("{GOOD}[QZ:ENTRY] run=r1\n");
-        assert_eq!(replay(expect(), &twice), Verdict::Fail(Failure::DuplicateBoot { boots: 2 }));
+        assert_eq!(
+            replay(expect(), &twice),
+            Verdict::Fail(Failure::DuplicateBoot { boots: 2 })
+        );
         let looped = "[QZ:ENTRY] run=r1\n[QZ:ENTRY] run=r1\n[QZ:ENTRY] run=r1\n";
-        assert_eq!(replay(expect(), looped), Verdict::Fail(Failure::ResetLoop { boots: 2 }), "first failure is sticky");
+        assert_eq!(
+            replay(expect(), looped),
+            Verdict::Fail(Failure::ResetLoop { boots: 2 }),
+            "first failure is sticky"
+        );
     }
 
     #[test]
@@ -387,13 +436,25 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let early = "[QZ:ENTRY] run=r1\nthread panicked at x\n";
-        assert!(matches!(replay(expect(), early), Verdict::Fail(Failure::Panic { after_ready: false, .. })));
+        assert!(matches!(
+            replay(expect(), early),
+            Verdict::Fail(Failure::Panic {
+                after_ready: false,
+                ..
+            })
+        ));
     }
 
     #[test]
     fn rig_a1_stale_run_ids_fail() {
         let text = "[QZ:ENTRY] run=old\n";
-        assert_eq!(replay(expect(), text), Verdict::Fail(Failure::StaleRun { found: "old".into(), expected: "r1".into() }));
+        assert_eq!(
+            replay(expect(), text),
+            Verdict::Fail(Failure::StaleRun {
+                found: "old".into(),
+                expected: "r1".into()
+            })
+        );
     }
 
     #[test]
@@ -401,21 +462,34 @@ mod tests {
         let mut m = SerialMatcher::new(expect());
         m.feed(b"[QZ:ENTRY] run=r1\n", ms(10));
         assert_eq!(m.tick(ms(1_000)), Verdict::Running);
-        assert_eq!(m.tick(ms(2_100)), Verdict::Fail(Failure::NoProgress { missing: "[QZ:MEM]".into() }));
+        assert_eq!(
+            m.tick(ms(2_100)),
+            Verdict::Fail(Failure::NoProgress {
+                missing: "[QZ:MEM]".into()
+            })
+        );
         let mut chatty = expect();
         chatty.progress_timeout = ms(60_000);
         let mut m = SerialMatcher::new(chatty);
         for t in (0..11_000).step_by(500) {
             m.feed(b"noise\n", ms(t));
         }
-        assert!(matches!(m.tick(ms(10_500)), Verdict::Fail(Failure::Timeout { .. })));
+        assert!(matches!(
+            m.tick(ms(10_500)),
+            Verdict::Fail(Failure::Timeout { .. })
+        ));
     }
 
     #[test]
     fn rig_a1_exit_before_readiness_is_a_failure_not_a_pass() {
         let mut m = SerialMatcher::new(expect());
         m.feed(b"[QZ:ENTRY] run=r1\n", ms(1));
-        assert_eq!(m.finish(ms(2)), Verdict::Fail(Failure::ExitedEarly { missing: "[QZ:MEM]".into() }));
+        assert_eq!(
+            m.finish(ms(2)),
+            Verdict::Fail(Failure::ExitedEarly {
+                missing: "[QZ:MEM]".into()
+            })
+        );
         let mut m = SerialMatcher::new(expect());
         m.feed(GOOD.as_bytes(), ms(1));
         assert_eq!(m.finish(ms(2)), Verdict::Pass);
@@ -430,14 +504,25 @@ mod tests {
         assert_eq!(replay(e.clone(), planned), Verdict::Pass);
         // The same fault text before every marker is not the planned one.
         let unplanned = "KERNEL PANIC page fault\n[QZ:ENTRY]\n";
-        assert!(matches!(replay(e.clone(), unplanned), Verdict::Fail(Failure::Panic { .. })));
+        assert!(matches!(
+            replay(e.clone(), unplanned),
+            Verdict::Fail(Failure::Panic { .. })
+        ));
         // A normal expectation treats the very same fault line as a failure.
         let normal = Expectation::new(&["[QZ:ENTRY]"]);
-        assert!(matches!(replay(normal, planned), Verdict::Fail(Failure::Panic { .. })));
+        assert!(matches!(
+            replay(normal, planned),
+            Verdict::Fail(Failure::Panic { .. })
+        ));
         // A planned fault that never happens cannot pass.
         let mut m = SerialMatcher::new(e);
         m.feed(b"[QZ:ENTRY] run=r1\n", ms(1));
-        assert_eq!(m.finish(ms(2)), Verdict::Fail(Failure::ExitedEarly { missing: "[QZ:FAULT-EXPECTED]".into() }));
+        assert_eq!(
+            m.finish(ms(2)),
+            Verdict::Fail(Failure::ExitedEarly {
+                missing: "[QZ:FAULT-EXPECTED]".into()
+            })
+        );
     }
 
     #[test]
@@ -449,7 +534,12 @@ mod tests {
         assert_eq!(f.read_new().unwrap(), b"abc");
         assert_eq!(f.read_new().unwrap(), b"");
         use std::io::Write as _;
-        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"def").unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&p)
+            .unwrap()
+            .write_all(b"def")
+            .unwrap();
         assert_eq!(f.read_new().unwrap(), b"def");
     }
 }

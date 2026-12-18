@@ -3,5 +3,6 @@
 pub mod argv;
 pub mod boot;
 pub mod fake;
+pub mod fixtures;
 pub mod qmp;
 pub mod serial;

@@ -12,7 +12,11 @@ impl TempDir {
     fn make(tag: &str, sub: Option<&str>) -> TempDir {
         let mut b = [0u8; 8];
         getrandom::fill(&mut b).expect("system randomness");
-        let root = std::env::temp_dir().join(format!("orion-xtask-{tag}-{}-{:x}", std::process::id(), u64::from_le_bytes(b)));
+        let root = std::env::temp_dir().join(format!(
+            "orion-xtask-{tag}-{}-{:x}",
+            std::process::id(),
+            u64::from_le_bytes(b)
+        ));
         let path = match sub {
             Some(s) => root.join(s),
             None => root.clone(),

@@ -187,42 +187,54 @@ A contributor can build the real tree independently of the examples. **Work area
 <a id="lab-a1"></a>
 #### LAB-A1 · Create the Cargo workspace
 
-**Priority** P0 · **Status** Ready · **Depends on** None
+**Priority** P0 · **Status** In review · **Depends on** None
 
 - **Description** Give host tools and guest code separate build roots.
 - **How to implement** Create root Cargo.toml with resolver 3, edition 2024 and explicit members starting with xtask. Add xtask/Cargo.toml and src/main.rs with a dependency-free help command. Add the alias in .cargo/config.toml, generate Cargo.lock and exclude more-ideas and all generated trees.
 - **Acceptance criteria** cargo metadata --locked --no-deps lists only xtask. cargo xtask help exits 0 without QEMU. Unknown commands exit nonzero and git status shows no generated cache or changes under more-ideas.
 - **Check** Build
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A1` (3 tests); `cargo metadata --locked --no-deps` lists only `xtask`; `cargo xtask bogus` exits 2. Deviation: `xtask` already depends on `sha2`, `serde_json`, `getrandom` and `ed25519-dalek` for later M0 cards; `help` itself needs neither them nor QEMU.
 
 <a id="lab-a2"></a>
 #### LAB-A2 · Pin the compiler and target matrix
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-A1](#lab-a1)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-A1](#lab-a1)
 
 - **Description** Make the compiler choice reproducible on Windows and CI.
 - **How to implement** Pin the plan’s tested stable compiler with rustfmt and Clippy. Document the Windows host, x86_64-unknown-none, aarch64-unknown-none-softfloat and both UEFI targets. Add a target preflight to xtask and document the missing-target setup.
 - **Acceptance criteria** A clean build reports the pin and required targets. A missing Arm library produces an actionable diagnostic.
 - **Check** Build
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A2` (6 tests); `cargo xtask doctor` reports the pin and all four targets; a pin missing a target and a missing Arm library produce actionable diagnostics. Quickstart: `docs/lab.md`.
 
 <a id="lab-a3"></a>
 #### LAB-A3 · Set safety and layering checks
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-A1](#lab-a1)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-A1](#lab-a1)
 
 - **Description** Prevent accidental unsafe or host dependencies in Quartz.
 - **How to implement** Define workspace lint policy, a no_std leaf crate template and an allowed dependency graph. Check target-specific cargo metadata and track unsafe crates separately.
 - **Acceptance criteria** A fixture importing std or declaring unsafe in a safe leaf fails. An audited HAL fixture passes.
 - **Check** Build
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A3` (11 tests): std import and unsafe in a safe leaf fail, audited HAL fixture passes, real workspace clean; `cargo xtask layering` ok. Template: `templates/safe-leaf/`.
 
 <a id="lab-a4"></a>
 #### LAB-A4 · Dispatch builds and named tests
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-A2](#lab-a2), [LAB-A3](#lab-a3)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-A2](#lab-a2), [LAB-A3](#lab-a3)
 
 - **Description** Give every later card a stable test selector.
 - **How to implement** Add doctor, build, test-host and test-boot with explicit package, target, profile and output paths. Resolve --case IDs from a checked manifest. Permit a case to name an existing test or script. Forward failures and reject unknown or empty selections.
 - **Acceptance criteria** Help lists examples. A passing fixture, failing fixture and unknown case return distinct results. Paths with spaces work.
 - **Check** Build
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A4` (11 tests). FIXTURE-PASS exit 0, FIXTURE-FAIL exit 1, FIXTURE-EMPTY exit 4, unknown case exit 3, paths with spaces covered. Manifest: `tests/cases.json`.
 
 <a id="lab-b"></a>
 ### LAB-B · Enabler · Inventory build inputs
@@ -232,32 +244,41 @@ A clean checkout reports precisely what is missing without trusting a stale cach
 <a id="lab-b1"></a>
 #### LAB-B1 · Record input provenance
 
-**Priority** P0 · **Status** Ready · **Depends on** None
+**Priority** P0 · **Status** In review · **Depends on** None
 
 - **Description** Separate reference implementations from redistributable inputs.
 - **How to implement** Inventory root and example licenses, firmware, Limine, fonts and future vendored code. Define source, version, hash, notices and approval fields in docs/decisions/inputs.md.
 - **Acceptance criteria** Each initial artifact has a review state. Unknown rights block inclusion and no private hardware report enters the manifest.
 - **Check** Review
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. Review `docs/decisions/inputs.md`: record fields, five review states, every initial artifact has a state; os1/os2-os4 and hardware reports are blocked; no hardware report content in any manifest.
 
 <a id="lab-b2"></a>
 #### LAB-B2 · Resolve tools and immutable inputs
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-A4](#lab-a4), [LAB-B1](#lab-b1)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-A4](#lab-a4), [LAB-B1](#lab-b1)
 
 - **Description** Pin QEMU, loader and firmware identities.
 - **How to implement** Prefer explicit paths then the Windows locations in the plan. Verify image sizes and SHA-256 against reviewed pairs, including the local x86 vars exception. Never silently download or mix builds.
 - **Acceptance criteria** doctor reports versions on this machine. Substituted code, absent vars and a mismatched architecture fail with exact filenames.
 - **Check** `cargo xtask test-host --case LAB-B2`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-B2` (8 tests); `cargo xtask doctor` reports QEMU 11.1.94 and verified hashes for both architectures; substituted code, absent vars and wrong architecture fail naming the file. Manifest: `profiles/lab/inputs.json`.
 
 <a id="lab-b3"></a>
 #### LAB-B3 · Create disposable run directories
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-B2](#lab-b2)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-B2](#lab-b2)
 
 - **Description** Ensure lab tests cannot mutate source media or another run.
 - **How to implement** Generate a unique directory per case. Copy vars, keep code read-only and accept only newly created image files under that directory. Reject aliases, reparse escapes and device paths.
 - **Acceptance criteria** Two runs have independent vars and disks. Original hashes match and a path outside the run root is refused.
 - **Check** `cargo xtask test-host --case LAB-B3`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-B3` (7 tests): independent vars per run, originals hash-checked, outside paths, aliases and device paths refused.
 
 <a id="lab-c"></a>
 ### LAB-C · Story · Boot both virtual boards from one command
@@ -267,52 +288,67 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 <a id="lab-c1"></a>
 #### LAB-C1 · Build the QEMU argument vectors
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-B3](#lab-b3)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-B3](#lab-b3)
 
 - **Description** Represent the Q35 and Arm virt profiles as typed settings.
 - **How to implement** Use TCG, one CPU, 1 GiB, no network or display, separate pflash drives, serial file and QMP stdio. Select max or cortex-a72 with GICv3 per plan.
 - **Acceptance criteria** Golden argv tests cover both machines and paths containing spaces. No writable code flash or physical device is present.
 - **Check** `cargo xtask test-host --case LAB-C1`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C1` (7 tests): golden x86_64 Q35 and AArch64 virt argument vectors, no writable code flash, no physical device, spaces preserved.
 
 <a id="lab-c2"></a>
 #### LAB-C2 · Implement the QMP supervisor
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-C1](#lab-c1)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-C1](#lab-c1)
 
 - **Description** Control and stop only the VM belonging to this run.
 - **How to implement** Parse greeting, negotiate capabilities, send one ID-tagged command at a time and demultiplex events. Enforce deadlines, capture stderr and reap the child on failure.
 - **Acceptance criteria** A fake QMP peer interleaves events, splits JSON, hangs and exits early. All cases terminate with the correct diagnostic.
 - **Check** `cargo xtask test-host --case LAB-C2`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C2` (11 tests) against scripted fake QMP peers: split/garbage framing, interleaved events, remote errors, hang and early-exit with child reaped.
 
 <a id="lab-c3"></a>
 #### LAB-C3 · Preserve the existing regression baseline
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-A4](#lab-a4)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-A4](#lab-a4)
 
 - **Description** Keep working example behaviors visible while replacing implementations.
 - **How to implement** Catalog the os1 host suites and os2 smoke flow with synthetic inputs and expected outcomes. Add a separate reference runner using temporary copies and mock providers.
 - **Acceptance criteria** Record 22 os1, eight os2 Rust and four Python checks or explicit unavailable reasons. Reference results cannot satisfy a Quartz gate.
 - **Check** `cargo xtask test-host --case LAB-C3`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C3` (5 tests); `cargo xtask reference --run`: os1 22/22 (bootcore 3, disk 3, kcore 11, ofs 5), os2 Rust 8/8, os2 Python 4/4, all on temporary copies, recorded `gate_eligible: false` in `out/evidence/LAB-C3/reference.json`. Catalog: `tests/reference/catalog.json`.
 
 <a id="lab-c4"></a>
 #### LAB-C4 · Run the lab checks in CI
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-C2](#lab-c2), [LAB-C3](#lab-c3)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-C2](#lab-c2), [LAB-C3](#lab-c3)
 
 - **Description** Enforce formatting, linting and reproducibility from the first commit.
 - **How to implement** Add locked host checks, test selection, metadata checks and a no-secret artifact policy. Record tool hashes, seed, command and result per job.
 - **Acceptance criteria** An intentional fixture failure fails CI and two clean host builds match or report the exact nonreproducible input. Missing os2 caches affect only the separately labeled reference job.
 - **Check** Build
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C4` (5 tests); `cargo xtask ci` all steps ok (fmt, clippy -D warnings, locked build, metadata, layering, 122 unit tests, fixture exits, repro, secret scan); `cargo xtask repro-check`: two builds hash identically. Job record `out/evidence/CI/<stamp>/job.json`. Workflow `.github/workflows/ci.yml` has not yet run on a hosted runner.
 
 <a id="lab-c5"></a>
 #### LAB-C5 · Prove firmware readiness
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-C4](#lab-c4)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-C4](#lab-c4)
 
 - **Description** Close M0 with two real emulator launches.
 - **How to implement** Boot each empty machine, query running status, wait for firmware boot-manager output and quit over QMP. Record Arm RNG and TPM warnings separately.
 - **Acceptance criteria** Both logs show firmware running without media. Removing a vars template fails before launch and leaves the template untouched.
 - **Check** `cargo xtask test-boot --arch all --case LAB-C5`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-boot --arch all --case LAB-C5`: PASS on x86_64 (~3.5 s) and aarch64 (~5 s), no media, status running, boot-manager output seen, QMP quit; Arm TPM/RNG warnings recorded separately; missing-vars-template case covered by unit test `lab_c5_missing_vars_template_fails_before_launch_and_leaves_it_untouched`. Run dirs under `out/runs/LAB-C5-*`.
 
 <a id="rig"></a>
 ## Epic RIG · Reusable integration fixtures
@@ -327,52 +363,67 @@ A failure is repeatable from one case name, seed and build ID. **Work area** `xt
 <a id="rig-a1"></a>
 #### RIG-A1 · Match serial events with deadlines
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-C2](#lab-c2)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-C2](#lab-c2)
 
 - **Description** Prevent false passes from stale logs and panic text.
 - **How to implement** Give each boot a fresh event sink and expected ordered markers. Separate normal and intentional-fault exits. Treat reset loops, stale run IDs and missing progress as failure.
 - **Acceptance criteria** Replay split lines, out-of-order markers, duplicate boots and a panic after readiness. Only the intended transcript passes.
 - **Check** `cargo xtask test-host --case RIG-A1`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A1` (10 tests): split lines, out-of-order, duplicate boot, reset loop, stale run ID, panic after readiness, intentional-fault exit.
 
 <a id="rig-a2"></a>
 #### RIG-A2 · Inject input and check screenshots
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-C2](#lab-c2)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-C2](#lab-c2)
 
 - **Description** Control graphical tests without a human operator.
 - **How to implement** Add acknowledged QMP key down/up, pointer and screendump helpers. Mask confidential regions and compare fixed synthetic windows by pixels and semantic state.
 - **Acceptance criteria** A fake peer verifies key release on failure. A changed canary fails comparison and protected regions never reach exported images.
 - **Check** `cargo xtask test-host --case RIG-A2`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A2` (7 tests) against a scripted QMP peer: key/pointer injection releases held keys on failure, PPM capture, masked compare, state expectations. Not yet exercised against a guest UI (none exists before M1).
 
 <a id="rig-a3"></a>
 #### RIG-A3 · Provision marked virtual disks
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-B3](#lab-b3)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-B3](#lab-b3)
 
 - **Description** Make all writable VM tests disposable and inspectable.
 - **How to implement** Create exclusive sparse files, put a nonce marker in blank lab targets, keep immutable identities in a sidecar, add secondary canary disks and retain per-case reboot state. Reject existing unowned images.
 - **Acceptance criteria** Cold reopening the same run works. Wrong marker, path substitution and concurrent reuse fail without writing an unrelated file.
 - **Check** `cargo xtask test-host --case RIG-A3`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A3` (6 tests): marked LBA0 images with sidecar and lock, canary patterns, reboot state, unowned existing images rejected without writes.
 
 <a id="rig-a4"></a>
 #### RIG-A4 · Create an isolated network fixture
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-C2](#lab-c2)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-C2](#lab-c2)
 
 - **Description** Exercise packet handlers without using paid or public services.
 - **How to implement** Provision one private virtual link and a bounded synthetic peer per case. Record synthetic packet summaries and deny forwarding. Fail setup on unexpected NIC arguments.
 - **Acceptance criteria** Parallel jobs cannot exchange packets. An attempted non-fixture destination never leaves the test network.
 - **Check** `cargo xtask test-host --case RIG-A4`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A4` (4 tests): loopback-only QEMU socket-netdev fixture, ARP for 10.0.2.2 answered, all other traffic dropped, argument checker rejects host-reaching nets.
 
 <a id="rig-a5"></a>
 #### RIG-A5 · Store evidence by run
 
-**Priority** P0 · **Status** Backlog · **Depends on** [RIG-A1](#rig-a1), [RIG-A2](#rig-a2), [RIG-A3](#rig-a3), [RIG-A4](#rig-a4)
+**Priority** P0 · **Status** In review · **Depends on** [RIG-A1](#rig-a1), [RIG-A2](#rig-a2), [RIG-A3](#rig-a3), [RIG-A4](#rig-a4)
 
 - **Description** Turn gate checks into durable test reports.
 - **How to implement** Emit one structured record per case including revision, input hashes, command, seed, target, actual assertions and outcome. Redact serial and screenshot evidence and index by subtask.
 - **Acceptance criteria** A missing required assertion fails aggregation. A previous revision or mock result cannot satisfy a live case.
 - **Check** `cargo xtask test-host --case RIG-A5`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A5` (5 tests): per-case records indexed by subtask, secret and user-path redaction, aggregation fails on missing assertion, previous revision, dirty tree, or mock/reference results offered for a live gate.
 
 <a id="rig-b"></a>
 ### RIG-B · Enabler · Supply the initial trust fixtures
@@ -382,32 +433,43 @@ Development keys and firmware state can never be mistaken for shipping credentia
 <a id="rig-b1"></a>
 #### RIG-B1 · Generate isolated signing identities
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-B2](#lab-b2)
+**Priority** P0 · **Status** In review · **Depends on** [LAB-B2](#lab-b2)
 
 - **Description** Test the boot chain without personal keys.
 - **How to implement** Create ephemeral test signing and root identities in a private temporary directory. Export only public inputs and fingerprints. Enforce explicit lab labels and cleanup.
 - **Acceptance criteria** Two runs use independent keys. Replacing the trusted public key fails verification and the artifact tree contains no private material.
 - **Check** `cargo xtask test-host --case RIG-B1`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-B1` (5 tests): independent Ed25519 root and signing identities per run, `lab-` labels enforced, domain-separated signatures, replaced trusted key fails, export scan finds no private material, private directory removed on drop.
 
 <a id="rig-b2"></a>
 #### RIG-B2 · Provision a Secure Boot VM
 
-**Priority** P0 · **Status** Backlog · **Depends on** [RIG-B1](#rig-b1), [LAB-C5](#lab-c5)
+**Priority** P0 · **Status** Blocked · **Depends on** [RIG-B1](#rig-b1), [LAB-C5](#lab-c5)
 
 - **Description** Prove firmware enforcement before changing Orion.
 - **How to implement** Use an isolated secure firmware pair with disposable test variables, enroll only lab trust and exercise a tiny signed EFI fixture plus altered copy. Never modify host firmware.
 - **Acceptance criteria** The signed fixture runs and the changed copy is refused. Missing firmware support reports a blocker rather than passing in permissive mode.
 - **Check** `cargo xtask test-boot --arch x86_64 --case RIG-B2`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-boot --arch x86_64 --case RIG-B2` exits 5 (Blocked) and names each missing tool; unit tests `rig_b2_*` (run by `cargo xtask test-host`, whole suite) prove it never passes in permissive mode.
+- **Blocker** missing `virt-fw-vars` (key enrollment), an Authenticode/EFI signer (`sbsign` or `osslsigncode`) and a key-enrolled secure vars template. Clears with: install `virt-firmware` in a venv (`ORION_VIRT_FW_VARS`), install `sbsigntools` or `osslsigncode` (`ORION_SBSIGN`/`ORION_OSSLSIGNCODE`), supply `OVMF_VARS`; or run on a Linux CI runner. The signed-EFI enrollment flow itself is also still to be written.
 
 <a id="rig-b3"></a>
 #### RIG-B3 · Attach isolated TPM state
 
-**Priority** P0 · **Status** Backlog · **Depends on** [RIG-B2](#rig-b2)
+**Priority** P0 · **Status** Blocked · **Depends on** [RIG-B2](#rig-b2)
 
 - **Description** Support measurement and rollback tests.
 - **How to implement** Run a local disposable TPM emulator with per-run persistent state or use a documented equivalent controlled fixture. Preserve state across a test reboot only.
 - **Acceptance criteria** Two simulated machines have independent measurements. Reboot preserves the test counter and missing TPM is separately detectable.
 - **Check** `cargo xtask test-boot --arch x86_64 --case RIG-B3`
+- **Owner** Claude Code session (for review by the repository owner)
+- **Started** 2026-12-18
+- **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-boot --arch x86_64 --case RIG-B3` exits 5 (Blocked); the swtpm argument builder with per-run state and the missing-TPM probe are covered by unit tests `rig_b3_*` (whole-suite run).
+- **Blocker** missing `swtpm` (no Windows build ships with QEMU) and depends on RIG-B2. Clears with: install swtpm and set `ORION_SWTPM`, or run on a Linux runner. The TPM boot flow itself is also still to be written.
 
 <a id="boot"></a>
 ## Epic BOOT · From UEFI to Quartz on Q35

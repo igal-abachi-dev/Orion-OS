@@ -25,7 +25,11 @@ pub const REQUIRED_TARGETS: &[&str] = &[
 
 /// Parse the subset of TOML used by `rust-toolchain.toml`.
 pub fn parse_pin(text: &str) -> Result<Pin, String> {
-    let mut pin = Pin { channel: String::new(), components: vec![], targets: vec![] };
+    let mut pin = Pin {
+        channel: String::new(),
+        components: vec![],
+        targets: vec![],
+    };
     let mut current: Option<&'static str> = None;
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -36,7 +40,10 @@ pub fn parse_pin(text: &str) -> Result<Pin, String> {
             let key = key.trim();
             current = match key {
                 "channel" => {
-                    pin.channel = quoted(value).into_iter().next().ok_or("channel is not a string")?;
+                    pin.channel = quoted(value)
+                        .into_iter()
+                        .next()
+                        .ok_or("channel is not a string")?;
                     None
                 }
                 "components" => Some("components"),
@@ -45,11 +52,15 @@ pub fn parse_pin(text: &str) -> Result<Pin, String> {
             };
             if let Some(which) = current {
                 push(&mut pin, which, value);
-                if value.contains(']') { current = None; }
+                if value.contains(']') {
+                    current = None;
+                }
             }
         } else if let Some(which) = current {
             push(&mut pin, which, line);
-            if line.contains(']') { current = None; }
+            if line.contains(']') {
+                current = None;
+            }
         }
     }
     if pin.channel.is_empty() {
@@ -67,7 +78,11 @@ fn push(pin: &mut Pin, which: &str, text: &str) {
 }
 
 fn quoted(text: &str) -> Vec<String> {
-    text.split('"').skip(1).step_by(2).map(str::to_string).collect()
+    text.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
 }
 
 /// A preflight result: blocking problems and informational lines.
@@ -106,7 +121,9 @@ pub fn check(pin: &Pin, active_release: &str, installed_targets: &[String]) -> R
     }
     for t in REQUIRED_TARGETS {
         if !pin.targets.iter().any(|p| p == t) {
-            r.problems.push(format!("rust-toolchain.toml does not list required target {t}"));
+            r.problems.push(format!(
+                "rust-toolchain.toml does not list required target {t}"
+            ));
         }
     }
     for t in wanted {
@@ -140,7 +157,11 @@ pub fn installed_targets(sysroot: &Path) -> Vec<String> {
 /// Ask the compiler cargo would use from `root` (honours rust-toolchain.toml).
 pub fn probe(root: &Path) -> Result<(String, PathBuf), String> {
     let run = |args: &[&str]| -> Result<String, String> {
-        let out = Command::new("rustc").current_dir(root).args(args).output().map_err(|e| format!("cannot run rustc: {e}"))?;
+        let out = Command::new("rustc")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run rustc: {e}"))?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
@@ -161,15 +182,28 @@ pub fn probe(root: &Path) -> Result<(String, PathBuf), String> {
 pub fn preflight(root: &Path) -> Report {
     let text = match fs::read_to_string(root.join("rust-toolchain.toml")) {
         Ok(t) => t,
-        Err(e) => return Report { problems: vec![format!("cannot read rust-toolchain.toml: {e}")], facts: vec![] },
+        Err(e) => {
+            return Report {
+                problems: vec![format!("cannot read rust-toolchain.toml: {e}")],
+                facts: vec![],
+            };
+        }
     };
     let pin = match parse_pin(&text) {
         Ok(p) => p,
-        Err(e) => return Report { problems: vec![e], facts: vec![] },
+        Err(e) => {
+            return Report {
+                problems: vec![e],
+                facts: vec![],
+            };
+        }
     };
     match probe(root) {
         Ok((release, sysroot)) => check(&pin, &release, &installed_targets(&sysroot)),
-        Err(e) => Report { problems: vec![format!("rustc probe failed: {e}")], facts: vec![] },
+        Err(e) => Report {
+            problems: vec![format!("rustc probe failed: {e}")],
+            facts: vec![],
+        },
     }
 }
 
@@ -195,7 +229,7 @@ targets = [
     }
 
     #[test]
-    fn parses_pin() {
+    fn lab_a2_parses_pin() {
         let p = parse_pin(PIN).unwrap();
         assert_eq!(p.channel, "1.100.0");
         assert_eq!(p.components, ["rustfmt", "clippy"]);
@@ -203,43 +237,57 @@ targets = [
     }
 
     #[test]
-    fn clean_environment_reports_pin_and_targets() {
+    fn lab_a2_clean_environment_reports_pin_and_targets() {
         let r = check(&parse_pin(PIN).unwrap(), "1.100.0", &all());
         assert!(r.ok(), "{:?}", r.problems);
-        assert!(r.facts.iter().any(|f| f.contains("pinned toolchain 1.100.0")));
-        assert!(r.facts.iter().any(|f| f.contains("aarch64-unknown-none-softfloat: installed")));
+        assert!(
+            r.facts
+                .iter()
+                .any(|f| f.contains("pinned toolchain 1.100.0"))
+        );
+        assert!(
+            r.facts
+                .iter()
+                .any(|f| f.contains("aarch64-unknown-none-softfloat: installed"))
+        );
     }
 
     #[test]
-    fn missing_arm_library_is_actionable() {
+    fn lab_a2_missing_arm_library_is_actionable() {
         let mut have = all();
         have.retain(|t| t != "aarch64-unknown-none-softfloat");
         let r = check(&parse_pin(PIN).unwrap(), "1.100.0", &have);
         assert!(!r.ok());
         assert!(
-            r.problems.iter().any(|p| p.contains("rustup target add aarch64-unknown-none-softfloat --toolchain 1.100.0")),
+            r.problems.iter().any(|p| p
+                .contains("rustup target add aarch64-unknown-none-softfloat --toolchain 1.100.0")),
             "{:?}",
             r.problems
         );
     }
 
     #[test]
-    fn wrong_compiler_is_rejected() {
+    fn lab_a2_wrong_compiler_is_rejected() {
         let r = check(&parse_pin(PIN).unwrap(), "1.99.1", &all());
         assert!(r.problems.iter().any(|p| p.contains("pins 1.100.0")));
     }
 
     #[test]
-    fn pin_missing_a_required_target_is_rejected() {
+    fn lab_a2_pin_missing_a_required_target_is_rejected() {
         let mut p = parse_pin(PIN).unwrap();
         p.targets.retain(|t| t != "aarch64-unknown-uefi");
         let r = check(&p, "1.100.0", &all());
-        assert!(r.problems.iter().any(|m| m.contains("does not list required target aarch64-unknown-uefi")));
+        assert!(
+            r.problems
+                .iter()
+                .any(|m| m.contains("does not list required target aarch64-unknown-uefi"))
+        );
     }
 
     #[test]
-    fn the_checked_in_pin_matches_the_plan() {
-        let text = std::fs::read_to_string(crate::repo::root().join("rust-toolchain.toml")).unwrap();
+    fn lab_a2_the_checked_in_pin_matches_the_plan() {
+        let text =
+            std::fs::read_to_string(crate::repo::root().join("rust-toolchain.toml")).unwrap();
         let p = parse_pin(&text).unwrap();
         assert_eq!(p.channel, "1.100.0");
         for t in REQUIRED_TARGETS {

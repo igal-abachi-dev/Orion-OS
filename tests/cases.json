@@ -1,14 +1,197 @@
 {
-  "_comment": "Case manifest (LAB-A4). IDs are backlog card IDs. cargo-test filters are substring matches on the full test path.",
-  "cases": [
-    {"id": "FIXTURE-PASS", "kind": "host", "fixture": true,
-     "run": {"type": "cargo-test", "filter": "cases::tests::fixture_passing", "exact": true}},
-    {"id": "FIXTURE-FAIL", "kind": "host", "fixture": true,
-     "run": {"type": "cargo-test", "filter": "cases::tests::fixture_failing", "exact": true, "ignored": true}},
-    {"id": "FIXTURE-EMPTY", "kind": "host", "fixture": true,
-     "run": {"type": "cargo-test", "filter": "no_such_test_exists_anywhere"}},
-    {"id": "LAB-A3", "kind": "host", "run": {"type": "cargo-test", "filter": "lab_a3_"}},
-    {"id": "LAB-A4", "kind": "host", "run": {"type": "cargo-test", "filter": "lab_a4_"}},
-    {"id": "LAB-C5", "kind": "boot", "archs": ["x86_64", "aarch64"], "run": {"type": "builtin", "name": "lab-c5"}}
-  ]
+ "_comment": "Case manifest (LAB-A4). IDs are backlog card IDs. cargo-test filters are substring matches on the full test path.",
+ "cases": [
+  {
+   "id": "FIXTURE-PASS",
+   "kind": "host",
+   "fixture": true,
+   "run": {
+    "type": "cargo-test",
+    "filter": "cases::tests::fixture_passing",
+    "exact": true
+   }
+  },
+  {
+   "id": "FIXTURE-FAIL",
+   "kind": "host",
+   "fixture": true,
+   "run": {
+    "type": "cargo-test",
+    "filter": "cases::tests::fixture_failing",
+    "exact": true,
+    "ignored": true
+   }
+  },
+  {
+   "id": "FIXTURE-EMPTY",
+   "kind": "host",
+   "fixture": true,
+   "run": {
+    "type": "cargo-test",
+    "filter": "no_such_test_exists_anywhere"
+   }
+  },
+  {
+   "id": "LAB-A1",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_a1_"
+   }
+  },
+  {
+   "id": "LAB-A2",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_a2_"
+   }
+  },
+  {
+   "id": "LAB-A3",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_a3_"
+   }
+  },
+  {
+   "id": "LAB-A4",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_a4_"
+   }
+  },
+  {
+   "id": "LAB-B2",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_b2_"
+   }
+  },
+  {
+   "id": "LAB-B3",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_b3_"
+   }
+  },
+  {
+   "id": "LAB-C1",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_c1_"
+   }
+  },
+  {
+   "id": "LAB-C2",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_c2_"
+   }
+  },
+  {
+   "id": "LAB-C3",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_c3_"
+   }
+  },
+  {
+   "id": "LAB-C4",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "lab_c4_"
+   }
+  },
+  {
+   "id": "RIG-A1",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "rig_a1_"
+   }
+  },
+  {
+   "id": "RIG-A2",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "rig_a2_"
+   }
+  },
+  {
+   "id": "RIG-A3",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "rig_a3_"
+   }
+  },
+  {
+   "id": "RIG-A4",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "rig_a4_"
+   }
+  },
+  {
+   "id": "RIG-A5",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "rig_a5_"
+   }
+  },
+  {
+   "id": "RIG-B1",
+   "kind": "host",
+   "run": {
+    "type": "cargo-test",
+    "filter": "rig_b1_"
+   }
+  },
+  {
+   "id": "LAB-C5",
+   "kind": "boot",
+   "archs": [
+    "x86_64",
+    "aarch64"
+   ],
+   "run": {
+    "type": "builtin",
+    "name": "lab-c5"
+   }
+  },
+  {
+   "id": "RIG-B2",
+   "kind": "boot",
+   "archs": [
+    "x86_64"
+   ],
+   "run": {
+    "type": "builtin",
+    "name": "rig-b2"
+   }
+  },
+  {
+   "id": "RIG-B3",
+   "kind": "boot",
+   "archs": [
+    "x86_64"
+   ],
+   "run": {
+    "type": "builtin",
+    "name": "rig-b3"
+   }
+  }
+ ]
 }

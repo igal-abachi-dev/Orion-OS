@@ -29,6 +29,10 @@ undocumented_unsafe_blocks = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+# Style lints relaxed for the host tool; Quartz crates will tighten these per crate.
+collapsible_if = "allow"
+result_large_err = "allow"
+large_enum_variant = "allow"
 
 [profile.release]
 panic = "abort"

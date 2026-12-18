@@ -76,14 +76,20 @@ impl Manifest {
 }
 
 fn s(v: &Value, key: &str) -> Result<String, String> {
-    v[key].as_str().map(str::to_string).ok_or_else(|| format!("missing string `{key}`"))
+    v[key]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing string `{key}`"))
 }
 
 /// Parse and structurally validate `tests/cases.json`.
 pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("cases.json: {e}"))?;
     let mut m = Manifest::default();
-    for entry in v["cases"].as_array().ok_or("cases.json: missing `cases` array")? {
+    for entry in v["cases"]
+        .as_array()
+        .ok_or("cases.json: missing `cases` array")?
+    {
         let id = s(entry, "id")?;
         let ctx = |e: String| format!("case {id}: {e}");
         if !valid_id(&id) {
@@ -109,10 +115,16 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
                 path: s(run_v, "path").map_err(ctx)?,
                 args: run_v["args"]
                     .as_array()
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default(),
             },
-            "builtin" => Run::Builtin { name: s(run_v, "name").map_err(ctx)? },
+            "builtin" => Run::Builtin {
+                name: s(run_v, "name").map_err(ctx)?,
+            },
             other => return Err(ctx(format!("unknown run type `{other}`"))),
         };
         if let Run::CargoTest { filter, .. } = &run {
@@ -125,18 +137,30 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         }
         let archs = entry["archs"]
             .as_array()
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         if kind == Kind::Boot && archs.is_empty() {
             return Err(ctx("boot cases must list `archs`".into()));
         }
-        m.cases.push(Case { id, kind, fixture: entry["fixture"].as_bool().unwrap_or(false), archs, run });
+        m.cases.push(Case {
+            id,
+            kind,
+            fixture: entry["fixture"].as_bool().unwrap_or(false),
+            archs,
+            run,
+        });
     }
     Ok(m)
 }
 
 fn valid_id(id: &str) -> bool {
-    let Some((epic, rest)) = id.split_once('-') else { return false };
+    let Some((epic, rest)) = id.split_once('-') else {
+        return false;
+    };
     let epic_ok = !epic.is_empty() && epic.chars().all(|c| c.is_ascii_uppercase());
     if epic == "FIXTURE" {
         return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_uppercase() || c == '-');
@@ -198,9 +222,14 @@ impl Outcome {
 pub fn count_tests(output: &str) -> (u32, u32) {
     let (mut passed, mut failed) = (0, 0);
     for line in output.lines() {
-        let Some(rest) = line.trim().strip_prefix("test result: ") else { continue };
+        let Some(rest) = line.trim().strip_prefix("test result: ") else {
+            continue;
+        };
         for part in rest.split(';') {
-            let part = part.trim().trim_start_matches("ok. ").trim_start_matches("FAILED. ");
+            let part = part
+                .trim()
+                .trim_start_matches("ok. ")
+                .trim_start_matches("FAILED. ");
             let mut it = part.split_whitespace();
             if let (Some(n), Some(word)) = (it.next(), it.next()) {
                 let n: u32 = n.parse().unwrap_or(0);
@@ -238,12 +267,19 @@ fn run_cargo_test(root: &Path, package: &str, filter: &str, exact: bool, ignored
         Ok(o) => o,
         Err(e) => return Outcome::Blocked(format!("cannot run cargo: {e}")),
     };
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let (passed, failed) = count_tests(&text);
     if !out.status.success() || failed > 0 {
         let tail: Vec<&str> = text.lines().rev().take(40).collect();
         let tail: Vec<&str> = tail.into_iter().rev().collect();
-        return Outcome::Fail(format!("cargo test failed ({passed} passed, {failed} failed)\n{}", tail.join("\n")));
+        return Outcome::Fail(format!(
+            "cargo test failed ({passed} passed, {failed} failed)\n{}",
+            tail.join("\n")
+        ));
     }
     if passed == 0 {
         return Outcome::Empty;
@@ -258,7 +294,13 @@ fn run_script(root: &Path, path: &str, args: &[String]) -> Outcome {
         "py" => Command::new("python"),
         "ps1" => {
             let mut c = Command::new("powershell");
-            c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ]);
             c
         }
         "sh" => Command::new("bash"),
@@ -278,7 +320,12 @@ pub type Builtin<'a> = &'a dyn Fn(&str, Option<&str>) -> Outcome;
 /// Execute one case.
 pub fn run_case(root: &Path, case: &Case, arch: Option<&str>, builtin: Builtin<'_>) -> Outcome {
     match &case.run {
-        Run::CargoTest { package, filter, exact, ignored } => run_cargo_test(root, package, filter, *exact, *ignored),
+        Run::CargoTest {
+            package,
+            filter,
+            exact,
+            ignored,
+        } => run_cargo_test(root, package, filter, *exact, *ignored),
         Run::Script { path, args } => run_script(root, path, args),
         Run::Builtin { name } => builtin(name, arch),
     }
@@ -286,7 +333,8 @@ pub fn run_case(root: &Path, case: &Case, arch: Option<&str>, builtin: Builtin<'
 
 /// Load `tests/cases.json` from `root`.
 pub fn load(root: &Path) -> Result<Manifest, String> {
-    let text = std::fs::read_to_string(root.join("tests/cases.json")).map_err(|e| format!("cannot read tests/cases.json: {e}"))?;
+    let text = std::fs::read_to_string(root.join("tests/cases.json"))
+        .map_err(|e| format!("cannot read tests/cases.json: {e}"))?;
     parse_manifest(&text)
 }
 
@@ -313,11 +361,18 @@ mod tests {
           {"id":"LAB-B2","kind":"host","run":{"type":"cargo-test","filter":"a"}},
           {"id":"LAB-B2","kind":"host","run":{"type":"cargo-test","filter":"b"}}]}"#;
         assert!(parse_manifest(dup).unwrap_err().contains("duplicate"));
-        let empty = r#"{"cases":[{"id":"LAB-B2","kind":"host","run":{"type":"cargo-test","filter":" "}}]}"#;
-        assert!(parse_manifest(empty).unwrap_err().contains("empty test filter"));
-        let bad = r#"{"cases":[{"id":"lab-b2","kind":"host","run":{"type":"builtin","name":"x"}}]}"#;
+        let empty =
+            r#"{"cases":[{"id":"LAB-B2","kind":"host","run":{"type":"cargo-test","filter":" "}}]}"#;
+        assert!(
+            parse_manifest(empty)
+                .unwrap_err()
+                .contains("empty test filter")
+        );
+        let bad =
+            r#"{"cases":[{"id":"lab-b2","kind":"host","run":{"type":"builtin","name":"x"}}]}"#;
         assert!(parse_manifest(bad).is_err());
-        let boot = r#"{"cases":[{"id":"LAB-C5","kind":"boot","run":{"type":"builtin","name":"x"}}]}"#;
+        let boot =
+            r#"{"cases":[{"id":"LAB-C5","kind":"boot","run":{"type":"builtin","name":"x"}}]}"#;
         assert!(parse_manifest(boot).unwrap_err().contains("archs"));
     }
 
@@ -380,11 +435,22 @@ mod tests {
         let dir = crate::tmp::TempDir::with_space("script");
         std::fs::write(dir.path().join("ok.ps1"), "exit 0\n").unwrap();
         std::fs::write(dir.path().join("bad.ps1"), "exit 3\n").unwrap();
-        if Command::new("powershell").arg("-Command").arg("exit 0").status().is_err() {
+        if Command::new("powershell")
+            .arg("-Command")
+            .arg("exit 0")
+            .status()
+            .is_err()
+        {
             return; // No PowerShell on this runner.
         }
-        assert_eq!(run_script(dir.path(), "ok.ps1", &[]), Outcome::Pass { ran: 1 });
-        assert!(matches!(run_script(dir.path(), "bad.ps1", &[]), Outcome::Fail(_)));
+        assert_eq!(
+            run_script(dir.path(), "ok.ps1", &[]),
+            Outcome::Pass { ran: 1 }
+        );
+        assert!(matches!(
+            run_script(dir.path(), "bad.ps1", &[]),
+            Outcome::Fail(_)
+        ));
     }
 
     /// Harness self-test used by `--case FIXTURE-PASS`.

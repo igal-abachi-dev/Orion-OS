@@ -41,9 +41,24 @@ pub fn report(root: &Path) -> Doctor {
             for arch in ["x86_64", "aarch64"] {
                 match resolve_toolset(&m, arch, root, &process_env, false) {
                     Ok(t) => {
-                        let _ = writeln!(text, "  ok    {arch}: QEMU {} ({})", t.qemu_version, t.qemu.display());
-                        let _ = writeln!(text, "          code {} sha256 {}", t.firmware.code.path.display(), t.firmware.code.sha256);
-                        let _ = writeln!(text, "          vars {} sha256 {}", t.firmware.vars.path.display(), t.firmware.vars.sha256);
+                        let _ = writeln!(
+                            text,
+                            "  ok    {arch}: QEMU {} ({})",
+                            t.qemu_version,
+                            t.qemu.display()
+                        );
+                        let _ = writeln!(
+                            text,
+                            "          code {} sha256 {}",
+                            t.firmware.code.path.display(),
+                            t.firmware.code.sha256
+                        );
+                        let _ = writeln!(
+                            text,
+                            "          vars {} sha256 {}",
+                            t.firmware.vars.path.display(),
+                            t.firmware.vars.sha256
+                        );
                     }
                     Err(e) => {
                         ok = false;
@@ -53,6 +68,14 @@ pub fn report(root: &Path) -> Doctor {
             }
         }
     }
-    let _ = writeln!(text, "\n{}", if ok { "doctor: all required inputs present and verified" } else { "doctor: problems found" });
+    let _ = writeln!(
+        text,
+        "\n{}",
+        if ok {
+            "doctor: all required inputs present and verified"
+        } else {
+            "doctor: problems found"
+        }
+    );
     Doctor { text, ok }
 }

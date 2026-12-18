@@ -44,7 +44,11 @@ pub struct Args {
 
 impl Args {
     /// Parse, accepting only `allowed_values` (take a value) and `allowed_flags`.
-    pub fn parse(args: &[String], allowed_values: &[&str], allowed_flags: &[&str]) -> Result<Args, String> {
+    pub fn parse(
+        args: &[String],
+        allowed_values: &[&str],
+        allowed_flags: &[&str],
+    ) -> Result<Args, String> {
         let mut out = Args::default();
         let mut it = args.iter();
         while let Some(a) = it.next() {
@@ -66,7 +70,11 @@ impl Args {
 
     /// Value of `--name`.
     pub fn value(&self, name: &str) -> Option<&str> {
-        self.opts.iter().rev().find(|(k, _)| k == name).and_then(|(_, v)| v.as_deref())
+        self.opts
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .and_then(|(_, v)| v.as_deref())
     }
 
     /// Whether the flag was given.
@@ -103,7 +111,8 @@ pub fn run(args: &[String]) -> Exit {
         "test-host" => cmd_test(rest, Kind::Host),
         "test-boot" => cmd_test(rest, Kind::Boot),
         "cases" => cmd_cases(rest),
-        other => crate::extra::dispatch(other, rest).unwrap_or_else(|| usage_error(&format!("unknown command `{other}`"))),
+        other => crate::extra::dispatch(other, rest)
+            .unwrap_or_else(|| usage_error(&format!("unknown command `{other}`"))),
     }
 }
 
@@ -152,7 +161,9 @@ fn cmd_build(rest: &[String]) -> Exit {
         Ok(a) => a,
         Err(e) => return usage_error(&e),
     };
-    let Some(package) = a.value("package") else { return usage_error("build needs --package") };
+    let Some(package) = a.value("package") else {
+        return usage_error("build needs --package");
+    };
     let profile = a.value("profile").unwrap_or("dev");
     if !matches!(profile, "dev" | "release") {
         return usage_error("--profile must be dev or release");
@@ -161,20 +172,43 @@ fn cmd_build(rest: &[String]) -> Exit {
     let target = a.value("target");
     if let Some(t) = target {
         if !is_known_target(t) {
-            return usage_error(&format!("unknown target `{t}`; expected one of {}", toolchain::REQUIRED_TARGETS.join(", ")));
+            return usage_error(&format!(
+                "unknown target `{t}`; expected one of {}",
+                toolchain::REQUIRED_TARGETS.join(", ")
+            ));
         }
     }
-    let out: PathBuf = a.value("out").map(PathBuf::from).unwrap_or_else(|| repo::out_dir(&root).join("build"));
-    let out = if out.is_absolute() { out } else { root.join(out) };
+    let out: PathBuf = a
+        .value("out")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo::out_dir(&root).join("build"));
+    let out = if out.is_absolute() {
+        out
+    } else {
+        root.join(out)
+    };
     // Host and each guest target get their own target directory.
     let kind = target.unwrap_or("host");
     let target_dir = out.join("cargo").join(kind);
     let mut cmd = Command::new("cargo");
-    cmd.current_dir(&root).args(["build", "--locked", "--package", package, "--profile", profile]).arg("--target-dir").arg(&target_dir);
+    cmd.current_dir(&root)
+        .args([
+            "build",
+            "--locked",
+            "--package",
+            package,
+            "--profile",
+            profile,
+        ])
+        .arg("--target-dir")
+        .arg(&target_dir);
     if let Some(t) = target {
         cmd.args(["--target", t]);
     }
-    println!("build: {package} ({kind}, {profile}) -> {}", target_dir.display());
+    println!(
+        "build: {package} ({kind}, {profile}) -> {}",
+        target_dir.display()
+    );
     match cmd.status() {
         Ok(s) if s.success() => Exit::Ok,
         Ok(_) => Exit::Failed,
@@ -202,7 +236,13 @@ fn cmd_cases(rest: &[String]) -> Exit {
                     cases::Run::Script { path, .. } => format!("script {path}"),
                     cases::Run::Builtin { name } => format!("builtin {name}"),
                 };
-                println!("{:<14} {:<5} {}{}", c.id, if c.kind == Kind::Host { "host" } else { "boot" }, how, if c.fixture { "  [fixture]" } else { "" });
+                println!(
+                    "{:<14} {:<5} {}{}",
+                    c.id,
+                    if c.kind == Kind::Host { "host" } else { "boot" },
+                    how,
+                    if c.fixture { "  [fixture]" } else { "" }
+                );
             }
             Exit::Ok
         }
@@ -210,7 +250,11 @@ fn cmd_cases(rest: &[String]) -> Exit {
 }
 
 fn cmd_test(rest: &[String], kind: Kind) -> Exit {
-    let allowed: &[&str] = if kind == Kind::Boot { &["arch", "case"] } else { &["case"] };
+    let allowed: &[&str] = if kind == Kind::Boot {
+        &["arch", "case"]
+    } else {
+        &["case"]
+    };
     let a = match Args::parse(rest, allowed, &[]) {
         Ok(a) => a,
         Err(e) => return usage_error(&e),
@@ -245,29 +289,54 @@ fn cmd_test(rest: &[String], kind: Kind) -> Exit {
         return Exit::UnknownCase;
     };
     if case.kind != kind {
-        return usage_error(&format!("case {id} is a {} case; use {}", if case.kind == Kind::Host { "host" } else { "boot" }, if case.kind == Kind::Host { "test-host" } else { "test-boot" }));
+        return usage_error(&format!(
+            "case {id} is a {} case; use {}",
+            if case.kind == Kind::Host {
+                "host"
+            } else {
+                "boot"
+            },
+            if case.kind == Kind::Host {
+                "test-host"
+            } else {
+                "test-boot"
+            }
+        ));
     }
     let archs: Vec<String> = if kind == Kind::Boot {
         match a.value("arch") {
             None => return usage_error("test-boot needs --arch x86_64|aarch64|all"),
             Some("all") => case.archs.clone(),
             Some(x) if case.archs.iter().any(|c| c == x) => vec![x.to_string()],
-            Some(x) => return usage_error(&format!("case {id} does not support arch `{x}` (supports {})", case.archs.join(", "))),
+            Some(x) => {
+                return usage_error(&format!(
+                    "case {id} does not support arch `{x}` (supports {})",
+                    case.archs.join(", ")
+                ));
+            }
         }
     } else {
         vec![]
     };
     let builtin = |name: &str, arch: Option<&str>| crate::extra::run_builtin(name, arch);
     let mut worst = Exit::Ok;
-    let runs: Vec<Option<&str>> = if archs.is_empty() { vec![None] } else { archs.iter().map(|s| Some(s.as_str())).collect() };
+    let runs: Vec<Option<&str>> = if archs.is_empty() {
+        vec![None]
+    } else {
+        archs.iter().map(|s| Some(s.as_str())).collect()
+    };
     for arch in runs {
-        let label = arch.map(|a| format!("{id} [{a}]")).unwrap_or_else(|| id.to_string());
+        let label = arch
+            .map(|a| format!("{id} [{a}]"))
+            .unwrap_or_else(|| id.to_string());
         let outcome = cases::run_case(&root, case, arch, &builtin);
         let exit = outcome.exit();
         match &outcome {
             Outcome::Pass { ran } => println!("PASS    {label} ({ran} test(s))"),
             Outcome::Fail(why) => println!("FAIL    {label}\n{why}"),
-            Outcome::Empty => println!("EMPTY   {label}: the selection ran no tests; an empty run is not a pass"),
+            Outcome::Empty => {
+                println!("EMPTY   {label}: the selection ran no tests; an empty run is not a pass")
+            }
             Outcome::Blocked(why) => println!("BLOCKED {label}: {why}"),
         }
         if exit != Exit::Ok && (worst == Exit::Ok || exit == Exit::Failed) {
@@ -308,6 +377,28 @@ mod tests {
     }
 
     #[test]
+    fn lab_a1_metadata_lists_only_xtask() {
+        let out = Command::new("cargo")
+            .current_dir(repo::root())
+            .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let names: Vec<&str> = v["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        assert_eq!(names, ["xtask"]);
+    }
+
+    #[test]
     fn lab_a1_unknown_command_is_nonzero() {
         assert_eq!(run(&s(&["frobnicate"])), Exit::Usage);
         assert_ne!(Exit::Usage.code(), 0);
@@ -316,7 +407,11 @@ mod tests {
     #[test]
     fn lab_a4_option_parser_rejects_unknown_and_valueless() {
         assert!(Args::parse(&s(&["--nope"]), &["case"], &[]).is_err());
-        assert!(Args::parse(&s(&["--case"]), &["case"], &[]).unwrap_err().contains("needs a value"));
+        assert!(
+            Args::parse(&s(&["--case"]), &["case"], &[])
+                .unwrap_err()
+                .contains("needs a value")
+        );
         let a = Args::parse(&s(&["--case", "LAB-A1", "--run"]), &["case"], &["run"]).unwrap();
         assert_eq!(a.value("case"), Some("LAB-A1"));
         assert!(a.flag("run"));
@@ -324,8 +419,14 @@ mod tests {
 
     #[test]
     fn lab_a4_unknown_case_and_wrong_kind_have_distinct_results() {
-        assert_eq!(run(&s(&["test-host", "--case", "LAB-Z9"])), Exit::UnknownCase);
-        assert_eq!(run(&s(&["test-boot", "--arch", "x86_64", "--case", "LAB-A4"])), Exit::Usage);
+        assert_eq!(
+            run(&s(&["test-host", "--case", "LAB-Z9"])),
+            Exit::UnknownCase
+        );
+        assert_eq!(
+            run(&s(&["test-boot", "--arch", "x86_64", "--case", "LAB-A4"])),
+            Exit::Usage
+        );
         assert_eq!(run(&s(&["test-boot", "--case", "LAB-A4"])), Exit::Usage);
         assert_eq!(run(&s(&["test-host", "--bogus"])), Exit::Usage);
     }
@@ -334,7 +435,10 @@ mod tests {
     fn lab_a4_known_targets() {
         assert!(is_known_target("aarch64-unknown-none-softfloat"));
         assert!(!is_known_target("riscv64gc-unknown-none-elf"));
-        assert_eq!(run(&s(&["build", "--package", "xtask", "--target", "bogus"])), Exit::Usage);
+        assert_eq!(
+            run(&s(&["build", "--package", "xtask", "--target", "bogus"])),
+            Exit::Usage
+        );
         assert_eq!(run(&s(&["build"])), Exit::Usage);
     }
 }

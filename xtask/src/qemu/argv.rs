@@ -88,7 +88,17 @@ pub struct LaunchSpec {
 impl LaunchSpec {
     /// The plan's baseline: TCG, one CPU, 1 GiB, no display or network.
     pub fn baseline(arch: Arch, code: PathBuf, vars: PathBuf, serial_log: PathBuf) -> LaunchSpec {
-        LaunchSpec { arch, code, vars, serial_log, memory_mib: 1024, cpus: 1, drives: vec![], net: None, tpm_socket: None }
+        LaunchSpec {
+            arch,
+            code,
+            vars,
+            serial_log,
+            memory_mib: 1024,
+            cpus: 1,
+            drives: vec![],
+            net: None,
+            tpm_socket: None,
+        }
     }
 }
 
@@ -110,9 +120,22 @@ pub fn build_argv(spec: &LaunchSpec) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![];
     match spec.arch {
         Arch::X86_64 => push(&mut a, &["-machine", "q35", "-cpu", "max"]),
-        Arch::Aarch64 => push(&mut a, &["-machine", "virt,gic-version=3", "-cpu", "cortex-a72"]),
+        Arch::Aarch64 => push(
+            &mut a,
+            &["-machine", "virt,gic-version=3", "-cpu", "cortex-a72"],
+        ),
     }
-    push(&mut a, &["-accel", "tcg", "-m", &spec.memory_mib.to_string(), "-smp", &spec.cpus.to_string()]);
+    push(
+        &mut a,
+        &[
+            "-accel",
+            "tcg",
+            "-m",
+            &spec.memory_mib.to_string(),
+            "-smp",
+            &spec.cpus.to_string(),
+        ],
+    );
     push(&mut a, &["-display", "none"]);
     if spec.net.is_none() {
         push(&mut a, &["-nic", "none"]);
@@ -122,9 +145,15 @@ pub fn build_argv(spec: &LaunchSpec) -> Vec<OsString> {
     a.push(s(format!("file:{}", spec.serial_log.display())));
     push(&mut a, &["-qmp", "stdio", "-no-reboot"]);
     a.push(s("-drive"));
-    a.push(s(format!("if=pflash,format=raw,unit=0,file={},readonly=on", escape_opt(&spec.code))));
+    a.push(s(format!(
+        "if=pflash,format=raw,unit=0,file={},readonly=on",
+        escape_opt(&spec.code)
+    )));
     a.push(s("-drive"));
-    a.push(s(format!("if=pflash,format=raw,unit=1,file={}", escape_opt(&spec.vars))));
+    a.push(s(format!(
+        "if=pflash,format=raw,unit=1,file={}",
+        escape_opt(&spec.vars)
+    )));
     for d in &spec.drives {
         a.push(s("-drive"));
         a.push(s(format!(
@@ -159,7 +188,10 @@ pub fn build_argv(spec: &LaunchSpec) -> Vec<OsString> {
 ///
 /// This is the single choke point every launch passes through.
 pub fn validate_argv(args: &[OsString]) -> Result<(), String> {
-    let text: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let text: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let mut code_flash_readonly = false;
     let mut nic_none = false;
     let mut netdevs = 0;
@@ -170,7 +202,10 @@ pub fn validate_argv(args: &[OsString]) -> Result<(), String> {
         let lower = next.to_ascii_lowercase();
         match a {
             "-drive" => {
-                if lower.contains("physicaldrive") || lower.contains("\\\\.\\") || lower.contains("/dev/") {
+                if lower.contains("physicaldrive")
+                    || lower.contains("\\\\.\\")
+                    || lower.contains("/dev/")
+                {
                     return Err(format!("physical device in drive option: {next}"));
                 }
                 if lower.contains("unit=0") && lower.contains("pflash") {
@@ -185,9 +220,13 @@ pub fn validate_argv(args: &[OsString]) -> Result<(), String> {
                 }
             }
             "-netdev" | "-net" => {
-                let ok = a == "-netdev" && lower.starts_with("socket,") && lower.contains("connect=127.0.0.1:");
+                let ok = a == "-netdev"
+                    && lower.starts_with("socket,")
+                    && lower.contains("connect=127.0.0.1:");
                 if !ok {
-                    return Err(format!("unexpected network argument `{a} {next}`; only a loopback socket link is allowed"));
+                    return Err(format!(
+                        "unexpected network argument `{a} {next}`; only a loopback socket link is allowed"
+                    ));
                 }
                 netdevs += 1;
             }
@@ -198,11 +237,17 @@ pub fn validate_argv(args: &[OsString]) -> Result<(), String> {
                 if lower.starts_with("usb-host") || lower.contains("vfio") {
                     return Err(format!("host device passthrough refused: {next}"));
                 }
-                if (lower.starts_with("virtio-net") || lower.starts_with("e1000") || lower.starts_with("rtl8139")) && netdevs == 0 {
+                if (lower.starts_with("virtio-net")
+                    || lower.starts_with("e1000")
+                    || lower.starts_with("rtl8139"))
+                    && netdevs == 0
+                {
                     return Err(format!("NIC device `{next}` without a private link"));
                 }
             }
-            "-accel" if next != "tcg" => return Err(format!("only -accel tcg is reproducible; got {next}")),
+            "-accel" if next != "tcg" => {
+                return Err(format!("only -accel tcg is reproducible; got {next}"));
+            }
             "-monitor" if next != "none" => return Err("the HMP monitor must be disabled".into()),
             _ => {}
         }
@@ -225,7 +270,10 @@ mod tests {
     use super::*;
 
     fn strings(spec: &LaunchSpec) -> Vec<String> {
-        build_argv(spec).iter().map(|a| a.to_string_lossy().into_owned()).collect()
+        build_argv(spec)
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
     }
 
     fn x86(dir: &str) -> LaunchSpec {
@@ -250,7 +298,12 @@ mod tests {
 
     #[test]
     fn lab_c1_golden_aarch64_virt() {
-        let spec = LaunchSpec::baseline(Arch::Aarch64, "/r/code.fd".into(), "/r/vars.fd".into(), "/r/serial.log".into());
+        let spec = LaunchSpec::baseline(
+            Arch::Aarch64,
+            "/r/code.fd".into(),
+            "/r/vars.fd".into(),
+            "/r/serial.log".into(),
+        );
         assert_eq!(
             strings(&spec).join(" "),
             "-machine virt,gic-version=3 -cpu cortex-a72 -accel tcg -m 1024 -smp 1 -display none -nic none -monitor none \
@@ -264,26 +317,47 @@ mod tests {
     fn lab_c1_paths_with_spaces_stay_single_arguments() {
         let spec = x86(r"C:\Program Files\run dir");
         let args = build_argv(&spec);
-        let code = args.iter().find(|a| a.to_string_lossy().contains("unit=0")).unwrap();
-        assert!(code.to_string_lossy().contains(r"C:\Program Files\run dir/edk2-x86_64-code.fd"));
-        assert_eq!(args.iter().filter(|a| a.to_string_lossy().contains("run dir")).count(), 3);
+        let code = args
+            .iter()
+            .find(|a| a.to_string_lossy().contains("unit=0"))
+            .unwrap();
+        assert!(
+            code.to_string_lossy()
+                .contains(r"C:\Program Files\run dir/edk2-x86_64-code.fd")
+        );
+        assert_eq!(
+            args.iter()
+                .filter(|a| a.to_string_lossy().contains("run dir"))
+                .count(),
+            3
+        );
     }
 
     #[test]
     fn lab_c1_commas_in_drive_paths_are_doubled() {
         let mut spec = x86("/r");
         spec.vars = "/r/a,b/vars.fd".into();
-        assert!(strings(&spec).iter().any(|a| a.contains("file=/r/a,,b/vars.fd")));
+        assert!(
+            strings(&spec)
+                .iter()
+                .any(|a| a.contains("file=/r/a,,b/vars.fd"))
+        );
     }
 
     #[test]
     fn lab_c1_no_writable_code_flash_and_no_physical_device() {
         for arch in [Arch::X86_64, Arch::Aarch64] {
-            let spec = LaunchSpec::baseline(arch, "/r/c.fd".into(), "/r/v.fd".into(), "/r/s.log".into());
+            let spec =
+                LaunchSpec::baseline(arch, "/r/c.fd".into(), "/r/v.fd".into(), "/r/s.log".into());
             validate_argv(&build_argv(&spec)).unwrap();
             let t = strings(&spec).join(" ").to_lowercase();
             assert!(t.contains("unit=0,file=/r/c.fd,readonly=on"));
-            assert!(!t.contains("physicaldrive") && !t.contains("usb") && !t.contains("kvm") && !t.contains("whpx"));
+            assert!(
+                !t.contains("physicaldrive")
+                    && !t.contains("usb")
+                    && !t.contains("kvm")
+                    && !t.contains("whpx")
+            );
         }
     }
 
@@ -314,10 +388,19 @@ mod tests {
     #[test]
     fn lab_c1_disks_and_private_link_render_and_validate() {
         let mut spec = x86("/r");
-        spec.drives.push(DriveSpec { id: "live".into(), path: "/r/disks/live.img".into(), readonly: true });
-        spec.net = Some(NetSpec { port: 4455, mac: "52:54:00:12:34:56".into() });
+        spec.drives.push(DriveSpec {
+            id: "live".into(),
+            path: "/r/disks/live.img".into(),
+            readonly: true,
+        });
+        spec.net = Some(NetSpec {
+            port: 4455,
+            mac: "52:54:00:12:34:56".into(),
+        });
         let a = strings(&spec);
-        assert!(a.contains(&"if=none,id=live,file=/r/disks/live.img,format=raw,readonly=on".to_string()));
+        assert!(a.contains(
+            &"if=none,id=live,file=/r/disks/live.img,format=raw,readonly=on".to_string()
+        ));
         assert!(a.contains(&"socket,id=net0,connect=127.0.0.1:4455".to_string()));
         assert!(!a.contains(&"none".to_string()) || !a.windows(2).any(|w| w[0] == "-nic"));
         validate_argv(&build_argv(&spec)).unwrap();

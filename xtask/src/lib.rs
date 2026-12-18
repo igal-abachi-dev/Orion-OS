@@ -6,15 +6,20 @@
 #![forbid(unsafe_code)]
 
 pub mod cases;
+pub mod ci;
 pub mod cli;
 pub mod doctor;
+pub mod evidence;
 pub mod exit;
 pub mod extra;
 pub mod hashing;
 pub mod layering;
 pub mod qemu;
+pub mod reference;
 pub mod repo;
 pub mod runroot;
+pub mod secrets;
 pub mod tmp;
-pub mod util;
 pub mod toolchain;
+pub mod trust;
+pub mod util;

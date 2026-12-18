@@ -24,12 +24,20 @@ pub struct PipeReader {
 /// Create a connected pipe.
 pub fn pipe() -> (PipeWriter, PipeReader) {
     let (tx, rx) = mpsc::channel();
-    (PipeWriter(tx), PipeReader { rx, pending: vec![] })
+    (
+        PipeWriter(tx),
+        PipeReader {
+            rx,
+            pending: vec![],
+        },
+    )
 }
 
 impl Write for PipeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.send(buf.to_vec()).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "peer closed"))?;
+        self.0
+            .send(buf.to_vec())
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "peer closed"))?;
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -73,7 +81,10 @@ impl Act {
 
 /// `{"return":{},"id":…}` acknowledging `cmd`.
 pub fn ok_reply(cmd: &Value) -> Vec<Act> {
-    vec![Act::raw(format!("{{\"return\":{{}},\"id\":{}}}\n", cmd["id"]))]
+    vec![Act::raw(format!(
+        "{{\"return\":{{}},\"id\":{}}}\n",
+        cmd["id"]
+    ))]
 }
 
 /// Handle for a running fake peer.
@@ -105,7 +116,10 @@ fn run_script(acts: Vec<Act>, out: &mut PipeWriter, stop: &AtomicBool) -> bool {
 
 impl FakePeer {
     /// Start a peer that sends `greeting`, then answers each command through `handler`.
-    pub fn start(greeting: Vec<Act>, mut handler: impl FnMut(&Value) -> Vec<Act> + Send + 'static) -> (Transport, FakePeer) {
+    pub fn start(
+        greeting: Vec<Act>,
+        mut handler: impl FnMut(&Value) -> Vec<Act> + Send + 'static,
+    ) -> (Transport, FakePeer) {
         let (to_peer, from_sup) = pipe();
         let (to_sup, from_peer) = pipe();
         let received = Arc::new(Mutex::new(Vec::new()));
@@ -118,19 +132,29 @@ impl FakePeer {
             }
             for line in BufReader::new(from_sup).lines() {
                 let Ok(line) = line else { return };
-                let Ok(cmd) = serde_json::from_str::<Value>(&line) else { continue };
-                rec.lock().unwrap_or_else(|p| p.into_inner()).push(cmd.clone());
+                let Ok(cmd) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                rec.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(cmd.clone());
                 if !run_script(handler(&cmd), &mut out, &stp) {
                     return;
                 }
             }
         });
-        (Transport::bare(Box::new(from_peer), Box::new(to_peer)), FakePeer { received, stop })
+        (
+            Transport::bare(Box::new(from_peer), Box::new(to_peer)),
+            FakePeer { received, stop },
+        )
     }
 
     /// Commands received so far.
     pub fn received(&self) -> Vec<Value> {
-        self.received.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.received
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 }
 
@@ -166,14 +190,19 @@ pub fn fake_qemu_main(mode: &str) -> i32 {
     let stdin = io::stdin();
     for line in BufReader::new(stdin.lock()).lines() {
         let Ok(line) = line else { return 1 };
-        let Ok(cmd) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(cmd) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         if mode == "hang" && cmd["execute"] != "qmp_capabilities" {
             eprintln!("fake-qemu: hanging on {}", cmd["execute"]);
             thread::sleep(Duration::from_secs(60));
             return 0;
         }
         let reply = match cmd["execute"].as_str() {
-            Some("query-status") => format!("{{\"return\":{{\"status\":\"running\",\"running\":true}},\"id\":{}}}\n", cmd["id"]),
+            Some("query-status") => format!(
+                "{{\"return\":{{\"status\":\"running\",\"running\":true}},\"id\":{}}}\n",
+                cmd["id"]
+            ),
             _ => format!("{{\"return\":{{}},\"id\":{}}}\n", cmd["id"]),
         };
         if mode == "split" {

@@ -71,18 +71,34 @@ pub struct Policy {
 pub fn parse_policy(text: &str) -> Result<Policy, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("layering policy: {e}"))?;
     let mut p = Policy::default();
-    for (name, class) in v["crates"].as_object().ok_or("layering policy: missing `crates`")? {
-        let c = class.as_str().and_then(Class::parse).ok_or_else(|| format!("layering policy: bad class for {name}"))?;
+    for (name, class) in v["crates"]
+        .as_object()
+        .ok_or("layering policy: missing `crates`")?
+    {
+        let c = class
+            .as_str()
+            .and_then(Class::parse)
+            .ok_or_else(|| format!("layering policy: bad class for {name}"))?;
         p.classes.insert(name.clone(), c);
     }
-    for e in v["allowed_external"].as_array().ok_or("layering policy: missing `allowed_external`")? {
-        p.allowed_external.push(e.as_str().ok_or("allowed_external entries must be strings")?.to_string());
+    for e in v["allowed_external"]
+        .as_array()
+        .ok_or("layering policy: missing `allowed_external`")?
+    {
+        p.allowed_external.push(
+            e.as_str()
+                .ok_or("allowed_external entries must be strings")?
+                .to_string(),
+        );
     }
     Ok(p)
 }
 
 /// Load workspace crates through `cargo metadata` (all targets, locked, offline-safe).
-pub fn load_workspace(root: &Path, policy: &Policy) -> Result<(Vec<CrateInfo>, Vec<String>), String> {
+pub fn load_workspace(
+    root: &Path,
+    policy: &Policy,
+) -> Result<(Vec<CrateInfo>, Vec<String>), String> {
     let out = Command::new("cargo")
         .current_dir(root)
         .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
@@ -154,7 +170,10 @@ pub fn strip_non_code(src: &str) -> String {
                     i += 1;
                 }
             }
-        } else if c == 'r' && matches!(next, Some('"') | Some('#')) && raw_string_len(&b, i).is_some() {
+        } else if c == 'r'
+            && matches!(next, Some('"') | Some('#'))
+            && raw_string_len(&b, i).is_some()
+        {
             let n = raw_string_len(&b, i).unwrap_or(1);
             for k in 0..n {
                 out.push(blank(b[i + k]));
@@ -281,7 +300,9 @@ pub fn check_crate(c: &CrateInfo, all: &[CrateInfo], policy: &Policy, report: &m
 
     if c.class != Class::Host {
         if !manifest.contains("[lints]") || !manifest.contains("workspace = true") {
-            report.violations.push(format!("{name}: Cargo.toml must opt in with `[lints] workspace = true`"));
+            report.violations.push(format!(
+                "{name}: Cargo.toml must opt in with `[lints] workspace = true`"
+            ));
         }
         for d in &c.deps {
             let internal = all.iter().find(|o| o.name == d.name);
@@ -293,38 +314,60 @@ pub fn check_crate(c: &CrateInfo, all: &[CrateInfo], policy: &Policy, report: &m
                 None => policy.allowed_external.contains(&d.name),
             };
             if !ok {
-                let target = d.target.as_deref().map(|t| format!(" (target {t})")).unwrap_or_default();
+                let target = d
+                    .target
+                    .as_deref()
+                    .map(|t| format!(" (target {t})"))
+                    .unwrap_or_default();
                 report.violations.push(format!(
                     "{name}: dependency `{}`{target} is not allowed for a {:?} crate",
                     d.name, c.class
                 ));
             }
         }
-        let root_file = ["lib.rs", "main.rs"].iter().map(|f| c.dir.join("src").join(f)).find(|p| p.is_file());
+        let root_file = ["lib.rs", "main.rs"]
+            .iter()
+            .map(|f| c.dir.join("src").join(f))
+            .find(|p| p.is_file());
         match root_file.and_then(|p| fs::read_to_string(p).ok()) {
             Some(text) => {
                 let code = strip_non_code(&text);
                 if !code.contains("#![no_std]") {
-                    report.violations.push(format!("{name}: crate root must declare #![no_std]"));
+                    report
+                        .violations
+                        .push(format!("{name}: crate root must declare #![no_std]"));
                 }
                 if c.class == Class::SafeLeaf && !code.contains("#![forbid(unsafe_code)]") {
-                    report.violations.push(format!("{name}: safe leaf must declare #![forbid(unsafe_code)]"));
+                    report.violations.push(format!(
+                        "{name}: safe leaf must declare #![forbid(unsafe_code)]"
+                    ));
                 }
             }
-            None => report.violations.push(format!("{name}: no src/lib.rs or src/main.rs")),
+            None => report
+                .violations
+                .push(format!("{name}: no src/lib.rs or src/main.rs")),
         }
     }
 
     let mut unsafe_count = 0;
     for f in &files {
-        let Ok(text) = fs::read_to_string(f) else { continue };
+        let Ok(text) = fs::read_to_string(f) else {
+            continue;
+        };
         let code = strip_non_code(&text);
-        let rel = f.strip_prefix(&c.dir).unwrap_or(f).display().to_string().replace('\\', "/");
+        let rel = f
+            .strip_prefix(&c.dir)
+            .unwrap_or(f)
+            .display()
+            .to_string()
+            .replace('\\', "/");
         if c.class != Class::Host {
             for line in word_lines(&code, "std") {
                 let l = code.lines().nth(line - 1).unwrap_or("");
                 if l.contains("std::") || l.contains("extern crate std") {
-                    report.violations.push(format!("{name}: {rel}:{line} uses `std`; Quartz crates are no_std"));
+                    report.violations.push(format!(
+                        "{name}: {rel}:{line} uses `std`; Quartz crates are no_std"
+                    ));
                 }
             }
         }
@@ -333,7 +376,9 @@ pub fn check_crate(c: &CrateInfo, all: &[CrateInfo], policy: &Policy, report: &m
             Class::SafeLeaf => {
                 // `forbid(unsafe_code)` is an attribute argument (`unsafe_code`), not the keyword.
                 for line in hits {
-                    report.violations.push(format!("{name}: {rel}:{line} uses `unsafe` in a safe leaf crate"));
+                    report.violations.push(format!(
+                        "{name}: {rel}:{line} uses `unsafe` in a safe leaf crate"
+                    ));
                 }
             }
             Class::AuditedUnsafe => {
@@ -349,7 +394,9 @@ pub fn check_crate(c: &CrateInfo, all: &[CrateInfo], policy: &Policy, report: &m
                         .iter()
                         .any(|l| l.contains("SAFETY:"));
                     if !justified {
-                        report.violations.push(format!("{name}: {rel}:{line} unsafe block without a `SAFETY:` comment"));
+                        report.violations.push(format!(
+                            "{name}: {rel}:{line} unsafe block without a `SAFETY:` comment"
+                        ));
                     }
                 }
             }
@@ -357,7 +404,10 @@ pub fn check_crate(c: &CrateInfo, all: &[CrateInfo], policy: &Policy, report: &m
         }
     }
     if c.class == Class::AuditedUnsafe {
-        report.inventory.per_crate.insert(name.clone(), unsafe_count);
+        report
+            .inventory
+            .per_crate
+            .insert(name.clone(), unsafe_count);
     }
 }
 
@@ -378,7 +428,9 @@ pub fn check_workspace(root: &Path) -> Result<LayerReport, String> {
     let (crates, unclassified) = load_workspace(root, &policy)?;
     let mut report = check_all(&crates, &policy);
     for u in unclassified {
-        report.violations.push(format!("{u}: workspace member is not classified in profiles/lab/layering.json"));
+        report.violations.push(format!(
+            "{u}: workspace member is not classified in profiles/lab/layering.json"
+        ));
     }
     Ok(report)
 }
@@ -387,16 +439,31 @@ pub fn check_workspace(root: &Path) -> Result<LayerReport, String> {
 mod tests {
     use super::*;
 
-    fn fixture(tag: &str, class: Class, lib: &str, deps: &[&str]) -> (crate::tmp::TempDir, CrateInfo) {
+    fn fixture(
+        tag: &str,
+        class: Class,
+        lib: &str,
+        deps: &[&str],
+    ) -> (crate::tmp::TempDir, CrateInfo) {
         let dir = crate::tmp::TempDir::new(tag);
         fs::create_dir_all(dir.path().join("src")).unwrap();
-        fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"x\"\n[lints]\nworkspace = true\n").unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname=\"x\"\n[lints]\nworkspace = true\n",
+        )
+        .unwrap();
         fs::write(dir.path().join("src/lib.rs"), lib).unwrap();
         let c = CrateInfo {
             name: tag.into(),
             dir: dir.path().to_path_buf(),
             class,
-            deps: deps.iter().map(|d| Dep { name: d.to_string(), target: None }).collect(),
+            deps: deps
+                .iter()
+                .map(|d| Dep {
+                    name: d.to_string(),
+                    target: None,
+                })
+                .collect(),
         };
         (dir, c)
     }
@@ -404,7 +471,10 @@ mod tests {
     const GOOD_LEAF: &str = "#![no_std]\n#![forbid(unsafe_code)]\npub fn f() -> u8 { 1 }\n";
 
     fn policy() -> Policy {
-        Policy { classes: BTreeMap::new(), allowed_external: vec!["bitflags".into()] }
+        Policy {
+            classes: BTreeMap::new(),
+            allowed_external: vec!["bitflags".into()],
+        }
     }
 
     #[test]
@@ -416,17 +486,31 @@ mod tests {
 
     #[test]
     fn lab_a3_std_import_in_safe_leaf_fails() {
-        let (_d, c) = fixture("leaf-std", Class::SafeLeaf, "#![no_std]\n#![forbid(unsafe_code)]\nuse std::vec::Vec;\n", &[]);
+        let (_d, c) = fixture(
+            "leaf-std",
+            Class::SafeLeaf,
+            "#![no_std]\n#![forbid(unsafe_code)]\nuse std::vec::Vec;\n",
+            &[],
+        );
         let r = check_all(&[c], &policy());
-        assert!(r.violations.iter().any(|v| v.contains("uses `std`")), "{:?}", r.violations);
+        assert!(
+            r.violations.iter().any(|v| v.contains("uses `std`")),
+            "{:?}",
+            r.violations
+        );
     }
 
     #[test]
     fn lab_a3_unsafe_in_safe_leaf_fails() {
-        let src = "#![no_std]\n#![forbid(unsafe_code)]\npub fn f(p: *const u8) -> u8 { unsafe { *p } }\n";
+        let src =
+            "#![no_std]\n#![forbid(unsafe_code)]\npub fn f(p: *const u8) -> u8 { unsafe { *p } }\n";
         let (_d, c) = fixture("leaf-unsafe", Class::SafeLeaf, src, &[]);
         let r = check_all(&[c], &policy());
-        assert!(r.violations.iter().any(|v| v.contains("uses `unsafe`")), "{:?}", r.violations);
+        assert!(
+            r.violations.iter().any(|v| v.contains("uses `unsafe`")),
+            "{:?}",
+            r.violations
+        );
     }
 
     #[test]
@@ -434,7 +518,11 @@ mod tests {
         let (_d, c) = fixture("leaf-bare", Class::SafeLeaf, "pub fn f() {}\n", &[]);
         let r = check_all(&[c], &policy());
         assert!(r.violations.iter().any(|v| v.contains("#![no_std]")));
-        assert!(r.violations.iter().any(|v| v.contains("forbid(unsafe_code)")));
+        assert!(
+            r.violations
+                .iter()
+                .any(|v| v.contains("forbid(unsafe_code)"))
+        );
     }
 
     #[test]
@@ -459,7 +547,11 @@ mod tests {
         let src = "#![no_std]\npub fn f(p: *const u8) -> u8 { unsafe { *p } }\n";
         let (_d, c) = fixture("hal-bad", Class::AuditedUnsafe, src, &[]);
         let r = check_all(&[c], &policy());
-        assert!(r.violations.iter().any(|v| v.contains("SAFETY")), "{:?}", r.violations);
+        assert!(
+            r.violations.iter().any(|v| v.contains("SAFETY")),
+            "{:?}",
+            r.violations
+        );
     }
 
     #[test]
@@ -467,15 +559,28 @@ mod tests {
         let (_d1, hal) = fixture("hal", Class::AuditedUnsafe, "#![no_std]\n", &[]);
         let (_d2, core) = fixture("core", Class::SafeLeaf, GOOD_LEAF, &["hal"]);
         let r = check_all(&[hal, core], &policy());
-        assert!(r.violations.iter().any(|v| v.contains("dependency `hal`")), "{:?}", r.violations);
+        assert!(
+            r.violations.iter().any(|v| v.contains("dependency `hal`")),
+            "{:?}",
+            r.violations
+        );
     }
 
     #[test]
     fn lab_a3_unknown_external_dependency_fails_even_when_target_specific() {
         let (_d, mut c) = fixture("leaf-dep", Class::SafeLeaf, GOOD_LEAF, &[]);
-        c.deps.push(Dep { name: "serde_json".into(), target: Some("cfg(unix)".into()) });
+        c.deps.push(Dep {
+            name: "serde_json".into(),
+            target: Some("cfg(unix)".into()),
+        });
         let r = check_all(&[c], &policy());
-        assert!(r.violations.iter().any(|v| v.contains("serde_json") && v.contains("cfg(unix)")), "{:?}", r.violations);
+        assert!(
+            r.violations
+                .iter()
+                .any(|v| v.contains("serde_json") && v.contains("cfg(unix)")),
+            "{:?}",
+            r.violations
+        );
     }
 
     #[test]
@@ -484,10 +589,17 @@ mod tests {
         let tmpl = root.join("templates/safe-leaf");
         let dir = crate::tmp::TempDir::new("template");
         fs::create_dir_all(dir.path().join("src")).unwrap();
-        let manifest = fs::read_to_string(tmpl.join("Cargo.toml.tmpl")).unwrap().replace("{{name}}", "demo-leaf");
+        let manifest = fs::read_to_string(tmpl.join("Cargo.toml.tmpl"))
+            .unwrap()
+            .replace("{{name}}", "demo-leaf");
         fs::write(dir.path().join("Cargo.toml"), manifest).unwrap();
         fs::copy(tmpl.join("src/lib.rs.tmpl"), dir.path().join("src/lib.rs")).unwrap();
-        let c = CrateInfo { name: "demo-leaf".into(), dir: dir.path().to_path_buf(), class: Class::SafeLeaf, deps: vec![] };
+        let c = CrateInfo {
+            name: "demo-leaf".into(),
+            dir: dir.path().to_path_buf(),
+            class: Class::SafeLeaf,
+            deps: vec![],
+        };
         let r = check_all(&[c], &policy());
         assert!(r.violations.is_empty(), "{:?}", r.violations);
     }
