@@ -12,6 +12,7 @@ pub mod exit;
 pub mod extra;
 pub mod hashing;
 pub mod layering;
+pub mod qemu;
 pub mod repo;
 pub mod runroot;
 pub mod tmp;

@@ -101,23 +101,26 @@ fn s(x: impl Into<OsString>) -> OsString {
     x.into()
 }
 
+fn push(a: &mut Vec<OsString>, items: &[&str]) {
+    a.extend(items.iter().map(|i| s(*i)));
+}
+
 /// Build the argument vector (without the executable name).
 pub fn build_argv(spec: &LaunchSpec) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![];
-    let mut push = |items: &[&str]| a.extend(items.iter().map(|i| s(*i)));
     match spec.arch {
-        Arch::X86_64 => push(&["-machine", "q35", "-cpu", "max"]),
-        Arch::Aarch64 => push(&["-machine", "virt,gic-version=3", "-cpu", "cortex-a72"]),
+        Arch::X86_64 => push(&mut a, &["-machine", "q35", "-cpu", "max"]),
+        Arch::Aarch64 => push(&mut a, &["-machine", "virt,gic-version=3", "-cpu", "cortex-a72"]),
     }
-    push(&["-accel", "tcg", "-m", &spec.memory_mib.to_string(), "-smp", &spec.cpus.to_string()]);
-    push(&["-display", "none"]);
+    push(&mut a, &["-accel", "tcg", "-m", &spec.memory_mib.to_string(), "-smp", &spec.cpus.to_string()]);
+    push(&mut a, &["-display", "none"]);
     if spec.net.is_none() {
-        push(&["-nic", "none"]);
+        push(&mut a, &["-nic", "none"]);
     }
-    push(&["-monitor", "none"]);
+    push(&mut a, &["-monitor", "none"]);
     a.push(s("-serial"));
     a.push(s(format!("file:{}", spec.serial_log.display())));
-    push(&["-qmp", "stdio", "-no-reboot"]);
+    push(&mut a, &["-qmp", "stdio", "-no-reboot"]);
     a.push(s("-drive"));
     a.push(s(format!("if=pflash,format=raw,unit=0,file={},readonly=on", escape_opt(&spec.code))));
     a.push(s("-drive"));
@@ -142,12 +145,12 @@ pub fn build_argv(spec: &LaunchSpec) -> Vec<OsString> {
     if let Some(sock) = &spec.tpm_socket {
         a.push(s("-chardev"));
         a.push(s(format!("socket,id=chrtpm,path={}", escape_opt(sock))));
-        push(&["-tpmdev", "emulator,id=tpm0,chardev=chrtpm"]);
+        push(&mut a, &["-tpmdev", "emulator,id=tpm0,chardev=chrtpm"]);
         let dev = match spec.arch {
             Arch::X86_64 => "tpm-tis,tpmdev=tpm0",
             Arch::Aarch64 => "tpm-tis-device,tpmdev=tpm0",
         };
-        push(&["-device", dev]);
+        push(&mut a, &["-device", dev]);
     }
     a
 }
