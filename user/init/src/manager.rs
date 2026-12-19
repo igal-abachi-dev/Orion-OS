@@ -59,7 +59,7 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), Er
         (6, 0),
         (7, 0),
         (8, 0),
-        (9,0),
+        (9, 0),
         (0, 0),
     ];
     let count = match scenario {

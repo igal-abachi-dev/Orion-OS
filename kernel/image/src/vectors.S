@@ -67,6 +67,8 @@ qz_common:
 # user access is enabled only around the faultable instruction.
 .global qz_copy
 qz_copy:
+    # Do not start the user operand load ahead of the completed validation.
+    lfence
     cld
     xchg rdx,rcx
     test rdx,rdx

@@ -1,4 +1,22 @@
 .section .text,"ax"
+# Only clobber caller-saved registers while user words are in the frame.
+.macro predictor
+    test byte ptr [rip + {policy}],1
+    jz 7f
+    mov ecx,0x49
+    mov eax,1
+    xor edx,edx
+    wrmsr
+7:
+    lfence
+.endm
+.macro leave_kernel
+    predictor
+    test byte ptr [rip + {policy}],2
+    jz 8f
+    verw word ptr [rip + {selector}]
+8:
+.endm
 .global qz_enter
 qz_enter:
     .irp reg,rbx,rbp,r12,r13,r14,r15,rdi
@@ -12,11 +30,13 @@ qz_enter:
     mov ecx,22
     cld
     rep movsq
+    leave_kernel
     .irp reg,r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax
     pop \reg
     .endr
     add rsp,16
     swapgs
+    lfence
     iretq
 
 .global qz_syscall
@@ -48,7 +68,30 @@ qz_save:
     mov rdi,[rsp]
     mov ecx,22
     rep movsq
+    predictor
     .irp reg,rdi,r15,r14,r13,r12,rbp,rbx
     pop \reg
     .endr
     ret
+.if {lab}
+.global qz_sample
+qz_sample:
+    lfence
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov r8,rax
+    lfence
+    mov r9d,64
+6:
+    leave_kernel
+    predictor
+    dec r9d
+    jnz 6b
+    lfence
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    sub rax,r8
+    ret
+.endif

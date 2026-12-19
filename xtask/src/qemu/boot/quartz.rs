@@ -173,6 +173,24 @@ fn user_c5_require_every_reason_heartbeat_and_final_marker() {
         assert!(!exact_trace(&bad, &e, "a"));
     }
 }
+fn cpu_sample(serial: &str) -> Option<(u8, u64)> {
+    let fields = serial
+        .lines()
+        .find_map(|s| s.strip_prefix("[QZ:CPU] tsd pce-off policy="))?
+        .split_once(" build=")?
+        .0;
+    let (policy, ticks) = fields.split_once(" ticks64=")?;
+    let mask = policy.parse::<u8>().ok()?;
+    let time = ticks.parse::<u64>().ok()?;
+    (mask < 4 && time > 0).then_some((mask, time))
+}
+#[test]
+fn user_e7_validate_cpu_sample() {
+    let sample = "[QZ:CPU] tsd pce-off policy=0 ticks64=42 build=aa run=test";
+    assert_eq!(cpu_sample(sample), Some((0, 42)));
+    assert_eq!(cpu_sample(&sample.replace("=0", "=4")), None);
+    assert_eq!(cpu_sample(&sample.replace("=42", "=0")), None);
+}
 struct LayoutSample {
     image: String,
     stamp: String,
@@ -264,7 +282,9 @@ fn check(
                     .into(),
             );
         }
-        if case=="USER-E7"{e.markers.push("[QZ:CPU] tsd pce-off".into());}
+        if case == "USER-E7" {
+            e.markers.push("[QZ:CPU] tsd pce-off".into());
+        }
         if stage >= 6 && variant != 8 {
             e.markers.push("[QZ:LOG] init alive".into());
         }
@@ -391,6 +411,7 @@ fn check(
         expectation,
     };
     println!("{} {} negative={negative}", case, run.run_id());
+    let mut sample = None;
     let result = launch(&plan, tools, &run, Some(drive)).and_then(|rep| {
         if bare || case == "BOOT-C6" || isolation {
             let serial = std::fs::read_to_string(&rep.serial_log)
@@ -417,6 +438,12 @@ fn check(
                     tag: tag.into(),
                 });
             }
+            if case == "USER-E7" {
+                sample = Some(
+                    cpu_sample(&serial)
+                        .ok_or_else(|| BootError::GuestEvent("invalid CPU sample".into()))?,
+                );
+            }
             if !exact_trace(&serial, &plan.expectation, &build[..16]) {
                 return Err(BootError::GuestEvent(
                     "unexpected boot sequence or build identity".into(),
@@ -435,6 +462,9 @@ fn check(
         && ok
     {
         detail.push_str(&format!(" pair={} layout-tag={}", sample.stamp, sample.tag));
+    }
+    if let Some((policy, ticks)) = sample {
+        detail.push_str(&format!(" policy={policy} ticks64={ticks}"));
     }
     let rec = Record {
         case_id: case.into(),
@@ -464,7 +494,7 @@ fn check(
         mode: Mode::Qemu,
         assertions: vec![Assertion {
             name: match (case, negative) {
-                ("USER-E7",_)=>"cpu-domain-controls",
+                ("USER-E7", _) => "cpu-domain-controls",
                 ("USER-E6", _) if !repeat => "kernel-layout-baseline",
                 ("USER-E6", _) => "distinct-kernel-layout",
                 ("MEM-C3", true) => "unmapped",
@@ -530,7 +560,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
     }
     let variants: &[u8] = match case {
         "USER-E6" => &[10, 10],
- "USER-E7"=>&[11],
+        "USER-E7" => &[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],
         "USER-B3" => &[0],

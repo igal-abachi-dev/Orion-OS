@@ -120,7 +120,7 @@ impl Evidence {
                 [_, 0, 0] if child == 9 => "x87 nm=0",
                 [_, 0, 0] if child == 10 => "sse nm=0",
                 [_, 0, 0] if child == 11 => "umip gp=0",
-                [_,0,0] if child==12=>"tsd gp=0",
+                [_, 0, 0] if child == 12 => "tsd gp=0",
                 [_, 0, 0] => "device gp=0",
                 _ => return Err(Error::Invalid),
             };

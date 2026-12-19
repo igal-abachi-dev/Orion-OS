@@ -1,7 +1,10 @@
 //! One BSP, one live kernel continuation. No scheduler or PCIDs yet.
 use super::TSS;
 use core::arch::{asm, global_asm, x86_64::__cpuid};
+use core::sync::atomic::{AtomicU8, Ordering};
 use quartz_abi::Error;
+static POLICY: AtomicU8 = AtomicU8::new(0);
+static SELECTOR: u16 = 16;
 const CS: u64 = 0x33;
 const SS: u64 = 0x2b;
 pub const SYSCALL: u64 = 256;
@@ -97,13 +100,16 @@ pub unsafe fn install() -> Result<(), Error> {
     } else {
         0
     };
+    let leaf = (__cpuid(0).eax >= 7).then(|| core::arch::x86_64::__cpuid_count(7, 0).edx);
+    let mask = quartz_boot::speculation::policy(leaf);
+    POLICY.store(mask, Ordering::Release);
     let (cr4, cr0): (u64, u64);
     // SAFETY: CPUID confirms SYSCALL. Disable user FSGSBASE, initialize the
     // paired GS bases, mask unsafe flags before any SYSCALL entry instruction.
     unsafe {
         // No FP/SIMD in the freestanding kernel. TS and MP also trap WAIT.
         // Keep TS set across all user entries until extended state is saved.
-        asm!("mov rax,cr4","and rax,-65537","or rax,512","or rax,{umip}","mov cr4,rax",
+        asm!("mov rax,cr4","and rax,-65793","or rax,516","or rax,{umip}","mov cr4,rax",
         "mov rax,cr0","or rax,10","mov cr0,rax","mov {a},cr4","mov {b},cr0",
         umip=in(reg)umip,a=out(reg)cr4,b=out(reg)cr0,out("rax")_);
         write(0xc0000101, (&raw mut LOCAL.0) as u64);
@@ -113,12 +119,34 @@ pub unsafe fn install() -> Result<(), Error> {
         write(0xc0000084, 0x47700);
         asm!("rdmsr","or eax,1","wrmsr",in("ecx")0xc0000080u32,out("eax")_,out("edx")_);
     }
-    if cr0 & 10 != 10 || cr4 & (umip | 512 | 1 << 16) != (umip | 512) {
+    if cr0 & 10 != 10 || cr4 & (umip | 516 | 1 << 16 | 1 << 8) != (umip | 516) {
         return Err(Error::Denied);
     }
+    #[cfg(feature = "lab")]
+    if crate::handoff::fault() == 11 {
+        if __cpuid(1).edx & (1 << 4) == 0 {
+            return Err(Error::Unsupported);
+        }
+        // SAFETY: CPL0 on masked BSP. Sample only advertised controls.
+        // The lab helper uses caller-saved registers and a balanced return.
+        let ticks = unsafe { qz_sample() };
+        if ticks == 0 {
+            return Err(Error::Invalid);
+        }
+        crate::serial::line(format_args!(
+            "[QZ:CPU] tsd pce-off policy={mask} ticks64={ticks}"
+        ));
+    }
     Ok(())
+}
+#[cfg(feature = "lab")]
+// SAFETY: Matched by the lab-only qz_sample assembly using the SysV ABI.
+unsafe extern "C" {
+    fn qz_sample() -> u64;
 }
 // SAFETY: The trap assembly and this frame use exactly the register order
 // in vectors.S. A guarded kernel stack holds the suspended caller, TSS.RSP0
 // and kernel GS point just below its saved state. No Rust call on user SP.
-global_asm!(include_str!("ring.S"),tss=sym TSS);
+// The boot CPU advertises every optional MSR and buffer clear operation.
+// The memory selector is the installed writable kernel data segment.
+global_asm!(include_str!("ring.S"),tss=sym TSS,policy=sym POLICY,selector=sym SELECTOR, lab=const cfg!(feature="lab") as u8);

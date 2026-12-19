@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod acpi;
+pub mod speculation;
 pub const START: [u64; 4] = [
     0xf6b8f4b39de7d1ae,
     0xfab91a6940fcb9cf,
