@@ -32,6 +32,24 @@ Reserved bytes are zero. Loader memory stays reserved while parked CPUs retain
 their launch records. The boot archive and kernel remain reserved independently.
 The ABI and machine entry checks are exercised by the BOOT-A host cases.
 
+## Kernel placement
+
+The host builds a static PIE. The image check permits only relative
+relocations into file-backed data outside requests and dynamic metadata.
+The [pinned loader configuration](https://github.com/limine-bootloader/limine/blob/v12.x/CONFIG.md)
+requests KASLR. The loader chooses the slide using its boot-time randomness.
+Quartz checks the reported base against the relocated image and preserves
+the mapping in each private root. An invalid handoff halts boot. The ordinary
+image cannot attest entropy quality and accepts a zero slide if selected.
+
+USER-E6 rejects a zero slide and compares two fresh Q35 boots of byte-identical
+disks. They share the first image stamp and have separate host runs and
+firmware variable copies. Only the dedicated lab emits the placement digest
+prefix. Treat it as sensitive lab evidence, since the address space is small.
+This detects fixed placement without proving entropy quality. The lab isolation
+probe uses a fixed supervisor RO/NX alias of one text frame, absent in normal
+builds. User executables still use fixed addresses.
+
 ## M2 isolation gate
 
 Run `cargo xtask test-boot --arch x86_64 --case USER-C5` from the workspace
@@ -42,11 +60,14 @@ It creates one suspended child at a time and checks the four-word
 
 | Children | Expected outcome |
 | --- | --- |
-| 1 and 9 | Normal exit with code 42 |
+| 1 and 13 | Normal exit with code 42 |
 | 2 | Manager stops the suspended child |
 | 3–6 | Guard-page faults, including reply reuse, default termination and a dropped reply |
 | 7 | User read of supervisor text raises a protection page fault |
 | 8 | User port read raises a general protection fault |
+| 9–10 | x87 and SSE each raise device-not-available while FP state is disabled |
+| 11 | SGDT raises a general protection fault with UMIP enabled |
+| 12 | RDTSC raises a general protection fault with TSD enabled |
 
 Each `[QZ:DEATH]` must have a matching `[QZ:HEARTBEAT]`. In this test only,
 the kernel clears the first 32 bytes of init's IPC page before returning

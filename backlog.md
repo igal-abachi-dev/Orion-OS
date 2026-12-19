@@ -998,10 +998,10 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 <a id="pre-m3"></a>
 ### M2 → M3 handoff · 2026-12-19
 
-**Resumed at [USER-E6](#user-e6).** Local `cargo xtask ci` passed at `out/evidence/CI/20261219T161656Z/job.json`. Local working tree `e02891e+dirty` contains uncommitted implementation files. Preserve the working tree. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
+**Resumed at [USER-E7](#user-e7).** Local `cargo xtask ci` passed at `out/evidence/CI/20261219T161656Z/job.json`. Local working tree `e02891e+dirty` contains uncommitted implementation files. Preserve the working tree. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
 
 - M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D5 are reviewed. M3 IPC 0/13 and M4 BUS/CON 0/19 are untouched implementations.
-- **Next** D1–D9 passed. Prioritize E6 KASLR and E7 CPU mitigations, then E1–E5 and E8. Keep M3 paused.
+- **Next** D1–D9 and E6 passed. Prioritize E7 CPU mitigations, then E1–E5 and E8. Keep M3 paused.
 - **Suggested order** D6 → D7 → D8 → D9 → E1–E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Keep M3 paused even after E8.
 - **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap/table arena. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
 
@@ -1184,7 +1184,7 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 <a id="user-e6"></a>
 #### USER-E6 · Randomize the kernel load address
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-D8](#user-d8)
+**Priority** P0 · **Status** Done · **Depends on** [USER-D8](#user-d8)
 
 - **Description** Randomize the kernel load address.
 - **How to implement** Evaluate Limine relocatable ELF and explicit KASLR. Validate relocation kinds, targets and W^X. Replace fixed-base assumptions in lab probes and fault formatting without exposing addresses to user code.
@@ -1192,16 +1192,19 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E6`
 - **Owner** Codex
 - **Started** 2026-12-19
+- **Evidence** 78d3ea2+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-E6` · Passed independent review. Two fresh Q35 boots of identical disks (SHA-256 prefix 470de320) had distinct nonzero slides and completed isolation. `cargo test --locked -p xtask --lib --target-dir target/host-tests user_e6_` rejected malformed relocation metadata. `cargo xtask test-boot --arch x86_64 --case USER-C5` passed (20261219T163230Z-21460-cbf8cc86 and 20261219T163237Z-21460-f4d41328), as did BOOT-C6 and MEM-C2. Relies on loader entropy. Records under `out/evidence/USER-E6/` (20261219T163219Z-55700-53e0e3b5, 20261219T163212Z-55700-d967361e). · `out/evidence/review/USER-E6.txt`
 
 <a id="user-e7"></a>
 #### USER-E7 · Apply and test CPU side-channel mitigations
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D6](#user-d6)
+**Priority** P0 · **Status** In progress · **Depends on** [USER-D6](#user-d6)
 
 - **Description** Apply and test CPU side-channel mitigations.
 - **How to implement** Document the threat model and CPU support matrix. Review speculation barriers on user access and privilege transitions, predictor and buffer isolation between domains, timer exposure and SMT policy before multicore.
 - **Acceptance criteria** Exercise supported and unsupported feature paths. Confirm correct placement and readback where available, measure overhead and document residual risks. QEMU cannot prove physical side-channel resistance.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E7`
+- **Owner** Codex
+- **Started** 2026-12-19
 
 <a id="user-e8"></a>
 #### USER-E8 · Revalidate the pre-M3 baseline

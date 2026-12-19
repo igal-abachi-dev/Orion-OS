@@ -290,7 +290,7 @@ impl<'a> Kernel<'a, '_> {
                     if handoff::stage() >= 7 {
                         task.evidence.check()?;
                         if handoff::stage() == 9 {
-                            if (parked, resumed, traps) != (11, 11, 33) {
+                            if (parked, resumed, traps) != (12, 12, 36) {
                                 return Err(Error::Invalid);
                             }
                             serial::line(format_args!(

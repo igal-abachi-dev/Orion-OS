@@ -59,6 +59,7 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), Er
         (6, 0),
         (7, 0),
         (8, 0),
+        (9,0),
         (0, 0),
     ];
     let count = match scenario {
@@ -90,7 +91,7 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), Er
             1 => [STOPPED, 0, 0],
             2 | 3 => [FAULT + 14, 0x5ffe_ffff, 4],
             4 => [FAULT + 14, 0xffff_ffff_8000_0000, 5],
-            5 | 8 => [FAULT + 13, 0, 0],
+            5 | 8 | 9 => [FAULT + 13, 0, 0],
             6 | 7 => [FAULT + 7, 0, 0],
             _ => return Err(Error::Invalid),
         };

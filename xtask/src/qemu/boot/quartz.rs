@@ -126,6 +126,7 @@ fn add_child_markers(e: &mut Expectation) {
         "x87 nm=0",
         "sse nm=0",
         "umip gp=0",
+        "tsd gp=0",
         "exit code=42",
     ];
     for (i, reason) in reasons.into_iter().enumerate() {
@@ -138,7 +139,7 @@ fn add_child_markers(e: &mut Expectation) {
 
 #[test]
 fn user_d6_dispatch_counts_are_exact() {
-    let marker = "[QZ:DISPATCH] parked=11 resumed=11 child-traps=33";
+    let marker = "[QZ:DISPATCH] parked=12 resumed=12 child-traps=36";
     let e = quartz_expectation("1", &[marker]);
     assert!(exact_trace(&format!("{marker} build=a run=1\n"), &e, "a"));
     assert!(!exact_trace(&format!("{marker}0 build=a run=1\n"), &e, "a"));
@@ -172,15 +173,20 @@ fn user_c5_require_every_reason_heartbeat_and_final_marker() {
         assert!(!exact_trace(&bad, &e, "a"));
     }
 }
+struct LayoutSample {
+    image: String,
+    stamp: String,
+    tag: String,
+}
 fn check(
     root: &Path,
     case: &str,
     tools: &Toolset,
     variant: u8,
-    previous: &mut Option<(String, String)>,
+    previous: &mut Option<LayoutSample>,
 ) -> Result<(), String> {
     let bare = case == "USER-D2" && variant == 9;
-    let negative = variant != 0 && !bare;
+    let negative = variant != 0 && !bare && case != "USER-E6";
     let isolation = !bare && !case.starts_with("BOOT-");
     let out = root.join("out/runs");
     let run = RunRoot::create(&out, case)?;
@@ -194,7 +200,14 @@ fn check(
             && variant != 8,
     )?;
     let build = crate::hashing::sha256_hex(&elf);
-    stamp(&mut elf, run.run_id())?;
+    let repeat = previous.is_some();
+    // E6 compares byte-identical media. The host still creates a fresh
+    // serial log, vars copy, run directory and evidence record per boot.
+    let stamp_id = previous
+        .as_ref()
+        .map_or(run.run_id(), |s| s.stamp.as_str())
+        .to_owned();
+    stamp(&mut elf, &stamp_id)?;
     let off = u64::from_le_bytes(elf[128..136].try_into().unwrap()) as usize;
     elf[off + 48..off + 64].copy_from_slice(&build.as_bytes()[..16]);
     if bare {
@@ -211,13 +224,13 @@ fn check(
             "USER-C2" => 6,
             "USER-C3" => 7,
             "USER-C4" => 8,
-            "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6" | "USER-C5" => 9,
+            "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6" | "USER-E7" | "USER-C5" => 9,
             _ => return Err("unknown isolation stage".into()),
         };
         elf[off + 70] = stage;
         stamp_fault(&mut elf, variant);
         let mut e = quartz_expectation(
-            run.run_id(),
+            &stamp_id,
             &[
                 "[QZ:ENTRY]",
                 "[QZ:MEM] pages=",
@@ -251,13 +264,14 @@ fn check(
                     .into(),
             );
         }
+        if case=="USER-E7"{e.markers.push("[QZ:CPU] tsd pce-off".into());}
         if stage >= 6 && variant != 8 {
             e.markers.push("[QZ:LOG] init alive".into());
         }
         if stage >= 9 {
             add_child_markers(&mut e);
             e.markers
-                .push("[QZ:DISPATCH] parked=11 resumed=11 child-traps=33".into());
+                .push("[QZ:DISPATCH] parked=12 resumed=12 child-traps=36".into());
         }
         if stage >= 4 {
             e.markers
@@ -391,13 +405,17 @@ fn check(
                     .ok_or_else(|| BootError::GuestEvent("missing layout evidence".into()))?;
                 if previous
                     .as_ref()
-                    .is_some_and(|(id, last)| id != &build || last == tag)
+                    .is_some_and(|prior| prior.image != guard.sha256() || prior.tag == tag)
                 {
                     return Err(BootError::GuestEvent(
-                        "kernel build changed or layout repeated".into(),
+                        "disk image changed or layout repeated".into(),
                     ));
                 }
-                *previous = Some((build.clone(), tag.into()));
+                *previous = Some(LayoutSample {
+                    stamp: stamp_id.clone(),
+                    image: guard.sha256().into(),
+                    tag: tag.into(),
+                });
             }
             if !exact_trace(&serial, &plan.expectation, &build[..16]) {
                 return Err(BootError::GuestEvent(
@@ -409,10 +427,15 @@ fn check(
     });
     guard.verify()?;
     let ok = result.is_ok();
-    let detail = match &result {
+    let mut detail = match &result {
         Ok(rep) => format!("{} {:?} {:.2}s", rep.status, rep.matched, rep.seconds),
         Err(e) => e.to_string(),
     };
+    if let Some(sample) = previous.as_ref()
+        && ok
+    {
+        detail.push_str(&format!(" pair={} layout-tag={}", sample.stamp, sample.tag));
+    }
     let rec = Record {
         case_id: case.into(),
         subtasks: vec![case.into()],
@@ -441,6 +464,8 @@ fn check(
         mode: Mode::Qemu,
         assertions: vec![Assertion {
             name: match (case, negative) {
+                ("USER-E7",_)=>"cpu-domain-controls",
+                ("USER-E6", _) if !repeat => "kernel-layout-baseline",
                 ("USER-E6", _) => "distinct-kernel-layout",
                 ("MEM-C3", true) => "unmapped",
                 ("USER-B3", false) => "init-image",
@@ -505,6 +530,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
     }
     let variants: &[u8] = match case {
         "USER-E6" => &[10, 10],
+ "USER-E7"=>&[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],
         "USER-B3" => &[0],

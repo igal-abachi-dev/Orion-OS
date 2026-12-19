@@ -190,6 +190,7 @@ pub fn fault_probe(mode: u64) {
         match mode {
             6 => core::arch::asm!("fninit", "ud2", options(noreturn)),
             7 => core::arch::asm!("xorps xmm0,xmm0", "ud2", options(noreturn)),
+            9=>core::arch::asm!("rdtsc","ud2",options(noreturn)),
             8 => core::arch::asm!("sub rsp,16", "sgdt [rsp]", "ud2", options(noreturn)),
             _ => {}
         }

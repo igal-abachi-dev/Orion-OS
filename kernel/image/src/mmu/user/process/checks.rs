@@ -99,11 +99,11 @@ impl Evidence {
         }
         let guard = [FAULT + 14, TOP - STACK_BYTES - 1, 4];
         let expected = match self.complete {
-            0 | 11 => [42, 0, 0],
+            0 | 12 => [42, 0, 0],
             1 => [STOPPED, 0, 0],
             2..=5 => guard,
             6 => [FAULT + 14, 0xffff_ffff_8000_0000, 5],
-            7 | 10 => [FAULT + 13, 0, 0],
+            7 | 10 | 11 => [FAULT + 13, 0, 0],
             8 | 9 => [FAULT + 7, 0, 0],
             _ => return Err(Error::Invalid),
         };
@@ -120,6 +120,7 @@ impl Evidence {
                 [_, 0, 0] if child == 9 => "x87 nm=0",
                 [_, 0, 0] if child == 10 => "sse nm=0",
                 [_, 0, 0] if child == 11 => "umip gp=0",
+                [_,0,0] if child==12=>"tsd gp=0",
                 [_, 0, 0] => "device gp=0",
                 _ => return Err(Error::Invalid),
             };
@@ -147,7 +148,7 @@ impl Evidence {
                 != match handoff::stage() {
                     7 => 1,
                     8 => 6,
-                    9 => 12,
+                    9 => 13,
                     _ => return Err(Error::Invalid),
                 }
             || advanced && !self.stale
