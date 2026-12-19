@@ -1,0 +1,131 @@
+//! User ABI v0 veneers. Syscall inputs are never kernel pointers.
+#[cfg(feature = "lab")]
+use super::Bootstrap;
+use super::abort;
+use quartz_abi::{Error, Rights as R, Syscall as Op};
+type Reply = Result<u64, Error>;
+pub fn exit(code: u64) -> ! {
+    let _ = call(Op::ThreadExit as u64, [code, 0, 0, 0, 0, 0]);
+    abort()
+}
+pub fn device_check(handle: u64) -> Reply {
+    call(Op::DeviceControl as u64, [handle, 0, 0, 0, 0, 0])
+}
+pub fn process(parent: u64, budget: u64, segments: &[[u64; 5]], entry: u64, grant: u64) -> Reply {
+    call(
+        Op::ProcCreate as u64,
+        [
+            parent,
+            budget,
+            segments.as_ptr() as u64,
+            segments.len() as u64,
+            entry,
+            grant,
+        ],
+    )
+}
+pub fn thread(process: u64, entry: u64, mode: u64, supervision: u64) -> Reply {
+    call(
+        Op::ThreadCreate as u64,
+        [process, entry, mode, supervision, 0, 0],
+    )
+}
+pub fn start(thread: u64) -> Reply {
+    call(Op::ThreadStart as u64, [thread, 0, 0, 0, 0, 0])
+}
+fn call(op: u64, args: [u64; 6]) -> Reply {
+    words(op, args).map(|v| v[0])
+}
+pub fn wait(task: u64) -> Result<[u64; 4], Error> {
+    words(Op::TaskWait as u64, [task, 0, 0, 0, 0, 0])
+}
+pub fn stop(task: u64) -> Reply {
+    call(Op::TaskStop as u64, [task, 0, 0, 0, 0, 0])
+}
+pub fn terminate(reply: u64) -> Reply {
+    call(
+        Op::FaultReply as u64,
+        [reply, quartz_abi::task::TERMINATE, 0, 0, 0, 0],
+    )
+}
+fn words(op: u64, [mut a, mut b, mut c, mut d, e, f]: [u64; 6]) -> Result<[u64; 4], Error> {
+    let status: u64;
+    // SAFETY: Internal veneers restrict VM operations to the reserved mapping
+    // arena, away from the program, heap, TLS and stack. Registers match ABI v0.
+    unsafe {
+        core::arch::asm!("syscall",inout("rax")op=>status,inout("rdi")a,inout("rsi")b,inout("rdx")c,inout("r10")d,inout("r8")e=>_,inout("r9")f=>_,out("rcx")_,out("r11")_);
+    }
+    if status == 0 {
+        Ok([a, b, c, d])
+    } else {
+        Err(Error::try_from(status).unwrap_or_else(|_| abort()))
+    }
+}
+pub fn log(handle: u64, bytes: &[u8]) -> Reply {
+    call(
+        Op::DebugLog as u64,
+        [handle, bytes.as_ptr() as u64, bytes.len() as u64, 0, 0, 0],
+    )
+}
+pub fn close(id: u64) -> Reply {
+    call(Op::CapClose as u64, [id, 0, 0, 0, 0, 0])
+}
+pub fn revoke(id: u64) -> Reply {
+    call(Op::CapRevoke as u64, [id, 0, 0, 0, 0, 0])
+}
+pub fn derive(id: u64, rights: R) -> Reply {
+    call(Op::CapDerive as u64, [id, rights.bits(), 0, 0, 0, 0])
+}
+pub fn seal(factory: u64, source: u64) -> Reply {
+    call(Op::VmoSeal as u64, [factory, source, 0, 0, 0, 0])
+}
+pub fn create(budget: u64, bytes: u64) -> Reply {
+    call(Op::VmoCreate as u64, [budget, bytes, 0, 0, 0, 0])
+}
+/// Fail closed on any unexpected status before signalling completion.
+#[cfg(feature = "lab")]
+pub fn check(boot: &Bootstrap, manager: bool) -> Result<(), Error> {
+    let [b, s, debug, ..] = boot.handles;
+    fn expect(r: Reply, e: Error) -> Result<(), Error> {
+        if r == Err(e) {
+            Ok(())
+        } else {
+            Err(Error::Invalid)
+        }
+    }
+    expect(call(u64::MAX, [0; 6]), Error::Unsupported)?;
+    expect(call(Op::VmoClone as u64, [0; 6]), Error::Unsupported)?;
+    expect(create(s, 4096), Error::Denied)?;
+    expect(create(b, 1), Error::Invalid)?;
+    expect(log(b, b"denied"), Error::Denied)?;
+    let count = boot
+        .count
+        .checked_sub(u64::from(manager))
+        .ok_or(Error::Invalid)?;
+    if count == 3 {
+        expect(
+            call(Op::DebugLog as u64, [debug, u64::MAX, 2, 0, 0, 0]),
+            Error::Invalid,
+        )?;
+        log(debug, b"init alive")?;
+        expect(log(debug, b"again"), Error::Quota)?;
+    } else if count != 2 || (!manager && debug != 0) {
+        return Err(Error::Denied);
+    }
+    let obj = create(b, 4096)?;
+    let weak = derive(obj, R::MAP | R::READ)?;
+    let base = 0x300_0000;
+    let map = |tag: Op, space, object, mode| call(tag as u64, [space, object, base, 0, 4096, mode]);
+    expect(map(Op::VmMap, s, obj, 5), Error::Denied)?;
+    expect(seal(b, obj), Error::Denied)?;
+    expect(map(Op::VmMap, b, obj, 3), Error::Denied)?;
+    expect(map(Op::VmMap, s, weak, 3), Error::Denied)?;
+    map(Op::VmMap, s, weak, 1)?;
+    revoke(obj)?;
+    expect(close(weak), Error::Stale)?;
+    map(Op::VmMap, s, obj, 3)?;
+    map(Op::VmProtect, s, obj, 1)?;
+    map(Op::VmUnmap, s, obj, 0)?;
+    close(obj)?;
+    Ok(())
+}

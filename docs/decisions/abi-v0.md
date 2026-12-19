@@ -1,0 +1,131 @@
+# Quartz ABI v0
+
+The registry in `os-abi/src/lib.rs` fixes syscall numbers 0–31 and rights
+bits 0–11 from the plan. No global flag bits are assigned. Numeric object
+kinds are internal. A mask defines the maximum valid rights for its kind.
+Holding an integer or constructing a mask confers no authority. Each use
+requires a caller-local live handle. Reply tokens cannot be delegated.
+
+Status is an unsigned 64-bit word. Zero means success. Values 1 through 9
+mean Denied, Stale, Invalid, Busy, Quota, Timeout, Cancelled, PeerGone and
+Unsupported in order. Reserved flags and invalid encodings fail with Invalid.
+Unknown operations and absent handlers return Unsupported. New incompatible
+layouts require a major version change. Never reuse a retired operation.
+
+## Register contract
+
+x86-64 uses RAX for the operation and status. RDI, RSI, RDX, R10, R8, R9
+carry the arguments. The first four argument registers carry output words.
+RCX, R11, flags and argument registers are clobbered. AArch64 uses X8 for
+the operation, X0-X5 for arguments, X0 for status and X1-X4 for results.
+X0-X5, X8 and NZCV are clobbered. Unused outputs must be zero.
+IPC takes endpoint, control and four inline words. Calls, receives and
+waits are cancellation points. Never implicitly restart a committed call.
+
+## Wire pages
+
+All fields are little-endian. The 16-byte prefix holds major and minor
+version (u16 each), total size (u32), then features (u64). Accept exactly
+0.0 and zero features. Unused entries and padding must be zero. The two
+page records each occupy one aligned 4096-byte page. SysResult stores a
+register snapshot with this prefix for transport outside registers.
+A CapId stores a zero-based u32 slot below a nonzero u32 generation.
+Retire exhausted slots. Wire decoders validate shape. The receiver checks
+local handle generation, ownership, consent and object-specific rights at
+use. The bootstrap passes only explicitly granted handles. IPC deadlines
+are absolute monotonic nanoseconds. The transfer limit is two.
+
+## Initial user operations
+
+The six argument words are in register order. Unused output words are
+cleared, including on error. Unsupported calls return before argument
+decoding. Successful creation and derivation return a handle in word one.
+
+| Operation | Input words |
+| --- | --- |
+| CapClose, CapRevoke | local handle |
+| CapDerive | parent, requested rights, badge (zero inherits) |
+| VmoCreate | budget, page-aligned byte count |
+| VmoSeal (extension 64) | code factory, source VMO, zero, zero, zero, zero |
+| VmMap | address space, VMO, base, byte offset, length, access |
+| VmProtect | address space, VMO, base, zero, length, access |
+| VmUnmap | address space, VMO, base, zero, length, zero |
+| DebugLog | debug grant, address, length |
+
+Access encodings are 1 (R), 3 (RW) and 5 (RX). Protection and unmap
+require an exact mapping extent. The initial Q35 process has a separate
+user mapping window from 0x03000000 up to 0x04000000 exclusive.
+The lab-log build grants one message of 1–64 ASCII letters, digits and
+spaces to init. The default build issues no debug grant.
+
+## Code authority extension (USER-D9)
+
+Operations 32–63 remain reserved. Older kernels return Unsupported for
+64. The wire pages, rights bits and original syscall numbers are unchanged.
+The v0 prototype previously granted EXECUTE on ordinary creation. This
+hardening deliberately removes that authority. An application needing
+generated code must fail closed if sealing is unavailable.
+
+VmoSeal requires a local CodeFactory with MANAGE and a local VMO with
+MANAGE, DERIVE, MAP and READ. The factory cannot be delegated. Neither
+init nor its children receive one by default. Only the trusted loader
+can seal its own private staging objects without this syscall. It first
+removes its writable staging mapping.
+
+The entire VMO must have no writable CPU or DMA aliases. Success returns
+a local READ | MAP | EXECUTE descendant of the VMO. Revoking its source
+invalidates the new handle and mappings. Closing the factory prevents
+future seals through that handle. It does not revoke issued handles.
+Once sealed the object cannot be written again, including by earlier
+handles or a downgraded mapping, even after all RX mappings disappear.
+Repeated sealing returns Busy. A failed seal leaves permissions unchanged.
+
+## Suspended process construction
+
+On x86 the initial user registers RDI and RSI point to a read-only
+bootstrap page and a private writable TLS page. RDX selects the lab
+scenario. It conveys no authority. When launching the manager the last
+explicit handle is its construction authority. The optional lab debug
+grant follows the budget and address-space handles.
+
+ProcCreate takes manager and budget handles, the address and count of
+load descriptors, entry PC and the requested child process rights.
+Each descriptor is five little-endian u64 words holding destination,
+memory bytes, source offset in the immutable archive, file bytes and
+access. The process manager plans the ELF in user mode. The kernel
+snapshots at most eight descriptors and independently checks each range
+and protection. The initial child profile allows a single WAIT handle
+to its own process. It gets no archive or device capabilities.
+
+ThreadCreate takes a suspended process, the validated entry PC, a
+user argument and the supervision flag described below.
+ThreadStart takes its thread handle and performs a cooperative handoff.
+Reuse of the same start handle returns Busy.
+
+## Task completion and fault supervision
+
+ABI v0 keeps the registered operation numbers. The initial cooperative
+profile supports one child at a time. ThreadCreate word three is a
+user-selected argument (initial child RDX) and word four is zero or
+SUPERVISE (1). Only the process manager with MANAGE may request supervision.
+ThreadExit ends the calling thread with the low 32 bits of its first word.
+TaskStop requires MANAGE on the target process or thread. It terminates a
+suspended task or abandons a pending fault and preserves its cause.
+
+TaskWait takes a process or thread handle with WAIT. While the child is
+still suspended or running it returns Busy. Successful waits are repeatable.
+The four result words are little-endian unsigned 64-bit register values.
+
+| Word | Value |
+| --- | --- |
+| 1 | Exit code, 2^32 for stop, or 2^33 plus the exception vector |
+| 2 | Fault address for a page fault, otherwise zero |
+| 3 | Hardware fault error code, otherwise zero |
+| 4 | One-use Reply handle for the supervising manager, otherwise zero |
+
+A pending reply requires both WAIT and MANAGE to observe. FaultReply takes
+that handle with CALL and disposition TERMINATE (0). It consumes the handle
+before releasing the suspended task. Replays fail with Stale. Closing the
+reply also terminates the child. The kernel terminates by default if no
+supervisor was requested or the reply cannot be allocated within quota.
+The parent can close both task handles after waiting to release the record.

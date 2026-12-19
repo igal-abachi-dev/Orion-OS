@@ -1,0 +1,203 @@
+//! Quartz ABI v0. Fixed-width little-endian words. Only integers cross
+//! the privilege boundary. See docs/decisions/abi-v0.md.
+#![no_std]
+#![forbid(unsafe_code)]
+
+macro_rules! registry{
+    ($name:ident, $unknown:ident, $($tag:ident=$value:literal),+ $(,)?)=>{
+        #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+        #[repr(u64)]
+        pub enum $name{$($tag=$value,)+}
+        impl TryFrom<u64> for $name {
+            type Error=Error;
+            fn try_from(raw:u64)->Result<Self,Error>{
+                match raw{$($value=>Ok(Self::$tag),)+_=>Err(Error::$unknown)}
+            }
+        }
+    }
+}
+registry!(
+    Error,
+    Invalid,
+    Denied = 1,
+    Stale = 2,
+    Invalid = 3,
+    Busy = 4,
+    Quota = 5,
+    Timeout = 6,
+    Cancelled = 7,
+    PeerGone = 8,
+    Unsupported = 9
+);
+registry!(
+    Syscall,
+    Unsupported,
+    CapDerive = 0,
+    CapGrant = 1,
+    CapClose = 2,
+    CapRevoke = 3,
+    EndpointCreate = 4,
+    IpcCall = 5,
+    IpcRecv = 6,
+    IpcReply = 7,
+    EventCreate = 8,
+    EventSignal = 9,
+    EventWait = 10,
+    VmoCreate = 11,
+    VmoClone = 12,
+    VmMap = 13,
+    VmUnmap = 14,
+    VmProtect = 15,
+    ProcCreate = 16,
+    ThreadCreate = 17,
+    ThreadStart = 18,
+    ThreadExit = 19,
+    FutexWait = 20,
+    FutexWake = 21,
+    IrqBind = 22,
+    IrqAck = 23,
+    IommuMap = 24,
+    DebugLog = 25,
+    IommuUnmap = 26,
+    TaskStop = 27,
+    TaskWait = 28,
+    ClockRead = 29,
+    DeviceControl = 30,
+    FaultReply = 31,
+    VmoSeal = 64
+);
+
+/// No global syscall flags are assigned in v0. Operation-specific arguments
+/// are decoded by each handler. An absent handler has no side effects.
+pub fn dispatch<T>(
+    op: u64,
+    flags: u64,
+    handler: impl FnOnce(Syscall) -> Option<Result<T, Error>>,
+) -> Result<T, Error> {
+    if flags != 0 {
+        return Err(Error::Invalid);
+    }
+    handler(op.try_into()?).unwrap_or(Err(Error::Unsupported))
+}
+
+/// Internal classification, never serialized as a Rust discriminant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Vmo,
+    AddressSpace,
+    Endpoint,
+    Reply,
+    Event,
+    Process,
+    Thread,
+    Budget,
+    Irq,
+    Device,
+    Dma,
+    Debug,
+    Clock,
+    CodeFactory,
+}
+
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rights(u64);
+impl core::ops::BitOr for Rights {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+impl Rights {
+    pub const NONE: Self = Self(0);
+    pub const READ: Self = Self(1);
+    pub const WRITE: Self = Self(1 << 1);
+    pub const EXECUTE: Self = Self(1 << 2);
+    pub const MAP: Self = Self(1 << 3);
+    pub const DERIVE: Self = Self(1 << 4);
+    pub const GRANT: Self = Self(1 << 5);
+    pub const REVOKE: Self = Self(1 << 6);
+    pub const CALL: Self = Self(1 << 7);
+    pub const RECEIVE: Self = Self(1 << 8);
+    pub const SIGNAL: Self = Self(1 << 9);
+    pub const WAIT: Self = Self(1 << 10);
+    pub const MANAGE: Self = Self(1 << 11);
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    pub fn decode(kind: Kind, bits: u64) -> Result<Self, Error> {
+        if bits & !0xfff != 0 {
+            return Err(Error::Invalid);
+        }
+        let lineage = Self::DERIVE | Self::GRANT | Self::REVOKE;
+        let mask = match kind {
+            Kind::Reply => Self::CALL,
+            Kind::CodeFactory => Self::MANAGE,
+            Kind::Vmo => {
+                lineage | Self::READ | Self::WRITE | Self::EXECUTE | Self::MAP | Self::MANAGE
+            }
+            Kind::AddressSpace => lineage | Self::MAP | Self::MANAGE,
+            Kind::Endpoint => lineage | Self::CALL | Self::RECEIVE | Self::MANAGE,
+            Kind::Event => lineage | Self::SIGNAL | Self::WAIT,
+            Kind::Thread | Kind::Process => lineage | Self::MANAGE | Self::WAIT,
+            Kind::Budget | Kind::Irq => lineage | Self::MANAGE,
+            Kind::Device | Kind::Dma => {
+                lineage | Self::READ | Self::WRITE | Self::MAP | Self::MANAGE
+            }
+            Kind::Debug => lineage | Self::WRITE,
+            Kind::Clock => lineage | Self::READ,
+        };
+        mask.require(Self(bits))?;
+        Ok(Self(bits))
+    }
+    pub fn require(self, needed: Self) -> Result<(), Error> {
+        if needed.0 & !self.0 != 0 {
+            Err(Error::Denied)
+        } else {
+            Ok(())
+        }
+    }
+    pub fn derive(self, kind: Kind, child: Self) -> Result<Self, Error> {
+        Self::decode(kind, self.0)?;
+        self.require(Self::DERIVE | child)?;
+        Ok(child)
+    }
+}
+/// Caller-local slot (low 32 bits) and nonzero generation (high 32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct CapId(u64);
+impl CapId {
+    pub const fn new(slot: u32, generation: u32) -> Result<Self, Error> {
+        if generation == 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self((generation as u64) << 32 | slot as u64))
+    }
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+    pub const fn slot(self) -> u32 {
+        self.0 as u32
+    }
+    pub const fn generation(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+}
+impl TryFrom<u64> for CapId {
+    type Error = Error;
+    fn try_from(v: u64) -> Result<Self, Error> {
+        Self::new(v as u32, (v >> 32) as u32)
+    }
+}
+pub mod wire;
+
+/// TaskWait output words are reason, fault address, error and reply handle.
+/// Exit codes occupy the low 32 bits. Faults add the exception vector.
+pub mod task {
+    pub const STOPPED: u64 = 1 << 32;
+    pub const FAULT: u64 = 2 << 32;
+    pub const SUPERVISE: u64 = 1;
+    pub const TERMINATE: u64 = 0;
+}

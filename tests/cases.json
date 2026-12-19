@@ -2,6 +2,251 @@
  "_comment": "Case manifest (LAB-A4). IDs are backlog card IDs. cargo-test filters are substring matches on the full test path.",
  "cases": [
   {
+   "id": "USER-E6",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-e6" }
+  },
+  {
+   "id": "USER-D9",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_d9_" }
+  },
+  {
+   "id": "USER-D8",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_d8_" }
+  },
+  {
+   "id": "USER-D7",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_d7_" }
+  },
+  {
+   "id": "USER-D6",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-d6" }
+  },
+  {
+   "id": "USER-D5",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_d5_" }
+  },
+  {
+   "id": "USER-D4",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-d4" }
+  },
+  {
+   "id": "USER-D3",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-d3" }
+  },
+  {
+   "id": "USER-D2",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-d2" }
+  },
+  {
+   "id": "USER-D1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-boot", "filter": "user_d1_" }
+  },
+  {
+   "id": "USER-C5",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-c5" }
+  },
+  {
+   "id": "USER-C4",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-c4" }
+  },
+  {
+   "id": "USER-C3",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-c3" }
+  },
+  {
+   "id": "USER-C2",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-c2" }
+  },
+  {
+   "id": "USER-C1",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-c1" }
+  },
+  {
+   "id": "USER-B3",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-b3" }
+  },
+  {
+   "id": "USER-B2",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "xtask", "filter": "user_b2_" }
+  },
+  {
+   "id": "USER-B1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_b1_" }
+  },
+  {
+   "id": "QA-A1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "qa_a1_" }
+  },
+  {
+   "id": "USER-A3",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_a3_" }
+  },
+  {
+   "id": "USER-A2",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_a2_" }
+  },
+  {
+   "id": "USER-A1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_a1_" }
+  },
+  {
+   "id": "MEM-C4",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "mem-c4" }
+  },
+  {
+   "id": "MEM-C3",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "mem-c3" }
+  },
+  {
+   "id": "MEM-C2",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "mem-c2" }
+  },
+  {
+   "id": "MEM-C1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "mem_c1_" }
+  },
+  {
+   "id": "MEM-B3",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "mem_b3_" }
+  },
+  {
+   "id": "MEM-B2",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "mem_b2_" }
+  },
+  {
+   "id": "MEM-B1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "mem_b1_" }
+  },
+  {
+   "id": "MEM-A3",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "mem_a3_" }
+  },
+  {
+   "id": "MEM-A2",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-abi", "filter": "mem_a2_" }
+  },
+  {
+   "id": "MEM-A1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-abi", "filter": "mem_a1_" }
+  },
+  {
+   "id": "BOOT-C6",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "boot-c6" }
+  },
+  {
+   "id": "BOOT-C5",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "boot-c5" }
+  },
+  {
+   "id": "BOOT-C4",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "boot-c4" }
+  },
+  {
+   "id": "BOOT-C3",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "boot-c3" }
+  },
+  {
+   "id": "BOOT-C2",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "boot-c2" }
+  },
+  {
+   "id": "BOOT-C1",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "boot-c1" }
+  },
+  {
+   "id": "BOOT-B3",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "xtask", "filter": "boot_b3_" }
+  },
+  {
+   "id": "BOOT-B2",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "xtask", "filter": "boot_b2_" }
+  },
+  {
+   "id": "BOOT-B1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-boot", "filter": "boot_b1_" }
+  },
+  {
+   "id": "BOOT-A4",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-boot", "filter": "boot_a4_" }
+  },
+  {
+   "id": "BOOT-A3",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-boot", "filter": "boot_a3_" }
+  },
+  {
+   "id": "BOOT-A2",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "xtask", "filter": "boot_a2_" }
+  },
+  {
+   "id": "BOOT-A1",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-boot", "filter": "boot_a1_" }
+  },
+  {
    "id": "FIXTURE-PASS",
    "kind": "host",
    "fixture": true,

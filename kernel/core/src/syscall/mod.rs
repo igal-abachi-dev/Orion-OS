@@ -1,0 +1,139 @@
+//! Portable ABI v0 policy. The dispatcher supplies the caller and active machine.
+#![forbid(unsafe_code)]
+use crate::{
+    cap::{CSpaces, References},
+    hal::{Access, Buffer, Frames, PAGE_BYTES as PAGE, Page, Space, UserAccess},
+    mem::{Budget, Cost, ObjectId, Slab},
+    vm::{MapGrant, Vm},
+};
+use quartz_abi::{CapId, Error, Kind, Rights, wire::Bootstrap};
+mod calls;
+mod child;
+pub use calls::{Calls, Reply};
+pub use child::{Child, Event, Observer, Start, TOP};
+type Checked<T> = Result<T, Error>;
+pub const LAB: Space = Space(1);
+pub const CHILD: Space = Space(2);
+pub trait Platform: Frames + UserAccess {
+    fn active(&self, space: Space) -> bool;
+    fn switch(&self, space: Space) -> Checked<()>;
+    fn unmapped(&self, space: Space, address: u64) -> bool;
+    fn debug(&self, text: &str);
+}
+pub const SCRATCH: u64 = 0x200_0000;
+pub const ARCHIVE: u64 = 0x100_0000;
+pub const BOOT: u64 = 0x800000;
+pub const TLS: u64 = BOOT + PAGE;
+pub const STACK: u64 = 0x7000_0000;
+pub const STACK_BYTES: u64 = 16 * PAGE;
+pub type Memory<'a, H> = Vm<'a, 'static, H, 18, 16, 112>;
+
+pub struct Inventory<'a, H: Platform> {
+    pub budget: Slab<'a, &'a Budget<'a>, 1>,
+    pub space: Slab<'a, Space, 1>,
+    pub processes: Slab<'a, bool, 2>,
+    pub threads: Slab<'a, ObjectId, 1>,
+    pub replies: Slab<'a, ObjectId, 1>,
+    pub factory: Slab<'a, (), 1>,
+    pub debug: Slab<'a, (), 1>,
+    pub vm: Memory<'a, H>,
+}
+impl<H: Platform> References for Inventory<'_, H> {
+    fn acquire(&mut self, id: ObjectId) -> Checked<()> {
+        match id.kind() {
+            Kind::Budget => self.budget.retain(id),
+            Kind::AddressSpace => self.space.retain(id),
+            Kind::CodeFactory => self.factory.retain(id),
+            Kind::Debug => self.debug.retain(id),
+            Kind::Process => self.processes.retain(id),
+            Kind::Thread => self.threads.retain(id),
+            Kind::Reply => self.replies.retain(id),
+            Kind::Vmo => self.vm.retain(id),
+            _ => Err(Error::Denied),
+        }
+    }
+    fn release(&mut self, id: ObjectId) {
+        match id.kind() {
+            Kind::Budget => self.budget.release(id),
+            Kind::AddressSpace => self.space.release(id),
+            Kind::CodeFactory => self.factory.release(id),
+            Kind::Debug => self.debug.release(id),
+            Kind::Process => self.processes.release(id),
+            Kind::Thread => self.threads.release(id),
+            Kind::Reply => self.replies.release(id),
+            Kind::Vmo => self.vm.close(id).expect("live VMO"),
+            _ => unreachable!(),
+        }
+    }
+}
+pub type Caps<'a, H> = CSpaces<'a, Inventory<'a, H>, 2, 12>;
+
+impl<'a, H: Platform> Inventory<'a, H> {
+    pub fn new(vm: Memory<'a, H>) -> Self {
+        Self {
+            vm,
+            budget: Slab::new(Kind::Budget),
+            space: Slab::new(Kind::AddressSpace),
+            factory: Slab::new(Kind::CodeFactory),
+            debug: Slab::new(Kind::Debug),
+            processes: Slab::new(Kind::Process),
+            threads: Slab::new(Kind::Thread),
+            replies: Slab::new(Kind::Reply),
+        }
+    }
+}
+pub fn load_into<'a, H: Platform>(
+    vm: &mut Memory<'a, H>,
+    b: &'a Budget<'a>,
+    space: Space,
+    address: u64,
+    bytes: u64,
+    data: &[u8],
+    access: Access,
+) -> Checked<()> {
+    if data.len() as u64 > bytes {
+        return Err(Error::Invalid);
+    }
+    let id = vm.create(b, Rights::MANAGE, bytes)?;
+    let g = MapGrant::new(
+        space,
+        Rights::MAP,
+        id,
+        Rights::MAP | Rights::READ | Rights::WRITE | Rights::EXECUTE,
+    )?;
+    // The loader has a temporary write lease only while the image has no
+    // executable alias. The final user mapping receives its own ceiling.
+    let result = (|| -> Checked<()> {
+        if !data.is_empty() {
+            vm.map(g, SCRATCH, 0, bytes, Access::ReadWrite)?;
+            for (i, chunk) in data.chunks(4096).enumerate() {
+                vm.copy(b, space, SCRATCH + i as u64 * PAGE, Buffer::ToUser(chunk))?;
+            }
+            vm.unmap(g, SCRATCH, bytes)?;
+        }
+        if access == Access::ReadExecute {
+            vm.seal(id)?;
+        }
+        vm.map(g, address, 0, bytes, access)
+    })();
+    vm.close(id)?;
+    result?;
+    let mut page = [0u8; 4096];
+    for i in 0..bytes / PAGE {
+        let addr = address + i * PAGE;
+        let p = Page::from_address(addr)?;
+        let m = vm.lookup(space, p).ok_or(Error::Stale)?;
+        if m.access != access {
+            return Err(Error::Denied);
+        }
+        vm.platform().verify(space, p, m)?;
+        vm.copy(b, space, addr, Buffer::FromUser(&mut page))?;
+        let offset = (i * PAGE) as usize;
+        let expected = data.get(offset..).unwrap_or_default();
+        let len = expected.len().min(4096);
+        if page[..len] != expected[..len] || page[len..].iter().any(|&v| v != 0) {
+            return Err(Error::Invalid);
+        }
+    }
+    Ok(())
+}

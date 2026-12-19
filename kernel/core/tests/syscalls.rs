@@ -1,0 +1,226 @@
+use quartz_abi::{Error, Kind, Rights, Syscall as Op};
+use quartz_core::{cap::References, hal::*, mem::*, syscall::*, vm::Vm};
+#[derive(Default)]
+struct Fake {
+    leaves: Vec<(Page, Mapping)>,
+}
+impl Frames for Fake {
+    fn zero(&mut self, _: Frame) -> Result<(), Error> {
+        Ok(())
+    }
+}
+impl Translation for Fake {
+    fn replace(
+        &mut self,
+        s: Space,
+        p: Page,
+        old: Option<Mapping>,
+        new: Option<Mapping>,
+    ) -> Result<(), Error> {
+        assert_eq!(s, Space(1));
+        assert_eq!(self.leaves.iter().find(|(q, _)| *q == p).map(|x| x.1), old);
+        self.leaves.retain(|x| x.0 != p);
+        if let Some(m) = new {
+            self.leaves.push((p, m))
+        }
+        Ok(())
+    }
+}
+impl UserAccess for Fake {
+    fn verify(&self, _: Space, _: Page, _: Mapping) -> Result<(), Error> {
+        Err(Error::Denied)
+    }
+    fn transfer(&mut self, _: Space, _: u64, _: Buffer<'_>) -> Result<(), Error> {
+        Err(Error::Invalid)
+    }
+}
+impl Platform for Fake {
+    fn active(&self, s: Space) -> bool {
+        s == Space(1)
+    }
+    fn switch(&self, _: Space) -> Result<(), Error> {
+        Err(Error::Denied)
+    }
+    fn unmapped(&self, _: Space, _: u64) -> bool {
+        true
+    }
+    fn debug(&self, _: &str) {
+        panic!("unexpected debug authority")
+    }
+}
+#[test]
+fn user_d7_seeded_syscalls_preserve_authority_and_accounting() {
+    let memory = Box::leak(Box::new([0; 8]));
+    let pool = Pool::new(
+        Bitmap::seed(memory, Frame::from_address(0).unwrap(), &[(0, 256 * 4096)]).unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            pages: 64,
+            objects: 32,
+            tables: 128,
+            slots: 12,
+            pinned: 4,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let initial = pool.remaining();
+    {
+        let mut caps = Caps::new(Inventory::new(Vm::new(&pool, Fake::default())));
+        let bid = caps.store_mut().budget.insert(&b, &b).unwrap();
+        let sid = caps.store_mut().space.insert(&b, Space(1)).unwrap();
+        let budget = caps.grant(0, &b, bid, Rights::MANAGE).unwrap();
+        let space = caps.grant(0, &b, sid, Rights::MAP).unwrap();
+        caps.store_mut().release(bid);
+        caps.store_mut().release(sid);
+        let mut calls = Calls::default();
+        let mut child = Child::new(&[], ());
+        let baseline = b.used();
+        let mut seed = 0xa021bc392de384u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..256 {
+            let mut call = |op, args| calls.handle(&mut caps, &b, op, args, &mut child);
+            let create = call(Op::VmoCreate as u64, [budget.raw(), 4096, 0, 0, 0, 0]);
+            assert_eq!(create.status, 0);
+            let v = create.words[0];
+            let base = 0x300_0000 + (random() % 1024) * 4096;
+            assert_eq!(
+                call(Op::VmMap as u64, [space.raw(), v, base, 0, 4096, 3]).status,
+                0
+            );
+            let charged = b.used();
+            for _ in 0..64 {
+                let op = if random() & 1 == 0 {
+                    random() % 48
+                } else {
+                    random()
+                };
+                let mut args = core::array::from_fn(|_| random());
+                args[0] = [v, space.raw(), budget.raw(), args[0]][random() as usize % 4];
+                if op == Op::CapClose as u64 || op == Op::CapRevoke as u64 {
+                    args[0] = 0;
+                }
+                let reply = call(op, args);
+                assert_ne!(reply.status, 0);
+                assert_eq!(reply.words, [0; 4]);
+                assert_eq!(b.used(), charged);
+            }
+            assert_eq!(
+                call(Op::VmUnmap as u64, [space.raw(), v, base, 0, 4096, 0]).status,
+                0
+            );
+            assert_eq!(call(Op::CapClose as u64, [v, 0, 0, 0, 0, 0]).status, 0);
+            assert_eq!(
+                call(Op::CapClose as u64, [v, 0, 0, 0, 0, 0]).status,
+                Error::Stale as u64
+            );
+            assert_eq!(b.used(), baseline);
+            assert_eq!(pool.remaining(), initial);
+            assert!(
+                caps.lookup(0, space, Kind::AddressSpace, Rights::MAP)
+                    .is_ok()
+            );
+            assert!(caps.store_mut().vm.platform().leaves.is_empty());
+        }
+    }
+    assert_eq!(b.used(), Cost::default());
+}
+
+#[test]
+fn user_d9_seal_requires_factory_and_preserves_revocation() {
+    assert_eq!(Op::VmoSeal as u64, 64);
+    assert_eq!(Op::try_from(64), Ok(Op::VmoSeal));
+    for n in 32..64 {
+        assert_eq!(Op::try_from(n), Err(Error::Unsupported));
+    }
+    assert!(Rights::decode(Kind::CodeFactory, (Rights::MANAGE | Rights::DERIVE).bits()).is_err());
+    let memory = Box::leak(Box::new([0; 8]));
+    let pool = Pool::new(
+        Bitmap::seed(memory, Frame::from_address(0).unwrap(), &[(0, 256 * 4096)]).unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            pages: 64,
+            objects: 32,
+            tables: 128,
+            slots: 12,
+            pinned: 4,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let initial = pool.remaining();
+    {
+        let mut caps = Caps::new(Inventory::new(Vm::new(&pool, Fake::default())));
+        let bid = caps.store_mut().budget.insert(&b, &b).unwrap();
+        let sid = caps.store_mut().space.insert(&b, Space(1)).unwrap();
+        let budget = caps.grant(0, &b, bid, Rights::MANAGE).unwrap();
+        let space = caps.grant(0, &b, sid, Rights::MAP).unwrap();
+        caps.store_mut().release(bid);
+        caps.store_mut().release(sid);
+        let mut calls = Calls::default();
+        let mut child = Child::new(&[], ());
+
+        let factory = caps.store_mut().factory.insert(&b, ()).unwrap();
+        let code = caps.grant(0, &b, factory, Rights::MANAGE).unwrap().raw();
+        caps.store_mut().release(factory);
+        let mut call = |op: Op, args| calls.handle(&mut caps, &b, op as u64, args, &mut child);
+        let obj = call(Op::VmoCreate, [budget.raw(), 8192, 0, 0, 0, 0]).words[0];
+        let base = 0x3000000;
+        let map = |id, mode| [space.raw(), id, base, 0, 4096, mode];
+        let seal = [code, obj, 0, 0, 0, 0];
+        let close = |id| [id, 0, 0, 0, 0, 0];
+        let denied = Error::Denied as u64;
+        assert_eq!(call(Op::VmMap, map(obj, 5)).status, denied);
+        assert_eq!(
+            call(Op::CapDerive, [obj, Rights::EXECUTE.bits(), 0, 0, 0, 0]).status,
+            denied
+        );
+        assert_eq!(
+            call(Op::VmoSeal, [budget.raw(), obj, 0, 0, 0, 0]).status,
+            denied
+        );
+        assert_eq!(
+            call(Op::VmoSeal, [code, obj, 1, 0, 0, 0]).status,
+            Error::Invalid as u64
+        );
+        assert_eq!(call(Op::VmMap, map(obj, 3)).status, 0);
+        assert_eq!(call(Op::VmoSeal, seal).status, Error::Busy as u64);
+        assert_eq!(call(Op::VmProtect, map(obj, 1)).status, 0);
+        let mut handles = vec![];
+        while b.used().slots < 12 {
+            let r = call(Op::CapDerive, [obj, Rights::READ.bits(), 0, 0, 0, 0]);
+            assert_eq!(r.status, 0);
+            handles.push(r.words[0]);
+        }
+        assert_eq!(call(Op::VmoSeal, seal).status, Error::Quota as u64);
+        for id in handles {
+            assert_eq!(call(Op::CapClose, close(id)).status, 0);
+        }
+        assert_eq!(call(Op::VmProtect, map(obj, 3)).status, 0);
+        assert_eq!(call(Op::VmProtect, map(obj, 1)).status, 0);
+        let rx = call(Op::VmoSeal, seal);
+        assert_eq!(rx.status, 0);
+        let rx = rx.words[0];
+        assert_eq!(call(Op::VmProtect, map(obj, 3)).status, denied);
+        assert_eq!(call(Op::VmUnmap, map(obj, 0)).status, 0);
+        assert_eq!(call(Op::VmMap, map(obj, 3)).status, denied);
+        assert_eq!(call(Op::VmMap, map(rx, 3)).status, denied);
+        assert_eq!(call(Op::VmMap, map(rx, 5)).status, 0);
+        assert_eq!(call(Op::CapClose, close(code)).status, 0);
+        assert_eq!(call(Op::CapRevoke, close(obj)).status, 0);
+        assert_eq!(call(Op::CapClose, close(rx)).status, Error::Stale as u64);
+        assert_eq!(call(Op::VmMap, map(obj, 3)).status, denied);
+        assert!(caps.store_mut().vm.platform().leaves.is_empty());
+    }
+    assert_eq!(initial, pool.remaining());
+    assert_eq!(b.used(), Cost::default());
+}

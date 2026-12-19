@@ -1,5 +1,18 @@
 {
   "_comment": "Reviewed lab inputs (LAB-B1/B2). Rights and review state are explained in docs/decisions/inputs.md. Never add a hardware report here.",
+  "limine_zip": {"version":"12.12.0","sha256":"94a02d9f4e35708fb3320b3cf371c7d2b8dd7500e4d71b67642baf8dd626e64b"},
+  "limine": {
+    "protocol": "877c2d4c50e170575f8b8e7fbf7b8fa89b1dc157",
+    "base": 5,
+    "binding": "quartz-boot 0.0.0",
+    "files": {
+      "limine.h": "bd2fa78d45353725952d7f9bd1fec17e3e19e4721af95f961d4d6b9285a1ffeb",
+      "limine-binary/BOOTX64.EFI": "b44200c2eea9016fbe4df96b532a2f76dcd46401ea41c381cb9e9b965052b75c",
+      "limine-binary/LICENSE": "f174b8ff78f6f8982a1fc992668f8486eb8cf598f6938923c22e9bb50f8338a8",
+      "limine-binary/3RDPARTY.md": "bb4be1781472aa50442dbe6ec24ed644ee60308deeda04396d62104093a8e708"
+    }
+  },
+  "archive_sha2": {"version":"0.11.3","sha256":"820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"},
   "qemu": {
     "accepted_versions": ["11.1.94"],
     "windows_dir": "C:\\Program Files\\qemu",

@@ -1,0 +1,383 @@
+//! Initial address space construction while the user thread is suspended.
+#![forbid(unsafe_code)]
+use super::*;
+mod checks;
+use crate::traps::ring;
+use quartz_abi::{CapId, Kind, wire::Bootstrap};
+use quartz_core::{
+    cap::References,
+    elf::{self, Machine},
+    hal::Buffer,
+    syscall::{self, ARCHIVE, BOOT, Inventory, SCRATCH, STACK, STACK_BYTES, TLS, TOP, load_into},
+    task::{Death, Lifecycle},
+};
+pub(super) type Memory<'a> = syscall::Memory<'a, &'a mut User>;
+type Caps<'a> = syscall::Caps<'a, &'a mut User>;
+impl syscall::Platform for &mut User {
+    fn active(&self, s: Space) -> bool {
+        self.root(s) == Ok(copy::controls().0)
+    }
+    fn switch(&self, s: Space) -> Checked<()> {
+        self.activate(s)
+    }
+    fn unmapped(&self, s: Space, a: u64) -> bool {
+        self.root(s).is_ok() && self.leaf_in(s, a).is_none()
+    }
+    fn debug(&self, _msg: &str) {
+        #[cfg(feature = "lab-log")]
+        serial::line(format_args!("[QZ:LOG] {_msg}"));
+    }
+}
+
+fn install<'a>(
+    vm: &mut Memory<'a>,
+    b: &'a Budget<'a>,
+    address: u64,
+    bytes: u64,
+    data: &[u8],
+    access: Access,
+) -> Checked<()> {
+    load_into(vm, b, LAB, address, bytes, data, access)
+}
+fn launch<'a>(
+    user: &'a mut User,
+    pool: &'a Pool<'static>,
+    b: &'a Budget<'a>,
+    archive: &[u8],
+    corrupt: Option<usize>,
+) -> Checked<()> {
+    let image = quartz_boot::archive::Archive::parse(archive)
+        .map_err(|_| Error::Invalid)?
+        .get("init")
+        .ok_or(Error::Invalid)?;
+    let plan = elf::plan(image, Machine::X86_64)?;
+    let mut vm = Memory::new(pool, user);
+
+    for s in plan.segments() {
+        if s.address + s.bytes > BOOT {
+            return Err(Error::Invalid);
+        }
+        install(&mut vm, b, s.address, s.pages() * PAGE, s.data, s.access)?;
+    }
+    install(
+        &mut vm,
+        b,
+        STACK - STACK_BYTES,
+        STACK_BYTES,
+        &[],
+        Access::ReadWrite,
+    )?;
+    install(&mut vm, b, TLS, PAGE, &[], Access::ReadWrite)?;
+    install(
+        &mut vm,
+        b,
+        ARCHIVE,
+        (archive.len() as u64).next_multiple_of(PAGE),
+        archive,
+        Access::Read,
+    )?;
+    for guard in [STACK - STACK_BYTES - PAGE, STACK, SCRATCH] {
+        if vm.platform().leaf(guard).is_some() {
+            return Err(Error::Denied);
+        }
+    }
+    let mut parent = ring::Frame::new(plan.entry, STACK, BOOT, TLS);
+    parent.rdx = u64::from(handoff::stage().saturating_sub(6));
+    let mut kernel = Kernel {
+        parent,
+        state: Run::Parent,
+        calls: syscall::Calls::default(),
+        child: syscall::Child::new(archive, checks::Evidence::default()),
+        caps: Caps::new(Inventory::new(vm)),
+    };
+    let caps = &mut kernel.caps;
+    let budget = caps.store_mut().budget.insert(b, b)?;
+    let space = caps.store_mut().space.insert(b, LAB)?;
+    let mut boot = Bootstrap::new();
+    boot.archive_base = ARCHIVE;
+    boot.archive_size = archive.len() as u64;
+    for (id, rights) in [(budget, Rights::MANAGE), (space, Rights::MAP)] {
+        let cap = match caps.grant(0, b, id, rights) {
+            Err(Error::Quota) if boot.count == 1 && b.used().slots == 1 => {
+                return Err(Error::Cancelled);
+            }
+            other => other?,
+        };
+        caps.store_mut().release(id);
+        boot.handles[boot.count as usize] = cap.raw();
+        boot.count += 1;
+    }
+    if handoff::stage() >= 6 {
+        boot.ipc_page = TLS + PAGE;
+        install(
+            &mut caps.store_mut().vm,
+            b,
+            boot.ipc_page,
+            PAGE,
+            &[],
+            Access::ReadWrite,
+        )?;
+        #[cfg(feature = "lab-log")]
+        {
+            let id = caps.store_mut().debug.insert(b, ())?;
+            boot.handles[2] = caps.grant(0, b, id, Rights::WRITE)?.raw();
+            caps.store_mut().release(id);
+            boot.count += 1;
+        }
+    }
+    if handoff::stage() >= 7 {
+        let manager = caps.store_mut().processes.insert(b, true)?;
+        boot.handles[boot.count as usize] = caps.grant(0, b, manager, Rights::MANAGE)?.raw();
+        caps.store_mut().release(manager);
+        boot.count += 1;
+    }
+    install(
+        &mut caps.store_mut().vm,
+        b,
+        BOOT,
+        PAGE,
+        &boot.encode()?,
+        Access::Read,
+    )?;
+    if b.used().slots != boot.count
+        || caps
+            .lookup(
+                0,
+                CapId::try_from(boot.handles[1])?,
+                Kind::AddressSpace,
+                Rights::MAP,
+            )?
+            .object
+            != space
+    {
+        return Err(Error::Denied);
+    }
+    if handoff::stage() >= 5 {
+        kernel.dispatch(b, corrupt)?;
+    }
+    Ok(())
+}
+fn reply(f: &mut ring::Frame, status: u64, words: [u64; 4]) {
+    f.rax = status;
+    [f.rdi, f.rsi, f.rdx, f.r10] = words;
+    f.r8 = 0;
+    f.r9 = 0;
+}
+// Blocking saves data only. No syscall handler remains on the kernel stack
+// when the dispatcher switches roots. The BSP runs one trap per iteration.
+enum Run {
+    Parent,
+    BlockedOnChild {
+        frame: ring::Frame,
+        rights: Rights,
+        remaining: u8,
+    },
+}
+struct Kernel<'a, 'm> {
+    caps: Caps<'a>,
+    parent: ring::Frame,
+    state: Run,
+    calls: syscall::Calls,
+    child: syscall::Child<'a, 'm, &'a mut User, checks::Evidence>,
+}
+impl<'a> Kernel<'a, '_> {
+    fn dispatch(&mut self, b: &'a Budget<'a>, corrupt: Option<usize>) -> Checked<()> {
+        let Self {
+            caps,
+            parent: f,
+            state,
+            calls,
+            child: task,
+        } = self;
+        let (mut parked, mut resumed, mut traps) = (0, 0, 0);
+        let mut pass = 0;
+        loop {
+            if let Run::BlockedOnChild {
+                frame,
+                rights,
+                remaining,
+            } = state
+            {
+                let outcome = if *remaining == 0 {
+                    Err(Error::Quota)
+                } else {
+                    *remaining -= 1;
+                    traps += 1;
+                    let vm = &caps.store_mut().vm;
+                    vm.platform()
+                        .activate(CHILD)
+                        .and_then(|_| entry::enter(vm, CHILD, frame))
+                        .and_then(|address| {
+                            if frame.vector != ring::SYSCALL {
+                                if frame.cs & 3 != 3 {
+                                    return Err(Error::Denied);
+                                }
+                                return Ok(Some(Death::Fault {
+                                    vector: u8::try_from(frame.vector)
+                                        .map_err(|_| Error::Invalid)?,
+                                    address,
+                                    error: frame.error,
+                                }));
+                            }
+                            match task.syscall(caps, frame.rax, frame.rdi) {
+                                Ok(death) => Ok(Some(death)),
+                                Err(status) => {
+                                    reply(frame, status as u64, [0; 4]);
+                                    Ok(None)
+                                }
+                            }
+                        })
+                };
+                let result = match outcome {
+                    Ok(None) => continue,
+                    Ok(Some(death)) => Ok(death),
+                    Err(e) => Err(e),
+                };
+                caps.store_mut()
+                    .vm
+                    .platform()
+                    .activate(LAB)
+                    .expect("restore parent root");
+                if let Err(e) = task.complete(caps, b, *rights, result) {
+                    f.rax = e as u64;
+                }
+                *state = Run::Parent;
+                resumed += 1;
+                continue;
+            }
+            if pass >= 192 {
+                return Err(Error::Quota);
+            }
+            entry::enter(&caps.store_mut().vm, LAB, f)?;
+            if f.vector != ring::SYSCALL {
+                return Err(Error::Invalid);
+            }
+            if pass > 0 && handoff::stage() >= 6 && f.rax != quartz_abi::Syscall::ThreadExit as u64
+            {
+                let result = calls.handle(
+                    caps,
+                    b,
+                    f.rax,
+                    [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9],
+                    task,
+                );
+                reply(f, result.status, result.words);
+                if let Some(start) = task.start.take() {
+                    let rights = start.rights;
+                    let mut frame = ring::Frame::new(start.entry, TOP, BOOT, TLS);
+                    frame.rdx = start.argument;
+                    *state = Run::BlockedOnChild {
+                        frame,
+                        rights,
+                        remaining: 64,
+                    };
+                    parked += 1;
+                }
+                pass += 1;
+                continue;
+            }
+            let expected = if pass == 0 {
+                quartz_abi::Syscall::ClockRead
+            } else {
+                quartz_abi::Syscall::ThreadExit
+            };
+            if f.vector != ring::SYSCALL || f.rdi != 0x33 || f.rax != expected as u64 {
+                return Err(Error::Invalid);
+            }
+            if pass > 0 {
+                if handoff::stage() >= 6 {
+                    calls.check()?;
+                    if handoff::stage() >= 7 {
+                        task.evidence.check()?;
+                        if handoff::stage() == 9 {
+                            if (parked, resumed, traps) != (11, 11, 33) {
+                                return Err(Error::Invalid);
+                            }
+                            serial::line(format_args!(
+                                "[QZ:DISPATCH] parked={parked} resumed={resumed} child-traps={traps}"
+                            ));
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            reply(f, Error::Denied as u64, [0; 4]);
+            if let Some(index) = corrupt {
+                let bad = f;
+                match index {
+                    0 => bad.sp = 1 << 47,
+                    1 => bad.pc = u64::MAX,
+                    2 => bad.cs = 8,
+                    3 => bad.ss = 16,
+                    _ => bad.flags |= 0x3000,
+                }
+                return match entry::enter(&caps.store_mut().vm, LAB, bad) {
+                    Err(Error::Invalid) => Err(Error::Cancelled),
+                    _ => Err(Error::Denied),
+                };
+            }
+            pass += 1;
+        }
+    }
+}
+pub(super) fn boot(user: &mut User, pool: &Pool<'static>, state: &State) -> Result<()> {
+    let bytes = state.archive;
+    let baseline = pool.remaining();
+    let failures = if handoff::stage() >= 5 { 5 } else { 0 };
+    for case in 0..=failures + 1 {
+        let slots = if case == 0 { 1 } else { 12 };
+        let corrupt = (1..=failures).contains(&case).then(|| case - 1);
+        let b = Budget::new(
+            Cost {
+                pages: 96,
+                threads: 1,
+                objects: 32,
+                tables: 384,
+                slots,
+                pinned: 4,
+                ..Cost::default()
+            },
+            Cost::default(),
+        )
+        .map_err(|_| "load budget")?;
+        let result = launch(user, pool, &b, bytes, corrupt);
+        if slots == 1 || corrupt.is_some() {
+            // Fail at grant two or terminate a live task before returning from syscall one.
+            if result != Err(Error::Cancelled) {
+                return Err("load fault injection");
+            }
+        } else {
+            result.map_err(|_| "init load")?;
+        }
+        if pool.remaining() != baseline || b.used() != Cost::default() || user.leaf(A).is_some() {
+            return Err("load leak");
+        }
+    }
+    serial::line(format_args!(
+        "[QZ:INIT] bss stack tls bootstrap grants rollback"
+    ));
+    if handoff::stage() >= 5 {
+        serial::line(format_args!(
+            "[QZ:RING3] cpl3 syscall resumed invalid-return stopped"
+        ));
+    }
+    if handoff::stage() >= 6 {
+        #[cfg(not(feature = "lab-log"))]
+        serial::line(format_args!("[QZ:LOG] disabled"));
+        serial::line(format_args!("[QZ:ABI] caps vmo invalid denied unsupported"));
+    }
+    if handoff::stage() >= 7 {
+        serial::line(format_args!(
+            "[QZ:CHILD] private-root explicit-grant started once"
+        ));
+    }
+    if handoff::stage() >= 8 {
+        serial::line(format_args!(
+            "[QZ:EXIT] normal stopped guard stale-reply reclaimed"
+        ));
+    }
+    if handoff::stage() == 9 {
+        serial::line(format_args!("[QZ:USER]"));
+    }
+    Ok(())
+}

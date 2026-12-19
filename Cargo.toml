@@ -6,7 +6,7 @@
 # `more-ideas/**` holds read-only reference examples with their own workspaces.
 [workspace]
 resolver = "3"
-members = ["xtask"]
+members = ["xtask", "boot", "kernel/image", "os-abi", "kernel/core", "lib/rt", "user/init"]
 default-members = ["xtask"]
 exclude = ["more-ideas", "out", "target", "templates"]
 
@@ -35,6 +35,7 @@ result_large_err = "allow"
 large_enum_variant = "allow"
 
 [profile.release]
+overflow-checks = true
 panic = "abort"
 lto = true
 codegen-units = 1

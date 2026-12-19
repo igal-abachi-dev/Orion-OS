@@ -13,6 +13,7 @@ pub mod evidence;
 pub mod exit;
 pub mod extra;
 pub mod hashing;
+pub mod image;
 pub mod layering;
 pub mod qemu;
 pub mod reference;

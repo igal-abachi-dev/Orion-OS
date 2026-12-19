@@ -1,0 +1,170 @@
+//! Q35 single-CPU calibration against PIT channel 2, then local one-shots.
+use super::{handoff::State, serial};
+use core::{
+    arch::asm,
+    sync::atomic::{AtomicU32, Ordering},
+};
+type Result<T> = core::result::Result<T, &'static str>;
+static TICKS: AtomicU32 = AtomicU32::new(0);
+static DELAY: AtomicU32 = AtomicU32::new(0);
+
+#[repr(u32)]
+enum Input {
+    Base = 0x1b,
+    Id = 0x802,
+    Version = 0x803,
+    Current = 0x839,
+}
+#[repr(u32)]
+enum Output {
+    Base = 0x1b,
+    Initial = 0x838,
+    Eoi = 0x80b,
+    Timer = 0x832,
+    Spurious = 0x80f,
+    Priority = 0x808,
+    Divide = 0x83e,
+    Lint0 = 0x835,
+    Lint1 = 0x836,
+    Error = 0x837,
+    Performance = 0x834,
+    Thermal = 0x833,
+    Corrected = 0x82f,
+}
+#[repr(u16)]
+enum Port {
+    Gate = 0x61,
+    Control = 0x43,
+    Data = 0x42,
+    Master = 0x21,
+    Slave = 0xa1,
+}
+fn read(reg: Input) -> u64 {
+    let (a, d): (u32, u32);
+    // SAFETY: CPL0, only IA32_APIC_BASE after CPUID and documented x2APIC
+    // registers after mode activation are used by this module.
+    unsafe {
+        asm!("rdmsr",in("ecx")reg as u32,out("eax")a,out("edx")d,options(nostack));
+    }
+    (u64::from(d) << 32) | u64::from(a)
+}
+fn write(reg: Output, v: u64) {
+    // SAFETY: Private BSP-only controller access. The enable write preserves
+    // reserved IA32_APIC_BASE bits. All local APIC writes use supported MSRs.
+    unsafe {
+        asm!("wrmsr",in("ecx")reg as u32,in("eax")v as u32,in("edx")(v>>32)as u32,options(nostack));
+    }
+}
+fn port(p: Port, v: u8) {
+    // SAFETY: Only Q35 PIC masks and PIT2 control/data owned by BSP.
+    unsafe {
+        asm!("out dx,al",in("dx")p as u16,in("al")v,options(nostack));
+    }
+}
+fn status() -> u8 {
+    let v: u8;
+    // SAFETY: Q35 PIT2 gate/status port, no other owner during calibration.
+    unsafe {
+        asm!("in al,0x61",out("al")v,options(nostack));
+    }
+    v
+}
+fn sample() -> Result<u32> {
+    let saved = status();
+    let low = saved & !3;
+    port(Port::Gate, low);
+    port(Port::Control, 0xb0);
+    // PIT at 1193182 Hz, approximately 10ms.
+    port(Port::Data, 11932u16 as u8);
+    port(Port::Data, (11932u16 >> 8) as u8);
+    write(Output::Initial, u32::MAX.into());
+    port(Port::Gate, low | 1);
+    let mut seen_low = false;
+    let mut ticks = 0;
+    for _ in 0..1_000_000 {
+        if status() & 32 == 0 {
+            seen_low = true;
+        } else if seen_low {
+            ticks = u32::MAX - read(Input::Current) as u32;
+            break;
+        }
+    }
+    port(Port::Gate, saved);
+    write(Output::Initial, 0);
+    if super::handoff::fault() == 3 {
+        ticks = 0;
+    }
+    if !(100..u32::MAX).contains(&ticks) {
+        return Err("calibration");
+    }
+    Ok(ticks)
+}
+pub fn interrupt() {
+    let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    write(Output::Eoi, 0);
+    if n < 3 {
+        write(Output::Initial, DELAY.load(Ordering::Relaxed).into());
+    } else {
+        write(Output::Timer, 0x10030);
+    }
+    serial::line(format_args!("[QZ:TICK] {n}"));
+}
+/// # Safety
+/// Once on the masked BSP with vector 48 and spurious gates installed.
+/// The firmware supplies immutable ACPI SDTs until boot memory reclaim.
+pub unsafe fn prove(state: &State) -> Result<()> {
+    let f = core::arch::x86_64::__cpuid(1);
+    if f.edx & 0x220 != 0x220 || f.ecx & (1 << 21) == 0 {
+        return Err("no x2apic");
+    }
+    let base = read(Input::Base);
+    if base & 0x900 != 0x900 {
+        return Err("apic disabled");
+    }
+    write(Output::Base, base | 0x400);
+    if state.info.platform.bytes != 36 {
+        return Err("missing rsdp");
+    }
+    // SAFETY: prove owns the immutable firmware tables through calibration.
+    // The handoff reader bounds each RSDP and SDT access to firmware storage.
+    let table = |p, n| unsafe { state.acpi(p, n) };
+    quartz_boot::acpi::require_bsp(
+        table(state.info.platform.base.0, 36)?,
+        read(Input::Id) as u32,
+        table,
+    )?;
+    port(Port::Master, 255);
+    port(Port::Slave, 255);
+    write(Output::Spurious, 0x1ff);
+    write(Output::Priority, 0);
+    let max = (read(Input::Version) >> 16) & 255;
+    for (i, reg) in [
+        Output::Timer,
+        Output::Lint0,
+        Output::Lint1,
+        Output::Error,
+        Output::Performance,
+        Output::Thermal,
+        Output::Corrected,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i as u64 <= max {
+            write(reg, 1 << 16);
+        }
+    }
+    write(Output::Divide, 3);
+    let delay = sample()?;
+    DELAY.store(delay, Ordering::Relaxed);
+    write(Output::Timer, 48);
+    write(Output::Initial, delay.into());
+    while TICKS.load(Ordering::Relaxed) < 3 {
+        // SAFETY: Only the calibrated BSP timer is unmasked. STI shadow
+        // covers HLT, CLI closes the window before the next counter check.
+        unsafe {
+            asm!("sti", "hlt", "cli", options(nostack));
+        }
+    }
+    Ok(())
+}

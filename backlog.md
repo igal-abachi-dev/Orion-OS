@@ -15,6 +15,7 @@ This is the working issue register for [Orion OS and Quartz](plan.md). The [main
 | M0 | [LAB-C5](#lab-c5) | A clean lab starts and stops both firmware profiles, with reproducible host checks. |
 | M1 | [BOOT-C6](#boot-c6) | Q35 validates handoff, traps, timer and display before `[QZ:BOOT]`. |
 | M2 | [USER-C5](#user-c5) | A child faults and the parent survives to `[QZ:USER]`. |
+| M2 → M3 | [Hardening handoff](#pre-m3) · [USER-E8](#user-e8) | Additional local work before scheduling. Stop before M3 until explicitly resumed. |
 | M3 | [IPC-C5](#ipc-c5) | A revoked read-only mapping disappears and a service reconnects before `[QZ:IPC]`. |
 | M4 | [CON-C4](#con-c4) | A typed console keeps working when a virtual driver stalls. |
 | M5 | [FS-C4](#fs-c4) | A synced project survives cold boot, conflict and torn-root recovery. |
@@ -50,7 +51,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [RIG · Reusable integration fixtures](#rig) | M0–M5 | [RIG-A](#rig-a) · [RIG-B](#rig-b) | 8 |
 | [BOOT · From UEFI to Quartz on Q35](#boot) | M1 | [BOOT-A](#boot-a) · [BOOT-B](#boot-b) · [BOOT-C](#boot-c) | 13 |
 | [MEM · Address spaces and the object ABI](#mem) | M2 | [MEM-A](#mem-a) · [MEM-B](#mem-b) · [MEM-C](#mem-c) | 10 |
-| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) | 11 |
+| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) | 11 + 17 |
 | [IPC · Scheduling, IPC and service recovery](#ipc) | M3 | [IPC-A](#ipc-a) · [IPC-B](#ipc-b) · [IPC-C](#ipc-c) | 13 |
 | [BUS · Supervised drivers and virtual devices](#bus) | M4 | [BUS-A](#bus-a) · [BUS-B](#bus-b) · [BUS-C](#bus-c) | 10 |
 | [CON · An interactive RAM workstation](#con) | M4 | [CON-A](#con-a) · [CON-B](#con-b) · [CON-C](#con-c) | 9 |
@@ -312,7 +313,7 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 <a id="lab-c2"></a>
 #### LAB-C2 · Implement the QMP supervisor
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-C1](#lab-c1)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-C1](#lab-c1)
 
 - **Description** Control and stop only the VM belonging to this run.
 - **How to implement** Parse greeting, negotiate capabilities, send one ID-tagged command at a time and demultiplex events. Enforce deadlines, capture stderr and reap the child on failure.
@@ -321,11 +322,12 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C2` (11 tests) against scripted fake QMP peers: split/garbage framing, interleaved events, remote errors, hang and early-exit with child reaped.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-C2` · Independent review passed, 12 tests including new event during wait · `out/evidence/review/LAB-C2.txt`
 
 <a id="lab-c3"></a>
 #### LAB-C3 · Preserve the existing regression baseline
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-A4](#lab-a4)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-A4](#lab-a4)
 
 - **Description** Keep working example behaviors visible while replacing implementations.
 - **How to implement** Catalog the os1 host suites and os2 smoke flow with synthetic inputs and expected outcomes. Add a separate reference runner using temporary copies and mock providers.
@@ -334,11 +336,12 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C3` (5 tests); `cargo xtask reference --run`: os1 22/22 (bootcore 3, disk 3, kcore 11, ofs 5), os2 Rust 8/8, os2 Python 4/4, all on temporary copies, recorded `gate_eligible: false` in `out/evidence/LAB-C3/reference.json`. Catalog: `tests/reference/catalog.json`.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-C3` · Independent review passed, 6 tests. `cargo xtask reference --run` passed 22/8/4 from temporary copies, excluded from gates · `out/evidence/review/LAB-C3.txt`
 
 <a id="lab-c4"></a>
 #### LAB-C4 · Run the lab checks in CI
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-C2](#lab-c2), [LAB-C3](#lab-c3)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-C2](#lab-c2), [LAB-C3](#lab-c3)
 
 - **Description** Enforce formatting, linting and reproducibility from the first commit.
 - **How to implement** Add locked host checks, test selection, metadata checks and a no-secret artifact policy. Record tool hashes, seed, command and result per job.
@@ -347,11 +350,12 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C4` (5 tests); `cargo xtask ci` all steps ok (fmt, clippy -D warnings, locked build, metadata, layering, 122 unit tests, fixture exits, repro, secret scan); `cargo xtask repro-check`: two builds hash identically. Job record `out/evidence/CI/<stamp>/job.json`. Workflow `.github/workflows/ci.yml` has not yet run on a hosted runner.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-C4` · Independent review passed. Local workflow only per owner. 5 tests and `cargo xtask ci` passed, `out/evidence/CI/20261218T142211Z/job.json` · `out/evidence/review/LAB-C4.txt`
 
 <a id="lab-c5"></a>
 #### LAB-C5 · Prove firmware readiness
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-C4](#lab-c4)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-C4](#lab-c4)
 
 - **Description** Close M0 with two real emulator launches.
 - **How to implement** Boot each empty machine, query running status, wait for firmware boot-manager output and quit over QMP. Record Arm RNG and TPM warnings separately.
@@ -360,6 +364,7 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-boot --arch all --case LAB-C5`: PASS on x86_64 (~3.5 s) and aarch64 (~5 s), no media, status running, boot-manager output seen, QMP quit; Arm TPM/RNG warnings recorded separately; missing-vars-template case covered by unit test `lab_c5_missing_vars_template_fails_before_launch_and_leaves_it_untouched`. Run dirs under `out/runs/LAB-C5-*`.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch all --case LAB-C5` · Independent review passed. QEMU 11.1.94 passed both boards, eight separate Arm warnings. Missing-vars regression passed. `out/runs/LAB-C5-x86_64/20261218T142225Z-52628-b002da4f/evidence` and `out/runs/LAB-C5-aarch64/20261218T142232Z-52628-60e8cec1/evidence` · `out/evidence/review/LAB-C5.txt`
 
 <a id="rig"></a>
 ## Epic RIG · Reusable integration fixtures
@@ -374,7 +379,7 @@ A failure is repeatable from one case name, seed and build ID. **Work area** `xt
 <a id="rig-a1"></a>
 #### RIG-A1 · Match serial events with deadlines
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-C2](#lab-c2)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-C2](#lab-c2)
 
 - **Description** Prevent false passes from stale logs and panic text.
 - **How to implement** Give each boot a fresh event sink and expected ordered markers. Separate normal and intentional-fault exits. Treat reset loops, stale run IDs and missing progress as failure.
@@ -383,11 +388,12 @@ A failure is repeatable from one case name, seed and build ID. **Work area** `xt
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A1` (10 tests): split lines, out-of-order, duplicate boot, reset loop, stale run ID, panic after readiness, intentional-fault exit.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case RIG-A1` · Independent review passed, 12 tests · `out/evidence/review/RIG-A1.txt`
 
 <a id="rig-a2"></a>
 #### RIG-A2 · Inject input and check screenshots
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-C2](#lab-c2)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-C2](#lab-c2)
 
 - **Description** Control graphical tests without a human operator.
 - **How to implement** Add acknowledged QMP key down/up, pointer and screendump helpers. Mask confidential regions and compare fixed synthetic windows by pixels and semantic state.
@@ -396,11 +402,12 @@ A failure is repeatable from one case name, seed and build ID. **Work area** `xt
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A2` (7 tests) against a scripted QMP peer: key/pointer injection releases held keys on failure, PPM capture, masked compare, state expectations. Not yet exercised against a guest UI (none exists before M1).
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case RIG-A2` · Independent review passed, 7 tests · `out/evidence/review/RIG-A2.txt`
 
 <a id="rig-a3"></a>
 #### RIG-A3 · Provision marked virtual disks
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-B3](#lab-b3)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-B3](#lab-b3)
 
 - **Description** Make all writable VM tests disposable and inspectable.
 - **How to implement** Create exclusive sparse files, put a nonce marker in blank lab targets, keep immutable identities in a sidecar, add secondary canary disks and retain per-case reboot state. Reject existing unowned images.
@@ -409,11 +416,12 @@ A failure is repeatable from one case name, seed and build ID. **Work area** `xt
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A3` (6 tests): marked LBA0 images with sidecar and lock, canary patterns, reboot state, unowned existing images rejected without writes.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case RIG-A3` · Independent review passed, 6 tests · `out/evidence/review/RIG-A3.txt`
 
 <a id="rig-a4"></a>
 #### RIG-A4 · Create an isolated network fixture
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-C2](#lab-c2)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-C2](#lab-c2)
 
 - **Description** Exercise packet handlers without using paid or public services.
 - **How to implement** Provision one private virtual link and a bounded synthetic peer per case. Record synthetic packet summaries and deny forwarding. Fail setup on unexpected NIC arguments.
@@ -422,11 +430,12 @@ A failure is repeatable from one case name, seed and build ID. **Work area** `xt
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A4` (4 tests): loopback-only QEMU socket-netdev fixture, ARP for 10.0.2.2 answered, all other traffic dropped, argument checker rejects host-reaching nets.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case RIG-A4` · Independent review passed, 4 tests · `out/evidence/review/RIG-A4.txt`
 
 <a id="rig-a5"></a>
 #### RIG-A5 · Store evidence by run
 
-**Priority** P0 · **Status** In review · **Depends on** [RIG-A1](#rig-a1), [RIG-A2](#rig-a2), [RIG-A3](#rig-a3), [RIG-A4](#rig-a4)
+**Priority** P0 · **Status** Done · **Depends on** [RIG-A1](#rig-a1), [RIG-A2](#rig-a2), [RIG-A3](#rig-a3), [RIG-A4](#rig-a4)
 
 - **Description** Turn gate checks into durable test reports.
 - **How to implement** Emit one structured record per case including revision, input hashes, command, seed, target, actual assertions and outcome. Redact serial and screenshot evidence and index by subtask.
@@ -435,6 +444,7 @@ A failure is repeatable from one case name, seed and build ID. **Work area** `xt
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-A5` (5 tests): per-case records indexed by subtask, secret and user-path redaction, aggregation fails on missing assertion, previous revision, dirty tree, or mock/reference results offered for a live gate.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case RIG-A5` · Independent review passed, 5 tests · `out/evidence/review/RIG-A5.txt`
 
 <a id="rig-b"></a>
 ### RIG-B · Enabler · Supply the initial trust fixtures
@@ -495,42 +505,54 @@ The first Rust code receives a checked, owned view of the machine. **Work area**
 <a id="boot-a1"></a>
 #### BOOT-A1 · Pin the Limine protocol
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-B2](#lab-b2)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-B2](#lab-b2)
 
 - **Description** Prevent binding and loader revisions from drifting.
 - **How to implement** Record a compatible binary, headers, Rust binding and base revision. Define a BootInfo v0 layout with explicit address kinds. Keep request records in retained linker sections.
 - **Acceptance criteria** Layout tests verify offsets and a mock unsupported revision stops before any pointer is followed.
 - **Check** `cargo xtask test-host --case BOOT-A1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case BOOT-A1` · Independent review passed, two layout and revision tests. All five local input hashes verified. `out/evidence/CI/20261218T142437Z/job.json` · `out/evidence/review/BOOT-A1.txt`
 
 <a id="boot-a2"></a>
 #### BOOT-A2 · Link a freestanding kernel
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-A1](#boot-a1), [LAB-A3](#lab-a3)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-A1](#boot-a1), [LAB-A3](#lab-a3)
 
 - **Description** Produce a minimal high-half ELF64 image.
 - **How to implement** Add a no_std no_main entry, aligned bootstrap stack, panic abort, no red zone and x86 linker script with separate RX, R and RW segments. Check entry alignment before calling Rust.
 - **Acceptance criteria** ELF inspection finds the request markers, entry in RX, nonexecutable stack and no overlapping or W+X loads.
 - **Check** Build
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case BOOT-A2` · Independent assembly review passed. ELF and corruption test passed, RX/R/RW, NX stack, no relocations. `out/evidence/CI/20261218T142716Z/job.json` · `out/evidence/review/BOOT-A2.txt`
 
 <a id="boot-a3"></a>
 #### BOOT-A3 · Normalize the memory map
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-A1](#boot-a1)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-A1](#boot-a1)
 
 - **Description** Prevent allocations from firmware and boot data.
 - **How to implement** Convert checked base plus length ranges into sorted page spans. Subtract kernel, tables, stacks, archive, framebuffer, loader and reserved memory. Validate direct-map arithmetic.
 - **Acceptance criteria** Overlaps, holes, wraparound and memory above 4 GiB have fixtures. No usable span intersects a reservation.
 - **Check** `cargo xtask test-host --case BOOT-A3`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case BOOT-A3` · Independent review passed. Two tests passed, Arm compile passed. `out/evidence/CI/20261218T142813Z/job.json` · `out/evidence/review/BOOT-A3.txt`
 
 <a id="boot-a4"></a>
 #### BOOT-A4 · Copy optional platform records
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-A3](#boot-a3)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-A3](#boot-a3)
 
 - **Description** Remove dependence on transient firmware pointers.
 - **How to implement** Bound module and CPU counts, classify RSDP or FDT, validate pitch times height and channel masks. Retain parked CPU records until release.
 - **Acceptance criteria** Missing graphics allows serial boot. A truncated module, duplicate CPU or overflowing framebuffer is rejected.
 - **Check** `cargo xtask test-host --case BOOT-A4`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case BOOT-A4` · Independent review passed. Two tests passed including overlap regression. `out/evidence/CI/20261218T143001Z/job.json` · `out/evidence/review/BOOT-A4.txt`
 
 <a id="boot-b"></a>
 ### BOOT-B · Enabler · Assemble immutable live media
@@ -540,32 +562,41 @@ One deterministic artifact loads the kernel and the first userspace files. **Wor
 <a id="boot-b1"></a>
 #### BOOT-B1 · Encode the boot archive
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-A4](#lab-a4)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-A4](#lab-a4)
 
 - **Description** Make bootstrap files available before disk drivers.
 - **How to implement** Implement a sorted name, offset, length and digest table with alignment and total-size bounds. Add a tiny init fixture. Keep parsing allocation-free.
 - **Acceptance criteria** Round trips produce identical bytes. Duplicate names, overlapping ranges and a corrupted digest fail.
 - **Check** `cargo xtask test-host --case BOOT-B1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case BOOT-B1` · Independent review passed. Archive roundtrip and malformed inputs passed. Both bare targets compile. `out/evidence/CI/20261218T143149Z/job.json` · `out/evidence/review/BOOT-B1.txt`
 
 <a id="boot-b2"></a>
 #### BOOT-B2 · Build the GPT and FAT32 image
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-B3](#lab-b3)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-B3](#lab-b3)
 
 - **Description** Create removable UEFI media without host disk utilities.
 - **How to implement** Use file-backed sector I/O, protective MBR, mirrored GPT with CRCs and a FAT32 ESP. Write deterministic lab GUIDs and read the result through a separate verifier.
 - **Acceptance criteria** Both GPT copies validate. An independent reader lists the EFI tree and catches a truncated FAT chain.
 - **Check** `cargo xtask test-host --case BOOT-B2`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case BOOT-B2` · Independent review and GPT CRC cross-check passed. Both GPT and FAT mutation tests passed. `out/evidence/CI/20261218T143344Z/job.json` · `out/evidence/review/BOOT-B2.txt`
 
 <a id="boot-b3"></a>
 #### BOOT-B3 · Package the loader and kernel
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-A2](#boot-a2), [BOOT-B1](#boot-b1), [BOOT-B2](#boot-b2)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-A2](#boot-a2), [BOOT-B1](#boot-b1), [BOOT-B2](#boot-b2)
 
 - **Description** Wire cargo xtask image to the build outputs.
 - **How to implement** Place BOOTX64.EFI, adjacent limine.conf, quartz.elf and archive into the live ESP. Use explicit module paths, deterministic timestamps and read-only attachment.
 - **Acceptance criteria** Two identical input sets produce the same image hash. A missing loader or module stops assembly.
 - **Check** Build
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case BOOT-B3` · Independent review passed. `cargo xtask image --arch x86_64 --profile live` twice produced c905c3fa477339f8b8be9074ad26c42ec6372b5f60d9f91cf6c7297daf36a5b3. `out/runs/BOOT-B3/20261218T143439Z-15960-ff20b42c/evidence/live.sha256` · `out/evidence/review/BOOT-B3.txt`
 
 <a id="boot-c"></a>
 ### BOOT-C · Story · Diagnose early boot failures
@@ -575,62 +606,80 @@ A developer sees the last successful boot stage even without graphics. **Work ar
 <a id="boot-c1"></a>
 #### BOOT-C1 · Print the first entry marker
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-B3](#boot-b3), [LAB-C5](#lab-c5), [RIG-A1](#rig-a1)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-B3](#boot-b3), [LAB-C5](#lab-c5), [RIG-A1](#rig-a1)
 
 - **Description** Prove control reaches the new ELF.
 - **How to implement** Configure COM1 with bounded polling, add an allocation-free panic writer and emit a unique marker before requesting services. Attach the live image with virtio-blk-pci.
 - **Acceptance criteria** Serial shows Quartz entry exactly once. Removing the ELF never counts as successful entry.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BOOT-C1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case BOOT-C1` · Independent safety review passed. QEMU 11.1.94 single entry and missing ELF passed. `out/evidence/BOOT-C1/20261218T143637Z-49184-94ced2d3` and `out/evidence/BOOT-C1/20261218T143645Z-49184-6fa688b6` · `out/evidence/review/BOOT-C1.txt`
 
 <a id="boot-c2"></a>
 #### BOOT-C2 · Consume the real BootInfo
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-C1](#boot-c1), [BOOT-A4](#boot-a4)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-C1](#boot-c1), [BOOT-A4](#boot-a4)
 
 - **Description** Transfer loader responses through one audited adapter.
 - **How to implement** Check negotiated revision, validate mapped ranges, call the host-tested normalizer and copy into reserved storage. Set a diagnostic code on each failure.
 - **Acceptance criteria** Log usable page count and archive digest. An injected bad range halts before heap use.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BOOT-C2`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case BOOT-C2` · Independent safety review passed. QEMU 11.1.94 valid digest, page count and injected bad range passed. `out/evidence/BOOT-C2/20261218T144016Z-44724-b466409b` and `out/evidence/BOOT-C2/20261218T144024Z-44724-063e3ce4` · `out/evidence/review/BOOT-C2.txt`
 
 <a id="boot-c3"></a>
 #### BOOT-C3 · Install exception handling
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-C2](#boot-c2)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-C2](#boot-c2)
 
 - **Description** Get actionable failures instead of silent resets.
 - **How to implement** Load GDT, TSS, separate double-fault IST and IDT stubs. Normalize error codes and save registers before a Rust handler. Keep ordinary IRQs masked.
 - **Acceptance criteria** Breakpoint returns once. Deliberate early page fault logs vector and build-relative PC with no reboot loop.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BOOT-C3`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case BOOT-C3` · Independent assembly review passed. QEMU 11.1.94 breakpoint returned once, page fault PC +196f confirmed by disassembly. `out/evidence/BOOT-C3/20261218T144215Z-13092-c6248516` and `out/evidence/BOOT-C3/20261218T144222Z-13092-1244ddba` · `out/evidence/review/BOOT-C3.txt`
 
 <a id="boot-c4"></a>
 #### BOOT-C4 · Drive a local APIC deadline
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-C3](#boot-c3)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-C3](#boot-c3)
 
 - **Description** Establish a monotonic preemption source.
 - **How to implement** Validate minimal ACPI headers and MADT checksums. Select a supported calibration source, mask unused lines, arm one-shot interrupts, acknowledge and rearm. Keep periodic scheduler policy out of this driver.
 - **Acceptance criteria** Three deadlines arrive in order. Invalid timer calibration reports failure without busy looping.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BOOT-C4`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case BOOT-C4` · Independent safety review passed. QEMU 11.1.94 three deadlines and calibration failure passed. `out/evidence/BOOT-C4/20261218T144434Z-48124-6b2041b2` and `out/evidence/BOOT-C4/20261218T144441Z-48124-e3fa1a68` · `out/evidence/review/BOOT-C4.txt`
 
 <a id="boot-c5"></a>
 #### BOOT-C5 · Render a diagnostic framebuffer
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-C2](#boot-c2), [RIG-A2](#rig-a2)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-C2](#boot-c2), [RIG-A2](#rig-a2)
 
 - **Description** Keep physical boot diagnosable without COM1.
 - **How to implement** Wrap the validated linear framebuffer in a bounded pixel writer using pitch and masks. Draw a small status line and preserve serial fallback.
 - **Acceptance criteria** A QMP screenshot shows the line. Odd pitch, missing GOP and unsupported formats leave guard bytes intact.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BOOT-C5`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case BOOT-C5` · Independent safety review passed. QEMU 11.1.94 verified glyphs and serial fallback with display hidden after validation. `out/runs/BOOT-C5/20261218T144616Z-49744-cf57dc85/evidence/status.ppm` and `out/evidence/BOOT-C5/20261218T144624Z-49744-79be5bb3` · `out/evidence/review/BOOT-C5.txt`
 
 <a id="boot-c6"></a>
 #### BOOT-C6 · Certify first instruction and handoff
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-C4](#boot-c4), [BOOT-C5](#boot-c5)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-C4](#boot-c4), [BOOT-C5](#boot-c5)
 
 - **Description** Close M1 with an ordered boot test.
 - **How to implement** Emit [QZ:BOOT] after reservations, trap setup and timer proof. Match serial events by build ID and run malformed-handoff variants separately.
 - **Acceptance criteria** Good Q35 reaches the marker. Bad handoff stops with its expected reason and never reaches the marker.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BOOT-C6`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case BOOT-C6` · Independent review passed. QEMU 11.1.94 build 282a785e84d499ca reached all ten ordered events through [QZ:BOOT]. Corrupt handoff stopped at [QZ:HALT] range. `out/evidence/BOOT-C6/20261218T144815Z-20712-07de8a46` and `out/evidence/BOOT-C6/20261218T144823Z-20712-507bdd6d`. Local CI passed `out/evidence/CI/20261218T144859Z/job.json` · `out/evidence/review/BOOT-C6.txt`
 
 <a id="mem"></a>
 ## Epic MEM · Address spaces and the object ABI
@@ -645,32 +694,41 @@ Guest libraries and kernel agree on a small checked interface. **Work area** `os
 <a id="mem-a1"></a>
 #### MEM-A1 · Encode the syscall registry
 
-**Priority** P0 · **Status** Backlog · **Depends on** [LAB-A4](#lab-a4)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-A4](#lab-a4)
 
 - **Description** Give every planned operation a checked integer tag.
 - **How to implement** Copy plan v0 numbers 0–31 and rights bits 0–11 into one no_std registry. Use checked conversions, per-kind masks, stable errors and an unsupported fallback.
 - **Acceptance criteria** Golden numeric table matches the plan. Unknown tags, unknown flags and reserved bits never reach dispatch.
 - **Check** `cargo xtask test-host --case MEM-A1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case MEM-A1` · Independent review passed, 3 host tests.  Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T192239Z/job.json` · `out/evidence/review/MEM-A1.txt`
 
 <a id="mem-a2"></a>
 #### MEM-A2 · Lock down ABI data layouts
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-A1](#mem-a1)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-A1](#mem-a1)
 
 - **Description** Prevent implicit padding and pointer-sized fields crossing privilege levels.
 - **How to implement** Define fixed-width repr(C) bootstrap, syscall result and registered IPC page structures. Specify version, size, features and zeroed padding. Publish register clobbers for each target.
 - **Acceptance criteria** Compile-time layout assertions pass on both targets. Truncated and incompatible major versions fail decoding.
 - **Check** `cargo xtask test-host --case MEM-A2`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case MEM-A2` · Independent review passed, 4 host tests. Zero-generation, reserved bit and truncation regressions included. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T192546Z/job.json` · `out/evidence/review/MEM-A2.txt`
 
 <a id="mem-a3"></a>
 #### MEM-A3 · Model the platform boundary
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-A2](#mem-a2)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-A2](#mem-a2)
 
 - **Description** Keep page policy independent of CPU register types.
 - **How to implement** Create quartz-core traits for frame access, mapping changes, interrupts and monotonic ticks. Add a fake HAL recording ownership transitions and injected failures.
 - **Acceptance criteria** Host tests run without architecture imports. A failed map leaves the fake allocation ledger unchanged.
 - **Check** `cargo xtask test-host --case MEM-A3`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case MEM-A3` · Independent review passed, 2 host tests.  Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T192658Z/job.json` · `out/evidence/review/MEM-A3.txt`
 
 <a id="mem-b"></a>
 ### MEM-B · Enabler · Allocate and account for frames
@@ -680,32 +738,41 @@ Every physical page has one owner and a charge. **Work area** `kernel/core/src/m
 <a id="mem-b1"></a>
 #### MEM-B1 · Implement the frame bitmap
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-A3](#mem-a3), [BOOT-A3](#boot-a3)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-A3](#mem-a3), [BOOT-A3](#boot-a3)
 
 - **Description** Allocate only complete available 4 KiB pages.
 - **How to implement** Seed a fixed-capacity bitmap from normalized spans. Reserve bitmap storage first. Use checked frame numbers and reject free of reserved or unowned frames.
 - **Acceptance criteria** A sparse 32 GiB fixture exhausts exactly the usable set. Double free fails and high frames round-trip.
 - **Check** `cargo xtask test-host --case MEM-B1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case MEM-B1` · Independent review passed, 2 host tests. Sparse 32 GiB map and BOOT-A3 passed. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T192804Z/job.json` · `out/evidence/review/MEM-B1.txt`
 
 <a id="mem-b2"></a>
 #### MEM-B2 · Zero and budget allocations
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-B1](#mem-b1)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-B1](#mem-b1)
 
 - **Description** Prevent stale data and unbounded kernel resource growth.
 - **How to implement** Add hierarchical resource reservations with rollback and protected recovery capacity. Zero a page before exposing it to another principal.
 - **Acceptance criteria** A reused page contains zeros. Failed child and partial allocations restore parent totals without spending the recovery reserve.
 - **Check** `cargo xtask test-host --case MEM-B2`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case MEM-B2` · Independent review passed, 2 host tests. Zeroing, nested quotas, partial rollback and independent pool reserve verified. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T192943Z/job.json` · `out/evidence/review/MEM-B2.txt`
 
 <a id="mem-b3"></a>
 #### MEM-B3 · Implement typed object storage
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-B2](#mem-b2)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-B2](#mem-b2)
 
 - **Description** Keep kernel references valid through slot recycling.
 - **How to implement** Use bounded typed slabs with generations, references and deferred destruction until pins drain. Charge objects and table pages at insertion.
 - **Acceptance criteria** Wrong types and stale IDs fail. A pinned object survives close and is freed exactly once after unpin.
 - **Check** `cargo xtask test-host --case MEM-B3`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case MEM-B3` · Independent review passed, 3 host tests. Wrong-slab pin retry and delayed reclamation verified. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T193119Z/job.json` · `out/evidence/review/MEM-B3.txt`
 
 <a id="mem-c"></a>
 ### MEM-C · Enabler · Replace the loader mappings
@@ -715,42 +782,54 @@ The processor enforces the permissions approved by the portable core. **Work are
 <a id="mem-c1"></a>
 #### MEM-C1 · Track frame access across aliases
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-B2](#mem-b2)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-B2](#mem-b2)
 
 - **Description** Make writable and executable aliases mutually exclusive.
 - **How to implement** Record writable, executable and DMA-write counts per frame. Centralize permission changes and maximum rights. Roll back reservations on errors.
 - **Acceptance criteria** Separate address spaces cannot create RW and RX aliases. Permission reduction succeeds and restoration above the ceiling fails.
 - **Check** `cargo xtask test-host --case MEM-C1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case MEM-C1` · Independent review passed, 2 host tests. CPU and DMA-write conflicts, ceilings and rollback verified. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T193223Z/job.json` · `out/evidence/review/MEM-C1.txt`
 
 <a id="mem-c2"></a>
 #### MEM-C2 · Construct private x86 page tables
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-C1](#mem-c1), [BOOT-C6](#boot-c6)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-C1](#mem-c1), [BOOT-C6](#boot-c6)
 
 - **Description** Map only checked kernel regions.
 - **How to implement** Build four levels with NX and supervisor write protection, guarded stacks and typed MMIO attributes. Split the RAM direct map to protect executable pages. Switch CR3 only after checking live stack and PC.
 - **Acceptance criteria** Page walk confirms RX text, RO/NX constants and RW/NX data. Guard and writable text-alias probes trap.
 - **Check** `cargo xtask test-boot --arch x86_64 --case MEM-C2`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case MEM-C2` · Independent review passed. QEMU 11.1.94 Q35 passed private CR3, permissions, UC framebuffer, guard #PF 0 and text alias #PF 3. Records under `out/evidence/MEM-C2/` (20261218T193604Z-40876-e25249f5, 20261218T193611Z-40876-0a15c34e, 20261218T193618Z-40876-c0ba52c7). `cargo xtask ci` passed `out/evidence/CI/20261218T193703Z/job.json`. · `out/evidence/review/MEM-C2.txt`
 
 <a id="mem-c3"></a>
 #### MEM-C3 · Expose eager VmObjects
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-C2](#mem-c2), [MEM-B3](#mem-b3)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-C2](#mem-c2), [MEM-B3](#mem-b3)
 
 - **Description** Back user mappings with quota-charged memory.
 - **How to implement** Implement create, map, protect and unmap for operations 11 and 13–15 behind typed authorizers. Check offsets, alignment and overlap. Invalidate translations before reuse.
 - **Acceptance criteria** Two mappings share bytes as requested. Partial failure unwinds and access after unmap faults.
 - **Check** `cargo xtask test-boot --arch x86_64 --case MEM-C3`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case MEM-C3` · Independent review passed. QEMU 11.1.94 Q35 passed shared bytes, protection, overlap rollback and #PF 0 on unmap. Two host regressions passed `cargo test --locked --target-dir target/host-tests -p quartz-core --test vmo`. Records under `out/evidence/MEM-C3/` (20261218T194027Z-46932-1eba739f, 20261218T194036Z-46932-23c12dad). `cargo xtask ci` passed `out/evidence/CI/20261218T194108Z/job.json`. · `out/evidence/review/MEM-C3.txt`
 
 <a id="mem-c4"></a>
 #### MEM-C4 · Implement fault-aware user copies
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-C3](#mem-c3)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-C3](#mem-c3)
 
 - **Description** Keep untrusted ranges out of ordinary Rust references.
 - **How to implement** Validate all pages, privilege bits, wrap and access direction. Pin a bounded range while copying through the HAL. Limit SMAP exceptions to that window on supported CPUs.
 - **Acceptance criteria** A cross-page valid copy passes. Overflow, guard, kernel and concurrent unmap cases return a controlled error and release pins.
 - **Check** `cargo xtask test-boot --arch x86_64 --case MEM-C4`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case MEM-C4` · Independent review passed. QEMU 11.1.94 Q35 passed cross-page copy, invalid addresses and competing unmap under a single BSP lock. Reviewed SMAP assembly. Seven tests passed `cargo test --locked -p quartz-core --target-dir target/host-tests --test usercopy`. BOOT-C3 and MEM-C2/C3 QEMU regressions passed. Records under `out/evidence/MEM-C4/` (20261218T194344Z-12308-69daa86b). `cargo xtask ci` passed `out/evidence/CI/20261218T194454Z/job.json`. · `out/evidence/review/MEM-C4.txt`
 
 <a id="user"></a>
 ## Epic USER · Start and isolate the first processes
@@ -765,32 +844,41 @@ A handle grants only the rights recorded in its caller’s table. **Work area** 
 <a id="user-a1"></a>
 #### USER-A1 · Implement CapId lookup and close
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-B3](#mem-b3)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-B3](#mem-b3)
 
 - **Description** Reject stale, mistyped and foreign handles.
 - **How to implement** Encode a nonzero 64-bit slot and generation. Resolve exclusively in the caller CSpace. Retire exhausted slots and charge each insertion. Implement CapClose.
 - **Acceptance criteria** A reused slot cannot revive a stale ID. Force generation exhaustion with a tiny test counter. Closing twice cannot leak or double-release.
 - **Check** `cargo xtask test-host --case USER-A1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-A1` · Independent review passed, 3 host tests. Caller-local slots, tiny generation counter, stale close and reference balance. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T194626Z/job.json` · `out/evidence/review/USER-A1.txt`
 
 <a id="user-a2"></a>
 #### USER-A2 · Derive attenuated capabilities
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-A1](#user-a1)
+**Priority** P0 · **Status** Done · **Depends on** [USER-A1](#user-a1)
 
 - **Description** Track who can delegate or revoke a resource.
 - **How to implement** Require DERIVE, intersect rights with parent and valid object mask, bound depth and keep assigned badges immutable. Implement CapDerive with fallible insertion.
 - **Acceptance criteria** Random derivations never add authority. An attempt to change an assigned badge or exceed depth fails without allocating.
 - **Check** `cargo xtask test-host --case USER-A2`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-A2` · Independent review passed, 3 host tests. 4,096 derivations, depth, slot pressure and immutable endpoint badges. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T194739Z/job.json` · `out/evidence/review/USER-A2.txt`
 
 <a id="user-a3"></a>
 #### USER-A3 · Invalidate descendants
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-A2](#user-a2)
+**Priority** P0 · **Status** Done · **Depends on** [USER-A2](#user-a2)
 
 - **Description** Define CapRevoke independently of closing a handle.
 - **How to implement** Require REVOKE, retain lineage nodes across parent close and mark descendants dead before cleanup. Provide invalidation hooks for mappings, transfers and waits.
 - **Acceptance criteria** Revoking one branch preserves siblings and parent. Traversal through a closed intermediate works and repeated cleanup is safe.
 - **Check** `cargo xtask test-host --case USER-A3`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-A3` · Independent review passed, 1 host tests. Generation-stamped paths, sibling preservation, closed intermediates, repeated invalidation and synchronous cleanup hooks. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T194922Z/job.json` · `out/evidence/review/USER-A3.txt`
 
 <a id="user-b"></a>
 ### USER-B · Enabler · Load the minimal runtime
@@ -800,32 +888,41 @@ The same checked ELF policy boots init and later serves the user loader. **Work 
 <a id="user-b1"></a>
 #### USER-B1 · Validate static ELF64
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-B1](#boot-b1), [MEM-A2](#mem-a2)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-B1](#boot-b1), [MEM-A2](#mem-a2)
 
 - **Description** Limit initial execution to simple loadable files.
 - **How to implement** Check class, endianness, machine, segment counts, file and memory ranges, alignments and RX entry. Reject dynamic dependencies and overlapping page permissions.
 - **Acceptance criteria** A valid two-segment fixture produces a load plan. Truncated, W+X and non-executable entry fixtures fail.
 - **Check** `cargo xtask test-host --case USER-B1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-B1` · Independent review passed, 4 host tests. All truncations, corrupt headers, overlap and W+X rejected. Arm also requires a complete aligned entry instruction. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T195258Z/job.json` · `out/evidence/review/USER-B1.txt`
 
 <a id="user-b2"></a>
 #### USER-B2 · Build the guest runtime and init
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-B1](#user-b1)
+**Priority** P0 · **Status** Done · **Depends on** [USER-B1](#user-b1)
 
 - **Description** Provide a bootable process independent of host libc.
 - **How to implement** Write a user linker script, no_std entry, abort path, bounded heap and thread-local bootstrap. Build a static init with a separate target directory and add it to the archive.
 - **Acceptance criteria** Inspector accepts the init ELF and verifies zero-fill metadata. No host runtime or kernel addresses are linked.
 - **Check** Build
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-B2` · Independent safety and ELF review passed, ET_EXEC 0x400000, RX/R/RW, BSS 8168 bytes, no relocations or dynamic section. `cargo test --locked -p orion-rt --target-dir target/host-tests`, BOOT-B3 and BOOT-C6 passed. `cargo xtask ci` passed `out/evidence/CI/20261218T195554Z/job.json`. `target/user/x86_64-unknown-none/release/init`. · `out/evidence/review/USER-B2.txt`
 
 <a id="user-b3"></a>
 #### USER-B3 · Construct init’s process
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-B2](#user-b2), [USER-A3](#user-a3), [MEM-C4](#mem-c4)
+**Priority** P0 · **Status** Done · **Depends on** [USER-B2](#user-b2), [USER-A3](#user-a3), [MEM-C4](#mem-c4)
 
 - **Description** Grant only initial inventory and bootstrap data.
 - **How to implement** Load from archive into zeroed frames, finalize protections before launch and create a guarded stack, read-only bootstrap page, empty CSpace and explicit root grants.
 - **Acceptance criteria** Inspected mappings match the load plan and BSS is zero. A failed load returns all frames and caps.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-B3`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-B3` · Independent review passed. QEMU 11.1.94 Q35 passed ELF bytes, BSS and protections, guard pages, TLS, read-only archive and bootstrap. Second grant quota failure and normal teardown restored page and budget counts. Records under `out/evidence/USER-B3/` (20261218T195750Z-38984-f2af4ec6). `cargo xtask ci` passed `out/evidence/CI/20261218T195823Z/job.json`. · `out/evidence/review/USER-B3.txt`
 
 <a id="user-c"></a>
 ### USER-C · Story · Run a fault-contained child
@@ -835,52 +932,286 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 <a id="user-c1"></a>
 #### USER-C1 · Enter Ring 3 and return safely
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-B3](#user-b3)
+**Priority** P0 · **Status** Done · **Depends on** [USER-B3](#user-b3)
 
 - **Description** Cross the privilege boundary on one core.
 - **How to implement** Install user selectors and kernel stacks. Program STAR, LSTAR and SFMASK. Save user SP before switching stacks and discipline swapgs. Validate canonical PC, SP, selectors and flags before iretq.
 - **Acceptance criteria** A user fixture runs at CPL3, traps and returns. Invalid return state kills only that task.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-C1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-C1` · Independent review passed. QEMU 11.1.94 Q35 passed five invalid live SP, PC, CS, SS and IOPL cases, cleanup, fresh CPL3 task, syscall and IRETQ return. BOOT-C3 regression passed. Records under `out/evidence/USER-C1/` (20261218T200122Z-3572-6170eab5). `cargo xtask ci` passed `out/evidence/CI/20261218T200216Z/job.json`. · `out/evidence/review/USER-C1.txt`
 
 <a id="user-c2"></a>
 #### USER-C2 · Dispatch checked syscall frames
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-C1](#user-c1)
+**Priority** P0 · **Status** Done · **Depends on** [USER-C1](#user-c1)
 
 - **Description** Connect ABI v0 to authorized handlers.
 - **How to implement** Map RAX and six argument registers per plan. Wire capability and VMO handlers, rate-limited DebugLog and user veneers. Validate object and address-space rights separately.
 - **Acceptance criteria** init logs a bounded string. Invalid pointer, missing right and unknown operation yield typed errors. Production profile grants no logging.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-C2`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-C2` · Independent review passed. QEMU 11.1.94 Q35 passed Ring 3 ABI checks, attenuated mappings, live revocation, missing rights and bounded logging. Default kernel has no log grant. USER-C1 passed again. Records under `out/evidence/USER-C2/` (20261218T200548Z-13356-c55a6241, 20261218T200557Z-13356-227fba92). `cargo xtask ci` passed `out/evidence/CI/20261218T200635Z/job.json`. · `out/evidence/review/USER-C2.txt`
 
 <a id="user-c3"></a>
 #### USER-C3 · Create and start child tasks
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-C2](#user-c2)
+**Priority** P0 · **Status** Done · **Depends on** [USER-C2](#user-c2)
 
 - **Description** Support suspended creation from the process manager.
 - **How to implement** Implement ProcCreate, ThreadCreate and ThreadStart with construction-only destination slots and explicit bootstrap handles. Reuse the ELF planner in Ring 3. Use cooperative handoff until IPC-A2 supplies preemption.
 - **Acceptance criteria** A second static program starts under its own root and stack. Starting twice or inheriting undeclared hardware access fails.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-C3`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-C3` · Independent review passed. QEMU 11.1.94 Q35 passed both log profiles, user ELF planner, separate CR3, child WAIT-only grant, denied DeviceControl and TaskStop, exit 42 and double-start rejection. Records under `out/evidence/USER-C3/` (20261218T201134Z-40484-48f004a7, 20261218T201144Z-40484-22e23c3e). `cargo xtask ci` passed `out/evidence/CI/20261218T201218Z/job.json`. · `out/evidence/review/USER-C3.txt`
 
 <a id="user-c4"></a>
 #### USER-C4 · Handle exit, fault and teardown
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-C3](#user-c3)
+**Priority** P0 · **Status** Done · **Depends on** [USER-C3](#user-c3)
 
 - **Description** Resolve task death without reboot.
 - **How to implement** Implement ThreadExit, TaskStop and TaskWait. Deliver faults to an authorized supervisor with one-use FaultReply or terminate by default. Reclaim objects after switching stacks.
 - **Acceptance criteria** Stop and wait return the right reason. A guard fault and stale fault reply cannot kill the parent. Object totals return to baseline.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-C4`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-C4` · Initial regression on QEMU 11.1.94 Q35 reached the child checkpoint and failed on the missing `[QZ:EXIT]` marker as expected. `out/evidence/USER-C4/20261218T201238Z-3924-d8cf8fde/record.json`. The later process-first close regression failed before the fix. `out/evidence/USER-C4/20261219T102215Z-47760-9c33115f/record.json`.
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-C4` · Independent review passed. QEMU 11.1.94 Q35 passed six child lifecycles, exit 42, suspended stop, both handle close orders, supervised and default guard faults, stale and abandoned replies. All four `cargo test --locked -p quartz-core --target-dir target/host-tests --test task` tests and both USER-C3 profiles passed. Records under `out/evidence/USER-C4/` (20261219T102250Z-40016-8e00f70f). `cargo xtask ci` passed `out/evidence/CI/20261219T102412Z/job.json`. · `out/evidence/review/USER-C4.txt`
 
 <a id="user-c5"></a>
 #### USER-C5 · Prove user isolation
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-C4](#user-c4)
+**Priority** P0 · **Status** Done · **Depends on** [USER-C4](#user-c4)
 
 - **Description** Close M2 with an actual faulting guest.
 - **How to implement** Launch a normal child, then fixtures touching kernel memory, guard pages and unauthorized devices. Require a parent heartbeat after each exit before [QZ:USER].
 - **Acceptance criteria** Only the offending child exits. Serial shows all reasons, surviving init and no leaked pages.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-C5`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-C5` · Independent review passed. QEMU 11.1.94 Q35 passed both logging profiles with 38 ordered markers each. Nine child outcomes each required a fresh Ring 3 init heartbeat and restored frames, tables and budget. Guard #PF 4, supervisor text #PF 5, I/O #GP 0, final exit 42 and `[QZ:USER]` confirmed. `cargo test --locked -p xtask --lib --target-dir target/host-tests user_c5_` passed. BOOT-C3, USER-B3 and USER-C1 through C4 boot regressions passed. Records under `out/evidence/USER-C5/` (20261219T102653Z-49888-c3bc85fa, 20261219T102700Z-49888-085255f8). `cargo xtask ci` passed `out/evidence/CI/20261219T102850Z/job.json`. · `out/evidence/review/USER-C5.txt`
+
+<a id="pre-m3"></a>
+### M2 → M3 handoff · 2026-12-19
+
+**Resumed at [USER-E6](#user-e6).** Local `cargo xtask ci` passed at `out/evidence/CI/20261219T161656Z/job.json`. Local working tree `e02891e+dirty` contains uncommitted implementation files. Preserve the working tree. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
+
+- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D5 are reviewed. M3 IPC 0/13 and M4 BUS/CON 0/19 are untouched implementations.
+- **Next** D1–D9 passed. Prioritize E6 KASLR and E7 CPU mitigations, then E1–E5 and E8. Keep M3 paused.
+- **Suggested order** D6 → D7 → D8 → D9 → E1–E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Keep M3 paused even after E8.
+- **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap/table arena. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
+
+**Later work, outside this checkpoint**
+
+- M3 should unify message, interrupt, timer and client-exit waits, notify the server on last-client loss and benchmark IPC-B1. Review direct handoff after M3. Keep device protocols asynchronous and generate validated wire bindings before M4.
+- Before Arm, move x86 code into the audited HAL, parameterize page geometry and review contiguous DMA allocation, memory-pressure signals, bounded denial records and capability proofs. Track program ASLR and CET with loader, toolchain and saved-state testing.
+- M5/M8 should test recovery after damage within granted files, rapid signed security updates, revocation, safe service restart, reboot fallback and rollback. Preserve explicit authority for files, vault, devices, capture and network access. Consider hypervisor isolation separately. A kernel compromise remains a system-wide risk. Additional malware detection is post-v1.
+
+<a id="user-d"></a>
+### USER-D · Enabler · Harden M2 before scheduling
+
+**Target** M2 follow-up · [Plan](plan.md#memory-ipc-and-scheduling-invariants) · **Work area** boot, Quartz, runtime and fixtures. Each card requires independent review.
+
+<a id="user-d1"></a>
+#### USER-D1 · Constrain timer I/O and parse ACPI safely
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-C5](#user-c5)
+
+- **Description** Constrain timer I/O and parse ACPI safely.
+- **Acceptance criteria** Check RSDP/XSDT/MADT in quartz-boot with malformed and disabled CPU fixtures. Restrict MSRs and ports by type and rerun the timer.
+- **Check** `cargo xtask test-host --case USER-D1`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-D1` · Passed independent review. Host ACPI regression passed. `cargo xtask test-boot --arch x86_64 --case BOOT-C4` passed both timer variants (out/evidence/BOOT-C4/20261219T105119Z-54432-e3285c9e and 20261219T105107Z-54432-648f04a0). USER-C5 passed both profiles. · `out/evidence/review/USER-D1.txt`
+
+<a id="user-d2"></a>
+#### USER-D2 · Consolidate runtime entry and isolate lab probes
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-C5](#user-c5)
+
+- **Description** Consolidate runtime entry and isolate lab probes.
+- **Acceptance criteria** Share startup and checked runtime calls, forbid unsafe in both programs. Limit negative probes to explicit lab builds and verify both profiles.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-D2`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-D2` · Passed independent review. Q35 passed bare with poisoned stamps (20261219T105527Z-54780-c4263797), lab and lab-log. BOOT-C3, MEM-C2 and MEM-C3 probes passed. Review caught and verified removal of a long-lived mailbox borrow. Records under `out/evidence/USER-D2/` (20261219T105545Z-54780-d79c5c31, 20261219T105536Z-54780-ecdf6343). · `out/evidence/review/USER-D2.txt`
+
+<a id="user-d3"></a>
+#### USER-D3 · Centralize checked Ring 3 entry
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-C5](#user-c5)
+
+- **Description** Centralize checked Ring 3 entry.
+- **Acceptance criteria** Enforce active mappings and return state for every entry, preserve archive ownership, enable supported UMIP and trap floating point before switching.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-D3`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-D3` · Passed independent review. Both Q35 profiles verified x87 and SSE #NM and SGDT #GP with 12 fresh parent heartbeats. Initial SSE failure resolved by explicitly setting OSFXSR with TS/MP. Records under `out/evidence/USER-D3/` (20261219T105734Z-48616-561e1167, 20261219T105724Z-48616-d7e53d74). · `out/evidence/review/USER-D3.txt`
+
+<a id="user-d4"></a>
+#### USER-D4 · Recover faults during user access
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-C5](#user-c5)
+
+- **Description** Recover faults during user access.
+- **Acceptance criteria** Recover only the bounded copy instruction and verify cross-root transfers and restoration under faults.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-D4`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-D4` · Passed independent review. Both Q35 profiles recovered real supervisor read/write faults after withdrawing a pinned CHILD leaf. Root, AC, IF, pin counts, subsequent copy, 12 child outcomes and heartbeat checks passed. Records under `out/evidence/USER-D4/` (20261219T110014Z-24020-6a254d7e, 20261219T110004Z-24020-2c2b2108). · `out/evidence/review/USER-D4.txt`
+
+<a id="user-d5"></a>
+#### USER-D5 · Scale the physical RAM map
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-C5](#user-c5)
+
+- **Description** Scale the physical RAM map.
+- **Acceptance criteria** Use large aligned leaves with protected exceptions, size bitmap storage from spans and test a 32 GiB layout.
+- **Check** `cargo xtask test-host --case USER-D5`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-D5` · Passed independent review. Two host tests passed for a 32 GiB usable layout with a hole, >2 MiB bitmap, aligned 2 MiB leaves and range-based table charge. `cargo xtask test-boot --arch x86_64 --case USER-D4` passed both 2048 MiB Q35 profiles (out/evidence/USER-D4/20261219T110320Z-43176-79d4612c and 20261219T110331Z-43176-58b3de94). All usable spans seeded. Bootstrap and user table arena still fixed, tracked separately. · `out/evidence/review/USER-D5.txt`
+
+<a id="user-d6"></a>
+#### USER-D6 · Represent suspended execution as data
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-D5](#user-d5)
+
+- **Description** Represent suspended execution as data.
+- **Acceptance criteria** Dispatch parent and child from one loop with explicit saved state. Recheck exit, fault and resource recovery.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-D6`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-D6` · Passed independent review. Kernel initializes typed tables in place after an initial oversized stack frame faulted. Both Q35 profiles passed with 11 parent blocks, 11 resumptions, 33 child traps and 12 outcomes. `cargo test --locked -p xtask --lib --target-dir target/host-tests user_d6_` passed. Records under `out/evidence/USER-D6/` (20261219T161931Z-19592-e7f65856, 20261219T161923Z-19592-3234a408). · `out/evidence/review/USER-D6.txt`
+
+<a id="user-d7"></a>
+#### USER-D7 · Host-test syscall policy
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-D6](#user-d6)
+
+- **Description** Host-test syscall policy.
+- **Acceptance criteria** Move dispatch to safe quartz-core with deterministic randomized fake machine checks and repeat the isolation gate.
+- **Check** `cargo xtask test-host --case USER-D7`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-D7` · Passed independent review. Passed 16,384 fixed-seed invalid requests across 256 VMO lifetimes, checking zeroed error outputs, authority and accounting. `cargo xtask test-boot --arch x86_64 --case USER-C5` passed 12 child outcomes with both profiles (out/evidence/USER-C5/20261219T162211Z-54596-f07b8d5a and 20261219T162223Z-54596-d65fb972). · `out/evidence/review/USER-D7.txt`
+
+<a id="user-d8"></a>
+#### USER-D8 · Enable checked release arithmetic
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-D5](#user-d5)
+
+- **Description** Enable checked release arithmetic.
+- **How to implement** Set release overflow checks for kernel and user builds. Audit intentional wrapping in paging, counters and timers.
+- **Acceptance criteria** Run release boundary fixtures and both USER-C5 profiles. Invalid lengths or charges fail without exposing a partial object.
+- **Check** `cargo xtask test-host --case USER-D8`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-D8` · Passed independent review. Host check and `cargo test --locked --release -p quartz-core --target-dir target/host-tests --test arithmetic` passed, verifying checked release overflow and quota exhaustion. `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both logging profiles, out/evidence/USER-C5/20261219T162338Z-46496-6aaf7103 and 20261219T162355Z-46496-d6c735cd. · `out/evidence/review/USER-D8.txt`
+
+<a id="user-d9"></a>
+#### USER-D9 · Require authority to create executable code
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-D7](#user-d7)
+
+- **Description** Require authority to create executable code.
+- **How to implement** Remove EXECUTE from ordinary VMO creation. Document and review the explicit code grant and one-way object sealing protocol before changing the ABI.
+- **Acceptance criteria** Deny execute by default, including through derived or transferred handles. Refuse sealing while writable aliases exist and refuse writes after sealing. Retest loader W^X.
+- **Check** `cargo xtask test-host --case USER-D9`
+- **Owner** Codex
+- **Started** 2026-12-19
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-D9` · Passed independent review. ABI guardian approved extension 64. Non-executable creation, explicit code factory, sealed VMO write denial, quota rollback and RX lineage passed. `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles (out/evidence/USER-C5/20261219T162544Z-44324-7f6bb40b and 20261219T162557Z-44324-badcc59f). Seven MEM-C4 fixtures passed after separating RX backing. `cargo xtask ci` passed `out/evidence/CI/20261219T162832Z/job.json`. · `out/evidence/review/USER-D9.txt`
+
+<a id="user-e"></a>
+### USER-E · Enabler · Remove lab limits and harden the trust boundary
+
+**Target** Before M3 · [Trust boundary](plan.md#trust-boundary) · [ABI](plan.md#objects-authority-and-abi) · **Work area** Quartz, boot, runtime and xtask. Register each proposed check test-first when starting the card.
+
+<a id="user-e1"></a>
+#### USER-E1 · Allocate user page tables from the frame pool
+
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D5](#user-d5)
+
+- **Description** Allocate user page tables from the frame pool.
+- **How to implement** Keep a bounded early boot arena. Allocate and zero subsequent tables from owned frames, debit actual growth and release empty tables after invalidation.
+- **Acceptance criteria** Exercise more than 640 tables, holes and quota rollback. Reclaim all child tables without crossing into the emergency reserve.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-E1`
+
+<a id="user-e2"></a>
+#### USER-E2 · Grow budgeted object and handle storage
+
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-E1](#user-e1)
+
+- **Description** Grow budgeted object and handle storage.
+- **How to implement** Use charged slab pages for processes, CSpaces, VMOs, mappings and threads. Remove the two-process, 12-slot and 64 KiB object ceilings from policy.
+- **Acceptance criteria** Grow across slabs and test larger VMOs and fragmented RAM. Exhaust each budget, roll back and reuse slots safely.
+- **Check** `cargo xtask test-host --case USER-E2`
+
+<a id="user-e3"></a>
+#### USER-E3 · Separate revocation identity from handle slots
+
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-E2](#user-e2)
+
+- **Description** Separate revocation identity from handle slots.
+- **How to implement** Use unique non-recycled lineage IDs and an indexed derivation tree. Fail closed on ID exhaustion and remove the eight-level limit.
+- **Acceptance criteria** Revoke a deep subtree across processes with equal local handles. Preserve siblings, reject stale reuse and visit only affected descendants.
+- **Check** `cargo xtask test-host --case USER-E3`
+
+<a id="user-e4"></a>
+#### USER-E4 · Decouple process creation from the archive
+
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D9](#user-d9)
+
+- **Description** Decouple process creation from the archive.
+- **How to implement** Specify an explicit versioned ABI for empty suspended process creation, authorized mapping of supplied VMOs and typed startup grants. Keep ELF parsing in user space. Review registry, wire lengths and compatibility first.
+- **Acceptance criteria** Launch a child from a synthetic non-archive VMO. Deny ambient grants, invalid stacks, overlapping mappings and double start. Prove partial construction fully unwinds.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-E4`
+
+<a id="user-e5"></a>
+#### USER-E5 · Account for consumed CPU time
+
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7)
+
+- **Description** Account for consumed CPU time.
+- **How to implement** Define a safe replenishing quota with a fake monotonic clock. Keep CPU consumption separate from refundable page and slot leases. Wire into timer preemption only in IPC-A2.
+- **Acceptance criteria** Test 5 ms per 20 ms, boundary crossings, idle periods, exhaustion, parent limits and overflow. Closing handles cannot refund spent time.
+- **Check** `cargo xtask test-host --case USER-E5`
+
+<a id="user-e6"></a>
+#### USER-E6 · Randomize the kernel load address
+
+**Priority** P0 · **Status** In progress · **Depends on** [USER-D8](#user-d8)
+
+- **Description** Randomize the kernel load address.
+- **How to implement** Evaluate Limine relocatable ELF and explicit KASLR. Validate relocation kinds, targets and W^X. Replace fixed-base assumptions in lab probes and fault formatting without exposing addresses to user code.
+- **Acceptance criteria** Observe distinct placements across fresh Q35 boots of the same image. Reject malformed relocations and repeat BOOT-C6, MEM-C2 and USER-C5. Record entropy assumptions and fallback.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-E6`
+- **Owner** Codex
+- **Started** 2026-12-19
+
+<a id="user-e7"></a>
+#### USER-E7 · Apply and test CPU side-channel mitigations
+
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D6](#user-d6)
+
+- **Description** Apply and test CPU side-channel mitigations.
+- **How to implement** Document the threat model and CPU support matrix. Review speculation barriers on user access and privilege transitions, predictor and buffer isolation between domains, timer exposure and SMT policy before multicore.
+- **Acceptance criteria** Exercise supported and unsupported feature paths. Confirm correct placement and readback where available, measure overhead and document residual risks. QEMU cannot prove physical side-channel resistance.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-E7`
+
+<a id="user-e8"></a>
+#### USER-E8 · Revalidate the pre-M3 baseline
+
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E6](#user-e6), [USER-E7](#user-e7)
+
+- **Description** Revalidate the pre-M3 baseline.
+- **How to implement** Audit unsafe inventory, ABI changes and independent reviews. Run formatting, locked Clippy, layering, local CI and all affected boot cases.
+- **Acceptance criteria** Reproduce isolation, resource recovery and bare versus lab separation. Record fresh evidence and stop before IPC-A1 pending user instruction.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-E8`
 
 <a id="ipc"></a>
 ## Epic IPC · Scheduling, IPC and service recovery
@@ -895,7 +1226,7 @@ Blocking and preemption preserve process state and service availability. **Work 
 <a id="ipc-a1"></a>
 #### IPC-A1 · Save complete thread state
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-C5](#user-c5)
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-C5](#user-c5), [USER-E8](#user-e8)
 
 - **Description** Avoid cross-task register and vector leakage.
 - **How to implement** Add per-thread integer, TLS and FP/vector storage with validated CPU masks. Save before switching address spaces and restore or initialize every enabled register class.
@@ -933,6 +1264,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-A3](#ipc-a3)
 
 - **Description** Deliver small control messages with trustworthy sender identity.
+- **Additional acceptance** Support one wait for messages and IRQ notifications. Test simultaneous delivery without losing either event and bounded cross-address-space copies.
 - **How to implement** Bind endpoint creation, call, receive and reply to rights. Copy four words and a kernel badge. Bind a one-shot reply ID to the specific caller and transaction.
 - **Acceptance criteria** Ping-pong preserves payload and sender. A forged badge, wrong recipient or duplicate reply fails.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B1`
@@ -953,6 +1285,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-B2](#ipc-b2)
 
 - **Description** Handle timeout or peer death at each delivery state.
+- **Additional acceptance** Notify the server exactly once when its last client disappears, including transfer, revocation and peer death.
 - **How to implement** Separate pending, delivered, completed and cancelled states. Wake blocked peers, remove queue links and track request IDs for uncertain mutations. Reject late replies.
 - **Acceptance criteria** Kill either side before and after commit. One terminal result occurs, with no replay or lost authority.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B3`
@@ -3930,12 +4263,15 @@ Policy regressions surface before a hardware boot. **Work area** `tests/model/`,
 <a id="qa-a1"></a>
 #### QA-A1 · Generate capability sequences
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-A3](#user-a3), [LAB-C4](#lab-c4)
+**Priority** P0 · **Status** Done · **Depends on** [USER-A3](#user-a3), [LAB-C4](#lab-c4)
 
 - **Description** Check the reference authority model against Quartz.
 - **How to implement** Generate bounded allocate, derive, close, reuse and revoke histories. Compare accessible object sets to an independent small model. Persist minimal failing seeds.
 - **Acceptance criteria** A known rights-amplification mutation fails. Exhausted generation and parent-close fixtures run on every change.
 - **Check** `cargo xtask test-host --case QA-A1`
+- **Owner** Codex
+- **Started** 2026-12-18
+- **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case QA-A1` · Independent review passed, 3 host tests. 128 histories × 96 operations per run, default and near-wrap seed 18446744073709551600, rights mutation detected and exhausted-generation fixture passed. Both bare targets and `cargo xtask ci` passed. `out/evidence/CI/20261218T195051Z/job.json` · `out/evidence/review/QA-A1.txt`
 
 <a id="qa-a2"></a>
 #### QA-A2 · Check concurrent IPC and waits

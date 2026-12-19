@@ -166,7 +166,7 @@ impl SerialMatcher {
     }
 
     fn failed(&mut self, f: Failure) {
-        if self.verdict == Verdict::Running {
+        if !matches!(self.verdict, Verdict::Fail(_)) {
             self.verdict = Verdict::Fail(f);
         }
     }
@@ -208,18 +208,27 @@ impl SerialMatcher {
         }
 
         if let Some(want) = &self.exp.run_id {
-            if let Some(pos) = text.find("run=") {
-                let found: String = text[pos + 4..]
-                    .chars()
-                    .take_while(|c| !c.is_whitespace() && *c != ']')
-                    .collect();
-                if &found != want {
+            let mut present = false;
+            for token in text
+                .split_ascii_whitespace()
+                .filter_map(|s| s.strip_prefix("run="))
+            {
+                let found = token.trim_end_matches(']');
+                if present || found != want {
                     self.failed(Failure::StaleRun {
-                        found,
+                        found: found.into(),
                         expected: want.clone(),
                     });
                     return;
                 }
+                present = true;
+            }
+            if !present && (is_fault_line || self.exp.markers.iter().any(|m| text.contains(m))) {
+                self.failed(Failure::StaleRun {
+                    found: String::new(),
+                    expected: want.clone(),
+                });
+                return;
             }
         }
 
@@ -310,7 +319,7 @@ impl SerialMatcher {
         if !self.partial.is_empty() {
             let rest = std::mem::take(&mut self.partial);
             let text = String::from_utf8_lossy(&rest).into_owned();
-            if self.verdict == Verdict::Running {
+            if !matches!(self.verdict, Verdict::Fail(_)) {
                 self.line(&text, now);
             }
         }
@@ -380,6 +389,33 @@ mod tests {
             m.feed(line.as_bytes(), ms(t));
         }
         m.tick(ms(t + 500))
+    }
+
+    #[test]
+    fn rig_a1_missing_or_ambiguous_identity_fails() {
+        for bad in ["", "rerun=r1", "run=r1 run=old"] {
+            assert!(matches!(
+                replay(expect(), &GOOD.replace("run=r1", bad)),
+                Verdict::Fail(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn rig_a1_late_panic_invalidates_readiness() {
+        for suffix in ["panic: late\n", "panic: late"] {
+            let mut m = SerialMatcher::new(expect());
+            m.feed(GOOD.as_bytes(), ms(1));
+            assert_eq!(m.tick(ms(101)), Verdict::Pass);
+            m.feed(suffix.as_bytes(), ms(102));
+            assert!(matches!(
+                m.finish(ms(103)),
+                Verdict::Fail(Failure::Panic {
+                    after_ready: true,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

@@ -148,9 +148,18 @@ pub struct Plan<'a> {
 
 /// Boot the architecture's firmware with no media and verify it runs.
 pub fn run_firmware_boot(plan: &Plan<'_>, toolset: &Toolset) -> Result<BootReport, BootError> {
-    let started = Instant::now();
     let run = RunRoot::create(plan.out, &format!("{}-{}", plan.case, plan.arch.name()))
         .map_err(BootError::Setup)?;
+    launch(plan, toolset, &run, None)
+}
+
+fn launch(
+    plan: &Plan<'_>,
+    toolset: &Toolset,
+    run: &RunRoot,
+    drive: Option<super::argv::DriveSpec>,
+) -> Result<BootReport, BootError> {
+    let started = Instant::now();
     let vars = run
         .copy_vars(&toolset.firmware.vars.path, "vars.fd")
         .map_err(BootError::Setup)?;
@@ -163,12 +172,17 @@ pub fn run_firmware_boot(plan: &Plan<'_>, toolset: &Toolset) -> Result<BootRepor
     let template_guard =
         HashGuard::new(&toolset.firmware.vars.path).map_err(|e| BootError::Setup(e.to_string()))?;
 
-    let spec = LaunchSpec::baseline(
+    let mut spec = LaunchSpec::baseline(
         plan.arch,
         toolset.firmware.code.path.clone(),
         vars,
         serial_log.clone(),
     );
+    // Exercise private roots above the former 4 KiB-only arena ceiling.
+    if plan.case == "USER-D4" {
+        spec.memory_mib = 2048;
+    }
+    spec.drives.extend(drive);
     let argv = build_argv(&spec);
     validate_argv(&argv).map_err(BootError::Setup)?;
     util::write_json(
@@ -254,7 +268,49 @@ pub fn run_firmware_boot(plan: &Plan<'_>, toolset: &Toolset) -> Result<BootRepor
     } else {
         None
     };
-    qmp.quit(Duration::from_secs(10));
+    if final_status.is_some()
+        && plan
+            .expectation
+            .markers
+            .iter()
+            .any(|m| m == "[QZ:DISPLAY] ready")
+    {
+        let frame = super::fixtures::screen::capture_masked(
+            &mut qmp,
+            &run.sub("scratch").join("raw.ppm"),
+            &run.sub("evidence").join("status.ppm"),
+            &[],
+        )
+        .map_err(BootError::Setup)?;
+        if frame.w < 256 || frame.h < 48 {
+            return Err(BootError::Setup("undersized screen".into()));
+        }
+        // Independent samples of the green rule, background, Q and final K.
+        for (x, y, color) in [
+            (1, 1, [36, 224, 152]),
+            (10, 10, [12, 24, 40]),
+            (20, 10, [12, 24, 40]),
+            (24, 10, [224, 246, 255]),
+            (20, 14, [224, 246, 255]),
+            (212, 10, [224, 246, 255]),
+            (228, 34, [224, 246, 255]),
+        ] {
+            let at = (y * frame.w + x) * 3;
+            if frame.rgb[at..at + 3] != color {
+                return Err(BootError::Setup(format!("wrong status pixel at {x},{y}")));
+            }
+        }
+    }
+    let exit = qmp.quit(Duration::from_secs(10));
+    let tail = follower
+        .read_new()
+        .map_err(|e| BootError::Setup(e.to_string()))?;
+    transcript.push_str(&String::from_utf8_lossy(&tail));
+    matcher.feed(&tail, started.elapsed());
+    let verdict = matcher.finish(started.elapsed());
+    if !exit.is_some_and(|s| s.success()) {
+        return Err(BootError::GuestEvent(format!("QEMU exit {exit:?}")));
+    }
 
     let report = report_base(
         final_status.clone().unwrap_or_else(|| status_text.clone()),
@@ -275,6 +331,26 @@ pub fn run_firmware_boot(plan: &Plan<'_>, toolset: &Toolset) -> Result<BootRepor
         Verdict::Fail(f) => Err(BootError::Transcript(f, Some(report))),
         Verdict::Running => Err(BootError::Setup("boot loop ended without a verdict".into())),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn boot_c1_rejects_duplicate_or_stale_entry() {
+    let mut m = SerialMatcher::new(quartz_expectation("r1", &["[QZ:ENTRY]"]));
+    assert_eq!(
+        m.feed(b"[QZ:ENTRY] run=r1\n", Duration::ZERO),
+        Verdict::Running
+    );
+    assert_eq!(m.tick(Duration::from_secs(2)), Verdict::Pass);
+    assert!(matches!(
+        m.feed(b"[QZ:ENTRY] run=r1\n", Duration::from_secs(3)),
+        Verdict::Fail(_)
+    ));
+    let mut m = SerialMatcher::new(quartz_expectation("r1", &["[QZ:ENTRY]"]));
+    assert!(matches!(
+        m.feed(b"[QZ:ENTRY] run=r2\n", Duration::ZERO),
+        Verdict::Fail(_)
+    ));
 }
 
 fn expectation_for(arch: Arch) -> Expectation {
@@ -378,3 +454,7 @@ mod tests {
         assert!(w[0].contains("Tpm2") && w[1].contains("Trng") && w[2].contains("Image at"));
     }
 }
+mod quartz;
+pub use quartz::quartz;
+#[cfg(test)]
+use quartz::quartz_expectation;

@@ -1,0 +1,48 @@
+OUTPUT_FORMAT(elf64-x86-64)
+ENTRY(_start)
+PHDRS {
+    text PT_LOAD FLAGS(5);
+    ro PT_LOAD FLAGS(4);
+    data PT_LOAD FLAGS(6);
+    stack PT_GNU_STACK FLAGS(6);
+    dynamic PT_DYNAMIC FLAGS(6);
+}
+SECTIONS {
+    . = 0xffffffff80000000;
+    __image_start = .;
+    .text : { KEEP(*(.text.entry)) *(.text .text.*) } :text
+    . = ALIGN(4096);
+    __ro_start = .;
+    .rodata : {
+        KEEP(*(.rodata.identity))
+        RUN = .;
+        BYTE(0x6c) BYTE(0x61) BYTE(0x62)
+        . += 61;
+        *(.rodata .rodata.*)
+    } :ro
+    . = ALIGN(4096);
+    .dynsym : { *(.dynsym) } :ro
+    .dynstr : { *(.dynstr) } :ro
+    .gnu.hash : { *(.gnu.hash) } :ro
+    .hash : { *(.hash) } :ro
+    .rela.dyn : { *(.rela.dyn) } :ro
+    . = ALIGN(4096);
+    __rw_start = .;
+    INCLUDE requests.ld
+    .data : { *(.data .data.* .got .got.*) } :data
+    .dynamic : { *(.dynamic) } :data :dynamic
+    .bss (NOLOAD) : {
+        *(.bss .bss.* COMMON)
+        . = ALIGN(4096);
+        __ist_guard = .;
+        . += 4096;
+        . += 32K;
+        __ist_top = .;
+        __stack_guard = .;
+        . += 4096;
+        . += 256K;
+        __stack_top = .;
+    } :data
+    __image_end = .;
+    /DISCARD/ : { *(.eh_frame* .note* .comment) }
+}

@@ -34,7 +34,9 @@ projects are *behaviour baselines*, never source to copy. Unknown rights block i
 | `edk2-x86_64-secure-code.fd` | QEMU install share | with the above | `1e252056…` | `edk2-licenses.txt` | tool-only | **approved-tool** |
 | `edk2-aarch64-code.fd` / `edk2-aarch64-vars.fd` | QEMU install share | 64 MiB images | `67b319d1…` / `b3b855c5…` | `edk2-licenses.txt` | tool-only | **approved-tool** |
 | `edk2-i386-vars.fd` (x86 vars template) | `more-ideas/os2/.cache/qemu/share` | 540672 bytes | `5d2ac383…` | EDK II notice (BSD-2-Clause-Patent) | tool-only | **local-exception**: the installed QEMU share lacks this file. Remove when a reviewed template is supplied via `OVMF_VARS`. |
-| Limine bootloader | not yet vendored | n/a | n/a | n/a | n/a | **pending** until BOOT-A1 records version, hash and licence |
+| Limine binary archive and BOOTX64.EFI | [upstream release](https://github.com/limine-bootloader/limine/releases/tag/v12.12.0) limine-binary.zip | v12.12.0 | `inputs.json` limine_zip and limine | BSD-2-Clause, keep LICENSE and 3RDPARTY.md with binary | tool-only | **local-exception** QEMU only, no redistribution |
+| Limine protocol header | [limine.h](https://github.com/limine-bootloader/limine-protocol/blob/877c2d4c50e170575f8b8e7fbf7b8fa89b1dc157/include/limine.h) | 877c2d4, base 5 | `inputs.json` limine | 0BSD | permissive | **approved-tool** layout reference for local Rust binding quartz-boot v0 |
+| Boot archive SHA-256 | RustCrypto sha2, crates.io | 0.11.3 without default features, transitive crates locked | `820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c` | MIT OR Apache-2.0, retain package notices | permissive | **local-exception** local lab images only |
 | Fonts | none yet | n/a | n/a | n/a | n/a | **pending**: no font may be added without a row |
 | `more-ideas/os1` | in-repo reference | n/a | n/a | `Cargo.toml` declares `MIT OR Apache-2.0`; **no licence file** | unknown | **blocked** for inclusion; usable only to observe behaviour (LAB-C3) |
 | `more-ideas/os2`, `os3`, `os4` | in-repo reference | n/a | n/a | none | unknown | **blocked** for inclusion; behaviour baselines only |

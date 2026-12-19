@@ -137,3 +137,35 @@ Right now it’s an excellent, unusually well-thought-out blueprint with some wo
 
 Not yet an OS you can boot and use, but one of the more interesting ones being attempted.
 
+
+---
+this is an unusually disciplined, production-grade microkernel codebase.
+
+ Rather than a typical hobby OS where unsafe assembly, boot glue, and core kernel logic are tangled together, 
+ 
+ this repository (Orion OS / Quartz microkernel) is architected with clean formal boundaries, host-side property testing, and automated QEMU verification.
+
+What Makes This Architecture Stand Out
+
+• Strict Safe/Unsafe Isolation (kernel/core vs. kernel/image):
+	• kernel/core holds the capability engine (cap/), ELF loader (elf/), physical/virtual memory managers (mem/bitmap.rs, slab.rs, budget.rs, vm/object.rs), scheduler (task.rs), and hal.rs trait abstractions—completely decoupled from hardware registers.
+	• Because kernel/core has no hardware dependencies, you have a full suite of fast host-side unit and model tests (kernel/core/tests/ for caps, derive, revoke, aliases, usercopy, vmo, and tests/model/cspace.rs) that verify capability revocation and memory invariants without even booting QEMU.
+	• kernel/image isolates the low-level x86_64 execution environment (vectors.S, traps/ring.S, mmu.rs, timer.rs, handoff.rs).
+• Clean ABI & Runtime Separation (os-abi + lib/rt):
+	• os-abi defines syscall numbers and wire layouts (wire.rs) with dedicated registry and wire-format tests (os-abi/tests/), enforced by architectural layering rules (profiles/lab/layering.json and xtask/src/layering.rs).
+• First-Class xtask Test & QEMU Harness:
+	• xtask automates live/user image building (xtask/src/image/), QMP/serial monitoring (xtask/src/qemu/qmp.rs, serial.rs), and fake hardware fixtures (fixtures/disk.rs, net.rs, screen.rs).
+	• Inclusion of real laptop hardware dumps (hw-aida64.xml, hw-hwinfo.XML) alongside profiles/lab/inputs.json shows the bootloader and hardware discovery are grounded against actual target laptop hardware rather than just generic QEMU defaults.
+• Agent-Driven Engineering Workflow (.claude/ & AGENTS.md):
+	• Custom subagents (abi-guardian, unsafe-reviewer, evidence-auditor, filesystem-crash-tester) and a structured backlog.md keep AI-assisted code generation from violating unsafe boundaries or breaking ABI contracts.
+
+Current Maturity & Next Milestones
+
+Right now, the repository has a solid microkernel foundation, boot handoff, init process manager (user/init), and CI/QEMU harness, while the higher-level OS layers from your blueprint are still ahead:
+• What is built: Core capability/VMO/task engine (kernel/core), x86_64 trap/MMU/syscall plumbing (kernel/image), UEFI/Limine boot parsing (boot/), os-abi, lib/rt, user/init, and the xtask QEMU runner (run-orion.ps1 / run-orion.cmd).
+• What still needs to be built next:
+	1. IPC Endpoints & Notifications in kernel/core + os-abi (building on your existing cap and task primitives).
+	2. User-Space Device Drivers (pci-bus, NVMe/VirtIO-Blk, PS/2 & xHCI input, VirtIO-Net/Intel NIC) using the fixtures you already scaffolded in xtask/src/qemu/fixtures/.
+	3. Persistent Storage (fs-orion), Network Stack (smoltcp + rustls), Graphical Compositor + Login/Installer, and the Claude/Codex HTTP/SSE Agent Daemon.
+
+

@@ -1,0 +1,16 @@
+[package]
+name = "quartz-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+lab-log = []
+
+[dependencies]
+quartz-abi = { path = "../../os-abi" }
+
+[lints]
+workspace = true

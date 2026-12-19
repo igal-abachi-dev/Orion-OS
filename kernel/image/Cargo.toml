@@ -1,0 +1,27 @@
+[package]
+name = "quartz-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+bare = []
+lab = []
+lab-log = ["lab","quartz-core/lab-log"]
+
+[[bin]]
+name = "quartz"
+path = "src/main.rs"
+required-features = ["bare"]
+test = false
+bench = false
+
+[dependencies]
+quartz-core = { path = "../core" }
+quartz-abi = { path = "../../os-abi" }
+quartz-boot = { path = "../../boot" }
+
+[lints]
+workspace = true

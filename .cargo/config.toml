@@ -3,3 +3,10 @@
 # including the read-only examples under more-ideas/.
 [alias]
 xtask = "run --quiet --locked --package xtask --"
+
+# No SIMD state is enabled or saved in early Quartz.
+[target.x86_64-unknown-none]
+rustflags = ['--cfg', 'sha2_backend="soft"']
+
+[target.aarch64-unknown-none-softfloat]
+rustflags = ['--cfg', 'sha2_backend="soft"']

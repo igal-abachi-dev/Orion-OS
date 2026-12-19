@@ -1,0 +1,529 @@
+use super::*;
+use crate::qemu::argv::DriveSpec;
+use crate::{
+    evidence::{Assertion, Mode, Record, Store},
+    image,
+};
+
+pub(super) fn quartz_expectation(id: &str, markers: &[&str]) -> Expectation {
+    let mut e = Expectation::new(markers);
+    e.run_id = Some(id.into());
+    e.boot_start = Some("[QZ:ENTRY]".into());
+    e.quiet_period = Duration::from_millis(750);
+    e.deadline = Duration::from_secs(30);
+    e.progress_timeout = Duration::from_secs(18);
+    e
+}
+
+#[test]
+fn boot_c6_missing_or_foreign_stage_cannot_close_gate() {
+    let e = quartz_expectation("lab", &["[QZ:ENTRY]", "[QZ:BOOT]"]);
+    let data = "[QZ:ENTRY] build=aa run=lab\n[QZ:BOOT] build=aa run=lab\n";
+    assert!(exact_trace(data, &e, "aa"));
+    for bad in [
+        data.replace("build=aa", "build=ab"),
+        data.replace("run=lab", "run=old"),
+        data.replace("[QZ:ENTRY]", ""),
+        format!("{data}{data}"),
+        format!("{data}[QZ:FAULT] build=aa run=lab\n"),
+    ] {
+        assert!(!exact_trace(&bad, &e, "aa"));
+    }
+}
+
+fn exact_trace(data: &str, e: &Expectation, build: &str) -> bool {
+    let Some(run) = e.run_id.as_deref() else {
+        return false;
+    };
+    let suffix = format!(" build={build} run={run}");
+    let mut observed = data.lines().filter_map(|s| s.find("[QZ:").map(|p| &s[p..]));
+    for marker in &e.markers {
+        let Some(line) = observed.next() else {
+            return false;
+        };
+        let isolation_record = marker.starts_with("[QZ:DEATH]")
+            || marker.starts_with("[QZ:HEARTBEAT]")
+            || marker.starts_with("[QZ:DISPATCH]")
+            || marker == "[QZ:USER]";
+        if isolation_record && line.strip_suffix(&suffix) != Some(marker.as_str()) {
+            return false;
+        }
+        if !line.starts_with(marker)
+            || !line.ends_with(&suffix)
+            || line.matches("[QZ:").count() != 1
+        {
+            return false;
+        }
+    }
+    observed.next().is_none()
+}
+
+fn stamp(elf: &mut [u8], id: &str) -> Result<(), String> {
+    image::inspect(elf)?;
+    if id.is_empty()
+        || id.len() >= 40
+        || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return Err("invalid run ID".into());
+    }
+    let offset = u64::from_le_bytes(elf[128..136].try_into().unwrap()) as usize;
+    let size = u64::from_le_bytes(elf[152..160].try_into().unwrap()) as usize;
+    let ro = &mut elf[offset..offset + size];
+    if !ro.starts_with(b"Quartz\0\0lab") || ro.len() < 72 || ro[11..72].iter().any(|b| *b != 0) {
+        return Err("missing run identity".into());
+    }
+    ro[8..72].fill(0);
+    ro[8..8 + id.len()].copy_from_slice(id.as_bytes());
+    Ok(())
+}
+
+fn without_kernel(root: &Path, run: &RunRoot) -> Result<DriveSpec, String> {
+    let inputs = image::live::verified(root)?;
+    let path = image::media::build(
+        run,
+        &[
+            ("BOOTX64.EFI", &inputs["limine-binary/BOOTX64.EFI"]),
+            ("limine.conf", image::live::CONFIG),
+            ("BOOT.QZA", &image::live::programs(true)?),
+            ("LICENSE", &inputs["limine-binary/LICENSE"]),
+            ("NOTICES.TXT", &inputs["limine-binary/3RDPARTY.md"]),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    if image::media::read_tree(&path)
+        .map_err(|e| e.to_string())?
+        .contains_key("EFI/BOOT/QUARTZ.ELF")
+    {
+        return Err("negative image contains ELF".into());
+    }
+    Ok(DriveSpec {
+        id: "live".into(),
+        path,
+        readonly: true,
+    })
+}
+
+#[test]
+fn mem_c2_probe_needs_exact_fault() {
+    let e = quartz_expectation("1", &["[QZ:MMU]", "[QZ:PROBE] guard error=0"]);
+    let good = "[QZ:MMU] build=a run=1\n[QZ:PROBE] guard error=0 build=a run=1\n";
+    assert!(exact_trace(good, &e, "a"));
+    assert!(!exact_trace(&good.replace("error=0", "error=3"), &e, "a"));
+    assert!(!exact_trace(&good.replace("guard", "alias"), &e, "a"));
+}
+
+fn add_child_markers(e: &mut Expectation) {
+    let guard = "guard pf=4";
+    let reasons = [
+        "exit code=42",
+        "stopped",
+        guard,
+        guard,
+        guard,
+        guard,
+        "kernel pf=5",
+        "device gp=0",
+        "x87 nm=0",
+        "sse nm=0",
+        "umip gp=0",
+        "exit code=42",
+    ];
+    for (i, reason) in reasons.into_iter().enumerate() {
+        e.markers
+            .push(format!("[QZ:DEATH] child={} {reason}", i + 1));
+        e.markers
+            .push(format!("[QZ:HEARTBEAT] init child={} reclaimed", i + 1));
+    }
+}
+
+#[test]
+fn user_d6_dispatch_counts_are_exact() {
+    let marker = "[QZ:DISPATCH] parked=11 resumed=11 child-traps=33";
+    let e = quartz_expectation("1", &[marker]);
+    assert!(exact_trace(&format!("{marker} build=a run=1\n"), &e, "a"));
+    assert!(!exact_trace(&format!("{marker}0 build=a run=1\n"), &e, "a"));
+}
+#[test]
+fn user_c5_require_every_reason_heartbeat_and_final_marker() {
+    let mut e = quartz_expectation("1", &[]);
+    add_child_markers(&mut e);
+    e.markers.push("[QZ:USER]".into());
+    let data = e
+        .markers
+        .iter()
+        .map(|s| format!("{s} build=a run=1\n"))
+        .collect::<String>();
+    assert!(exact_trace(&data, &e, "a"));
+    for line in data.lines() {
+        assert!(!exact_trace(&data.replace(line, ""), &e, "a"));
+        assert!(!exact_trace(
+            &data.replace(line, &format!("{line}\n{line}")),
+            &e,
+            "a"
+        ));
+    }
+    for bad in [
+        data.replace("kernel pf=5", "kernel pf=50"),
+        data.replace("guard pf=4", "guard pf=5"),
+        data.replace("child=8 reclaimed", "child=7 reclaimed"),
+        data.replace("device gp=0", "early exit"),
+        data.replace("[QZ:USER]", "[QZ:USER] failed"),
+    ] {
+        assert!(!exact_trace(&bad, &e, "a"));
+    }
+}
+fn check(
+    root: &Path,
+    case: &str,
+    tools: &Toolset,
+    variant: u8,
+    previous: &mut Option<(String, String)>,
+) -> Result<(), String> {
+    let bare = case == "USER-D2" && variant == 9;
+    let negative = variant != 0 && !bare;
+    let isolation = !bare && !case.starts_with("BOOT-");
+    let out = root.join("out/runs");
+    let run = RunRoot::create(&out, case)?;
+    let mut elf = image::build_kernel(
+        root,
+        !bare,
+        !bare
+            && case.starts_with("USER-")
+            && case != "USER-B3"
+            && !matches!(case, "USER-C1")
+            && variant != 8,
+    )?;
+    let build = crate::hashing::sha256_hex(&elf);
+    stamp(&mut elf, run.run_id())?;
+    let off = u64::from_le_bytes(elf[128..136].try_into().unwrap()) as usize;
+    elf[off + 48..off + 64].copy_from_slice(&build.as_bytes()[..16]);
+    if bare {
+        elf[off + 70] = 9;
+        stamp_fault(&mut elf, 2);
+    }
+    let (drive, expectation) = if isolation {
+        let stage = match case {
+            "MEM-C2" => 1,
+            "MEM-C3" => 2,
+            "MEM-C4" => 3,
+            "USER-B3" => 4,
+            "USER-C1" => 5,
+            "USER-C2" => 6,
+            "USER-C3" => 7,
+            "USER-C4" => 8,
+            "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6" | "USER-C5" => 9,
+            _ => return Err("unknown isolation stage".into()),
+        };
+        elf[off + 70] = stage;
+        stamp_fault(&mut elf, variant);
+        let mut e = quartz_expectation(
+            run.run_id(),
+            &[
+                "[QZ:ENTRY]",
+                "[QZ:MEM] pages=",
+                "[QZ:ARCHIVE]",
+                "[QZ:TRAP] vector=3",
+                "[QZ:RESUME]",
+                "[QZ:TICK] 1 ",
+                "[QZ:TICK] 2 ",
+                "[QZ:TICK] 3 ",
+                "[QZ:DISPLAY] ready",
+                "[QZ:BOOT]",
+                "[QZ:MMU] rx ro-nx rw-nx wp",
+            ],
+        );
+        e.markers[2] = format!(
+            "[QZ:ARCHIVE] {}",
+            crate::hashing::sha256_hex(&image::live::programs(!bare)?)
+        );
+        e.panic_patterns
+            .extend(["[QZ:HALT]".into(), "[QZ:FAULT]".into()]);
+        if case == "USER-E6" {
+            e.markers.insert(2, "[QZ:KASLR] tag=".into());
+        }
+        if stage >= 2 {
+            e.markers
+                .push("[QZ:VMO] shared protected rollback unmapped".into());
+        }
+        if stage >= 3 {
+            e.markers.push(
+                "[QZ:COPY] cross-page bounds permissions busy released ac-clear fixup cross-root"
+                    .into(),
+            );
+        }
+        if stage >= 6 && variant != 8 {
+            e.markers.push("[QZ:LOG] init alive".into());
+        }
+        if stage >= 9 {
+            add_child_markers(&mut e);
+            e.markers
+                .push("[QZ:DISPATCH] parked=11 resumed=11 child-traps=33".into());
+        }
+        if stage >= 4 {
+            e.markers
+                .push("[QZ:INIT] bss stack tls bootstrap grants rollback".into());
+        }
+        if stage >= 5 {
+            e.markers
+                .push("[QZ:RING3] cpl3 syscall resumed invalid-return stopped".into());
+        }
+        if stage >= 6 {
+            if variant == 8 {
+                e.markers.push("[QZ:LOG] disabled".into());
+            }
+            e.markers
+                .push("[QZ:ABI] caps vmo invalid denied unsupported".into());
+        }
+        if stage >= 7 {
+            e.markers
+                .push("[QZ:CHILD] private-root explicit-grant started once".into());
+        }
+        if stage >= 8 {
+            e.markers
+                .push("[QZ:EXIT] normal stopped guard stale-reply reclaimed".into());
+        }
+        if stage >= 9 {
+            e.markers.push("[QZ:USER]".into());
+        }
+        match variant {
+            7 => e.markers.push("[QZ:PROBE] unmapped error=0".into()),
+            5 => e.markers.push("[QZ:PROBE] guard error=0".into()),
+            6 => e.markers.push("[QZ:PROBE] alias error=3".into()),
+            _ => {}
+        }
+        (image::live::package(root, &run, &elf, !bare)?, e)
+    } else if case == "BOOT-C6" && negative {
+        stamp_fault(&mut elf, 1);
+        let mut e = quartz_expectation(run.run_id(), &["[QZ:ENTRY]", "[QZ:HALT] range"]);
+        e.panic_patterns
+            .extend(["[QZ:MEM]".into(), "[QZ:BOOT]".into()]);
+        (image::live::package(root, &run, &elf, !bare)?, e)
+    } else if case != "BOOT-C1" {
+        let mut e = if negative && case == "BOOT-C2" {
+            stamp_fault(&mut elf, 1);
+            let mut e = quartz_expectation(run.run_id(), &["[QZ:ENTRY]", "[QZ:HALT] range"]);
+            e.panic_patterns
+                .extend(["[QZ:MEM]".into(), "[QZ:BOOT]".into()]);
+            e
+        } else {
+            let mut e = quartz_expectation(
+                run.run_id(),
+                &["[QZ:ENTRY]", "[QZ:MEM] pages=", "[QZ:ARCHIVE]"],
+            );
+            e.panic_patterns
+                .extend(["[QZ:HALT]".into(), "[QZ:MEM] pages=0".into()]);
+            e
+        };
+        if !negative || case != "BOOT-C2" {
+            e.markers[2] = format!(
+                "[QZ:ARCHIVE] {}",
+                crate::hashing::sha256_hex(&image::live::programs(!bare)?)
+            );
+        }
+        if case >= "BOOT-C3" {
+            e.markers
+                .extend(["[QZ:TRAP] vector=3".into(), "[QZ:RESUME]".into()]);
+            if negative && case == "BOOT-C3" {
+                stamp_fault(&mut elf, 2);
+                e.markers.push("[QZ:FAULT] vector=14 pc=+".into());
+                e.panic_patterns.push("[QZ:BOOT]".into());
+            } else {
+                e.panic_patterns.push("[QZ:FAULT]".into());
+            }
+        }
+        if case >= "BOOT-C4" {
+            if negative && case == "BOOT-C4" {
+                stamp_fault(&mut elf, 3);
+                e.panic_patterns.retain(|p| p != "[QZ:HALT]");
+                e.markers.push("[QZ:HALT] calibration".into());
+                e.panic_patterns
+                    .extend(["[QZ:TICK]".into(), "[QZ:BOOT]".into()]);
+            } else {
+                for n in 1..=3 {
+                    e.markers.push(format!("[QZ:TICK] {n} "));
+                }
+            }
+        }
+        if case >= "BOOT-C5" {
+            if negative {
+                stamp_fault(&mut elf, 4);
+                e.markers.push("[QZ:DISPLAY] serial".into());
+            } else {
+                e.markers.push("[QZ:DISPLAY] ready".into());
+            }
+        }
+        if bare || case == "BOOT-C6" {
+            e.markers.push("[QZ:BOOT]".into());
+        }
+        (image::live::package(root, &run, &elf, !bare)?, e)
+    } else if negative {
+        let mut e = Expectation::new(&["BdsDxe: starting"]);
+        e.quiet_period = Duration::from_secs(6);
+        e.panic_patterns.push("[QZ:ENTRY]".into());
+        e.deadline = Duration::from_secs(25);
+        (without_kernel(root, &run)?, e)
+    } else {
+        (
+            image::live::package(root, &run, &elf, !bare)?,
+            quartz_expectation(run.run_id(), &["[QZ:ENTRY]"]),
+        )
+    };
+    let guard = HashGuard::new(&drive.path).map_err(|e| e.to_string())?;
+    let plan = Plan {
+        root,
+        out: &out,
+        case,
+        arch: Arch::X86_64,
+        expectation,
+    };
+    println!("{} {} negative={negative}", case, run.run_id());
+    let result = launch(&plan, tools, &run, Some(drive)).and_then(|rep| {
+        if bare || case == "BOOT-C6" || isolation {
+            let serial = std::fs::read_to_string(&rep.serial_log)
+                .map_err(|e| BootError::Setup(e.to_string()))?;
+            if case == "USER-E6" {
+                let tag = serial
+                    .lines()
+                    .find_map(|l| l.strip_prefix("[QZ:KASLR] tag="))
+                    .and_then(|s| s.split_once(" build="))
+                    .map(|p| p.0)
+                    .filter(|t| t.len() == 16 && t.bytes().all(|x| x.is_ascii_hexdigit()))
+                    .ok_or_else(|| BootError::GuestEvent("missing layout evidence".into()))?;
+                if previous
+                    .as_ref()
+                    .is_some_and(|(id, last)| id != &build || last == tag)
+                {
+                    return Err(BootError::GuestEvent(
+                        "kernel build changed or layout repeated".into(),
+                    ));
+                }
+                *previous = Some((build.clone(), tag.into()));
+            }
+            if !exact_trace(&serial, &plan.expectation, &build[..16]) {
+                return Err(BootError::GuestEvent(
+                    "unexpected boot sequence or build identity".into(),
+                ));
+            }
+        }
+        Ok(rep)
+    });
+    guard.verify()?;
+    let ok = result.is_ok();
+    let detail = match &result {
+        Ok(rep) => format!("{} {:?} {:.2}s", rep.status, rep.matched, rep.seconds),
+        Err(e) => e.to_string(),
+    };
+    let rec = Record {
+        case_id: case.into(),
+        subtasks: vec![case.into()],
+        revision: repo::revision(root),
+        input_hashes: [
+            ("kernel".into(), build),
+            ("image".into(), guard.sha256().into()),
+            ("firmware".into(), tools.firmware.code.sha256.clone()),
+            ("vars".into(), tools.firmware.vars.sha256.clone()),
+            ("qemu".into(), tools.qemu_sha256.clone()),
+        ]
+        .into(),
+        command: [
+            "cargo",
+            "xtask",
+            "test-boot",
+            "--arch",
+            "x86_64",
+            "--case",
+            case,
+        ]
+        .map(String::from)
+        .to_vec(),
+        seed: 1,
+        target: "x86_64/q35".into(),
+        mode: Mode::Qemu,
+        assertions: vec![Assertion {
+            name: match (case, negative) {
+                ("USER-E6", _) => "distinct-kernel-layout",
+                ("MEM-C3", true) => "unmapped",
+                ("USER-B3", false) => "init-image",
+                ("USER-C1", false) => "ring3-return",
+                ("USER-C2", false) => "syscall",
+                ("USER-C2", true) => "no-debug",
+                ("USER-C3", false) => "suspended-child",
+                ("USER-C3", true) => "child-no-log",
+                ("USER-C4", false) => "fault-reply",
+                ("USER-D2", _) if bare => "bare-ignores-probes",
+                ("USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5", false) => {
+                    "user-isolation"
+                }
+                ("USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5", true) => {
+                    "user-isolation-no-log"
+                }
+                ("MEM-C4", false) => "user-copy",
+                ("MEM-C3", false) => "shared-rollback",
+                ("MEM-C2", _) => match variant {
+                    5 => "guard",
+                    6 => "alias",
+                    _ => "page-walk",
+                },
+                ("BOOT-C1", true) => "missing-elf",
+                ("BOOT-C1", false) => "entry",
+                ("BOOT-C3", true) => "page-fault",
+                ("BOOT-C3", false) => "breakpoint-return",
+                ("BOOT-C4", true) => "invalid-calibration",
+                ("BOOT-C4", false) => "apic-one-shot",
+                ("BOOT-C5", true) => "serial-fallback",
+                ("BOOT-C5", false) => "framebuffer",
+                ("BOOT-C6", false) => "ordered-boot",
+                (_, true) => "bad-range",
+                _ => "handoff",
+            }
+            .into(),
+            required: true,
+            passed: ok,
+            detail: detail.clone(),
+        }],
+        run_id: run.run_id().into(),
+    };
+    Store::new(&root.join("out/evidence")).write(&rec)?;
+    println!("{detail}");
+    result.map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn stamp_fault(elf: &mut [u8], fault: u8) {
+    let off = u64::from_le_bytes(elf[128..136].try_into().unwrap()) as usize;
+    elf[off + 71] = fault;
+}
+
+pub fn quartz(root: &Path, case: &str) -> Outcome {
+    let tools = match InputManifest::load(root)
+        .and_then(|m| resolve_toolset(&m, "x86_64", root, &process_env, false))
+    {
+        Ok(t) => t,
+        Err(e) => return Outcome::Blocked(e.to_string()),
+    };
+    if let Err(e) = image::live::verified(root) {
+        return Outcome::Blocked(e);
+    }
+    let variants: &[u8] = match case {
+        "USER-E6" => &[10, 10],
+        "MEM-C2" => &[0, 5, 6],
+        "MEM-C3" => &[0, 7],
+        "USER-B3" => &[0],
+        "USER-C1" => &[0],
+        "USER-C2" => &[0, 8],
+        "USER-C3" => &[0, 8],
+        "USER-C4" => &[0],
+        "USER-D2" => &[9, 0, 8],
+        "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5" => &[0, 8],
+        "MEM-C4" => &[0],
+        _ => &[0, 1],
+    };
+    let mut previous = None;
+    for &variant in variants {
+        if let Err(e) = check(root, case, &tools, variant, &mut previous) {
+            return Outcome::Fail(e);
+        }
+    }
+    Outcome::Pass {
+        ran: variants.len() as u32,
+    }
+}

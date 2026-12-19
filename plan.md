@@ -180,6 +180,7 @@ Propose ABI v0 below. Preserve the blueprint’s numbers 0–25 and reserve expl
 | 16–21 | `ProcCreate`, `ThreadCreate`, `ThreadStart`, `ThreadExit`, `FutexWait`, `FutexWake` | Parent limits, suspended creation, validated initial state and no authority inherited by default. |
 | 22–25 | `IrqBind`, `IrqAck`, `IommuMap`, `DebugLog` | Constrained IRQ, device group and DMA region. Logging is rate-limited and removable. |
 | 26–31 proposed | `IommuUnmap`, `TaskStop`, `TaskWait`, `ClockRead`, `DeviceControl`, `FaultReply` | Complete teardown, supervision, platform control and faults. Device operations are a closed typed list including safe port access and interrupt configuration. |
+| 64 extension | `VmoSeal` | [Explicit code authority](docs/decisions/abi-v0.md#code-authority-extension-user-d9) and permanent object sealing. Ordinary VMOs lack EXECUTE. Slots 32–63 stay reserved. |
 
 Start rights bits 0–11 in order with `READ WRITE EXECUTE MAP DERIVE GRANT REVOKE CALL RECEIVE SIGNAL WAIT MANAGE`. Restrict valid masks by object type. Use little-endian fixed-width fields, `repr(C)`, explicit padding, integer tags decoded with checked conversion, maximum sizes, a version/feature handshake and generated layout tests. Never deserialize arbitrary Rust enums, references or `usize`. Specify errors including denied, stale, invalid, busy, quota, timeout, cancelled, peer gone and unsupported.
 

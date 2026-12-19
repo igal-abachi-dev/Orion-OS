@@ -285,7 +285,10 @@ pub fn run_job(root: &Path, skip_repro: bool) -> Exit {
         .join("CI")
         .join(util::utc_stamp())
         .join("job.json");
-    let _ = util::write_json(&path, &record);
+    if let Err(e) = util::write_json(&path, &record) {
+        eprintln!("cannot save job record: {e}");
+        return Exit::Failed;
+    }
     println!("job record: {}", path.display());
     if ok { Exit::Ok } else { Exit::Failed }
 }
@@ -303,7 +306,11 @@ mod tests {
     fn lab_c4_manifest_loads_and_ci_workflow_exists() {
         let root = crate::repo::root();
         assert!(manifest_ok(&root));
-        let wf = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        let wf = std::fs::read_to_string(root.join("workflows/ci.yml")).unwrap();
+        assert!(
+            !wf.contains("if: always()"),
+            "never publish after a failed scan"
+        );
         for needle in ["cargo xtask ci", "--locked", "secret-scan", "reference"] {
             assert!(wf.contains(needle), "workflow lacks `{needle}`");
         }

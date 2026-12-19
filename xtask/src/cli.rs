@@ -13,6 +13,8 @@ Commands:
   help                         Show this text.
   doctor                       Report toolchain, QEMU and firmware inputs with exact paths.
   layering                     Check safe/unsafe/host crate layering (LAB-A3).
+  image --arch x86_64 --profile live
+                               Build and verify a disposable read-only Q35 disk.
   build --package P [--target T] [--profile dev|release] [--out DIR]
                                Build one workspace package in its own target directory.
   test-host [--case ID]        Run host checks. With no --case, run the whole unit suite.
@@ -106,6 +108,27 @@ pub fn run(args: &[String]) -> Exit {
             Exit::Ok
         }
         "doctor" => cmd_doctor(rest),
+        "image" => {
+            let Ok(a) = Args::parse(rest, &["arch", "profile"], &[]) else {
+                return usage_error("invalid image options");
+            };
+            if !a.positional.is_empty()
+                || a.value("arch") != Some("x86_64")
+                || a.value("profile") != Some("live")
+            {
+                return usage_error("image --arch x86_64 --profile live");
+            }
+            match crate::image::live::image(&repo::root()) {
+                Ok(path) => {
+                    println!("{path}");
+                    Exit::Ok
+                }
+                Err(e) => {
+                    eprintln!("image: {e}");
+                    Exit::Failed
+                }
+            }
+        }
         "layering" => cmd_layering(rest),
         "build" => cmd_build(rest),
         "test-host" => cmd_test(rest, Kind::Host),
@@ -377,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn lab_a1_metadata_lists_only_xtask() {
+    fn lab_a1_metadata_lists_only_production_members() {
         let out = Command::new("cargo")
             .current_dir(repo::root())
             .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
@@ -389,13 +412,34 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        let names: Vec<&str> = v["packages"]
+        let mut names: Vec<&str> = v["packages"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|p| p["name"].as_str())
             .collect();
-        assert_eq!(names, ["xtask"]);
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "orion-init",
+                "orion-rt",
+                "quartz-abi",
+                "quartz-boot",
+                "quartz-core",
+                "quartz-image",
+                "xtask"
+            ]
+        );
+        assert_eq!(
+            v["workspace_default_members"],
+            serde_json::json!([v["packages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["name"] == "xtask")
+                .unwrap()["id"]])
+        );
     }
 
     #[test]
