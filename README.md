@@ -220,3 +220,57 @@ the design is strong:
 	• Capability Isolation for Agents: Spawning one ephemeral microVM per agent task backed by a CoW branch snapshot and net-gateway enforces least privilege, whereas exposing /var/run/docker.sock gives an agent full root control over a shared VM.
 
 • Practical Reuse (rust-vmm & orion-vm): Adapting rust-vmm crates (virtio-queue, vm-memory, linux-loader) saves months of boilerplate under a compatible BSD-3/Apache-2.0 license, and reusing the WHPX-backed orion-vm device models (nvme, e1000e) as test fixtures fits right into your existing xtask test workflow.
+
+
+
+
+---
+**Orion-OS / Quartz is an ambitious, well-structured capability-based microkernel OS project written almost entirely in Rust.** unusually disciplined for a personal/research project. The design is coherent, the engineering process is serious, and the security model is one of the stronger ones being attempted in the open Rust OS space right now.
+
+### What it actually is
+
+- **Quartz**: A capability-based microkernel (Ring 0 / EL1).
+- **Orion-OS**: The surrounding system — boot, drivers in userspace, CoW filesystem (OrionFS), compositor, WASI/POSIX shims, and first-class sandboxed AI agents (Claude/Codex).
+
+### Architecture (high quality)
+
+**Four layers:**
+
+1. **Boot + HAL** (Limine, GDT/TSS/IDT, APIC, page tables, IOMMU, etc.) — contains the unavoidable `unsafe`.
+2. **Quartz core** (`kernel/core`) — `#![no_std]` + `#![forbid(unsafe_code)]`. Capabilities (`CSpace`), VM objects, IPC (sync + shared-memory rings + futexes), tasks, budgets, tracing.
+3. **Userspace system servers** — init (reincarnation server), drivers, VFS, network gateway, etc.
+4. **Desktop + agents** — compositor with security borders, installer, login, WASI runtime, Claude/Codex integration with attenuated capabilities.
+
+Key design decisions that are solid:
+
+- Frozen `os-abi` crate shared between kernel and userspace so interfaces cannot drift.
+- Capabilities are process-local `CapId` (slot + generation) with typed rights and derivation tracking. No ambient authority.
+- Hybrid IPC: fast synchronous calls + high-throughput shared-memory + futexes.
+- Explicit resource budgets and accounting (pages, slots, CPU time charged to parents).
+- Driver restart is designed with DMA/IRQ fencing, not just “kill and hope”.
+- Network isolation via a dedicated gateway domain (Whonix-style).
+- Offline vault for secrets; agents request signatures over IPC.
+
+The ABI v0 is carefully specified (syscalls 0–31 live, many more reserved, clear register conventions for x86-64 and AArch64, wire formats, cancellation points, etc.).
+
+
+
+### Strengths
+
+- Extremely clear security model and threat model (including residual risks called out honestly).
+- Strong engineering hygiene: forbid unsafe in the core, audited boundaries, budgets, generation-based capabilities, crash recovery thinking from day one.
+- The “AI agents as first-class citizens with attenuated capabilities” idea is one of the most interesting parts. Few other OS projects are treating this as a core design constraint rather than a bolt-on.
+- Realistic sequencing (QEMU → specific hardware → desktop/server profiles).
+- Good documentation culture (plan.md, main-blueprint.md, decision records, living backlog with evidence).
+
+### Weaknesses / risks
+It is a *good idea* for these reasons:
+
+1. The security model (capability microkernel + userspace isolation + explicit agent sandboxing) is more coherent than most current “secure OS” attempts.
+2. Treating AI agents as potentially hostile and giving them only attenuated capabilities is forward-looking and rare.
+3. The engineering process is unusually rigorous for an independent project.
+4. Rust + forbid(unsafe) in the core is the right default for this class of system.
+
+
+its a serious research / high-assurance systems effort.
+Quartz is one of the more thoughtfully designed capability microkernels currently being written in Rust. The surrounding Orion-OS vision (especially the agent model) is interesting and well-motivated. The code and process quality are high for the stage.
