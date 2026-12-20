@@ -4,6 +4,7 @@
 use quartz_boot as boot;
 mod execution;
 mod handoff;
+mod heap;
 mod mmu;
 mod serial;
 mod timer;
@@ -43,6 +44,10 @@ _start:
 pub unsafe fn start(base: *const [u64; 3], requests: *const boot::Requests) -> ! {
     serial::initialize();
     serial::line(format_args!("[QZ:ENTRY]"));
+    #[cfg(feature = "lab")]
+    if handoff::fault() == 17 {
+        panic!("injected failure");
+    }
     // SAFETY: Sole invocation on the BSP before interrupts and loader reclamation.
     let state = unsafe { handoff::take(base, requests) }.unwrap_or_else(|e| {
         serial::line(format_args!("[QZ:HALT] {e}"));
@@ -103,7 +108,37 @@ fn halt() -> ! {
     }
 }
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+    #[cfg(feature = "lab")]
+    {
+        let (file, line) = _info.location().map_or(("unknown", 0), |loc| {
+            let name = loc
+                .file()
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|s| {
+                    s.len() <= 64
+                        && s.ends_with(".rs")
+                        && s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                })
+                .unwrap_or("unknown");
+            (name, loc.line())
+        });
+        // Never format panic arguments. They may include addresses or user bytes.
+        let reason = match _info.message().as_str() {
+            Some("injected failure") => "injected",
+            Some(s) if s.starts_with("assertion") => "assertion",
+            Some(s) if s.contains("overflow") => "overflow",
+            Some(s) if s.contains("bounds") => "bounds",
+            Some(s) if s.contains("unreachable") => "unreachable",
+            _ => "invariant",
+        };
+        serial::line(format_args!(
+            "[QZ:PANIC] file={file} line={line} reason={reason}"
+        ));
+    }
+    #[cfg(not(feature = "lab"))]
     serial::line(format_args!("[QZ:PANIC]"));
     halt()
 }

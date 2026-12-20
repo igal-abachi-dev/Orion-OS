@@ -51,7 +51,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [RIG · Reusable integration fixtures](#rig) | M0–M5 | [RIG-A](#rig-a) · [RIG-B](#rig-b) | 8 |
 | [BOOT · From UEFI to Quartz on Q35](#boot) | M1 | [BOOT-A](#boot-a) · [BOOT-B](#boot-b) · [BOOT-C](#boot-c) | 13 |
 | [MEM · Address spaces and the object ABI](#mem) | M2 | [MEM-A](#mem-a) · [MEM-B](#mem-b) · [MEM-C](#mem-c) | 10 |
-| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) · [USER-F](#user-f) | 11 + 27 |
+| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) · [USER-F](#user-f) | 11 + 28 |
 | [IPC · Scheduling, IPC and service recovery](#ipc) | M3 | [IPC-A](#ipc-a) · [IPC-B](#ipc-b) · [IPC-C](#ipc-c) | 14 |
 | [BUS · Supervised drivers and virtual devices](#bus) | M4 | [BUS-A](#bus-a) · [BUS-B](#bus-b) · [BUS-C](#bus-c) | 10 |
 | [CON · An interactive RAM workstation](#con) | M4 | [CON-A](#con-a) · [CON-B](#con-b) · [CON-C](#con-c) | 9 |
@@ -74,7 +74,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [DISK · Native storage controllers](#disk) | M11 | [DISK-A](#disk-a) · [DISK-B](#disk-b) · [DISK-C](#disk-c) | 8 |
 | [SCALE · Scale persistent storage beyond test images](#scale) | M11 | [SCALE-A](#scale-a) | 5 |
 | [LAN · Wired networking and hardware preview](#lan) | M11 | [LAN-A](#lan-a) · [LAN-B](#lan-b) · [LAN-C](#lan-c) · [LAN-D](#lan-d) | 11 |
-| [OPS · Service tooling and observability](#ops) | M12 | [OPS-A](#ops-a) · [OPS-B](#ops-b) | 6 |
+| [OPS · Service tooling and observability](#ops) | Pre-M3, M3 and M12 | [OPS-A](#ops-a) · [OPS-B](#ops-b) | 8 |
 | [DESK · An accessible everyday desktop](#desk) | M12 | [DESK-A](#desk-a) · [DESK-B](#desk-b) · [DESK-C](#desk-c) | 12 |
 | [MEDIA · Sound, playback and calls](#media) | M12 | [MEDIA-A](#media-a) · [MEDIA-B](#media-b) | 7 |
 | [MOVE · Migration and software compatibility](#move) | M12 | [MOVE-A](#move-a) · [MOVE-B](#move-b) · [MOVE-C](#move-c) | 11 |
@@ -82,7 +82,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [SRV · An independently usable headless server](#srv) | M12 | [SRV-A](#srv-a) · [SRV-B](#srv-b) · [SRV-C](#srv-c) | 9 |
 | [QA · Continuous verification and ABI stability](#qa) | M3–M12 | [QA-A](#qa-a) · [QA-B](#qa-b) | 8 |
 | [SHIP · Integrate and publish a recoverable release](#ship) | M12 | [SHIP-A](#ship-a) · [SHIP-B](#ship-b) · [SHIP-C](#ship-c) | 10 |
-| [EVOLVE · Extend the platform after v1](#evolve) | Later | [EVOLVE-A](#evolve-a) · [EVOLVE-B](#evolve-b) · [EVOLVE-C](#evolve-c) · [EVOLVE-D](#evolve-d) | 19 |
+| [EVOLVE · Extend the platform after v1](#evolve) | Later | [EVOLVE-A](#evolve-a) · [EVOLVE-B](#evolve-b) · [EVOLVE-C](#evolve-c) · [EVOLVE-D](#evolve-d) | 20 |
 | [PHONE · Move from virtual Arm to mobile devices](#phone) | Later | [PHONE-A](#phone-a) · [PHONE-B](#phone-b) · [PHONE-C](#phone-c) | 11 |
 
 ## Working agreement
@@ -454,7 +454,7 @@ Development keys and firmware state can never be mistaken for shipping credentia
 <a id="rig-b1"></a>
 #### RIG-B1 · Generate isolated signing identities
 
-**Priority** P0 · **Status** In progress · **Depends on** [LAB-B2](#lab-b2)
+**Priority** P0 · **Status** Done · **Depends on** [LAB-B2](#lab-b2)
 
 - **Description** Test the boot chain without personal keys.
 - **How to implement** Create ephemeral test signing and root identities in a private temporary directory. Export only public inputs and fingerprints. Enforce explicit lab labels and cleanup.
@@ -464,6 +464,7 @@ Development keys and firmware state can never be mistaken for shipping credentia
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-B1` (5 tests): independent Ed25519 root and signing identities per run, `lab-` labels enforced, domain-separated signatures, replaced trusted key fails, export scan finds no private material, private directory removed on drop.
+- **Evidence** b0407bf+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case RIG-B1` · Independent trust re-review passed after moving ephemeral seeds to memory and guarding the workspace before initialization. Eight tests including failed second seed, non-overwriting exports and replaced trust. `cargo xtask ci` passed (`out/evidence/CI/20261220T072646Z/job.json`). · `out/evidence/review/RIG-B1.txt`
 
 <a id="rig-b2"></a>
 #### RIG-B2 · Provision a Secure Boot VM
@@ -477,6 +478,7 @@ Development keys and firmware state can never be mistaken for shipping credentia
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-boot --arch x86_64 --case RIG-B2` exits 5 (Blocked) and names each missing tool; unit tests `rig_b2_*` (run by `cargo xtask test-host`, whole suite) prove it never passes in permissive mode.
+- **Evidence** b0407bf+dirty · Windows 11 · `cargo xtask test-boot --arch x86_64 --case RIG-B2` · Blocked again, exit 5 · `out/evidence/review/M0-M2-20261220.txt`
 - **Blocker** missing `virt-fw-vars` (key enrollment), an Authenticode/EFI signer (`sbsign` or `osslsigncode`) and a key-enrolled secure vars template. Clears with: install `virt-firmware` in a venv (`ORION_VIRT_FW_VARS`), install `sbsigntools` or `osslsigncode` (`ORION_SBSIGN`/`ORION_OSSLSIGNCODE`), supply `OVMF_VARS`; or run on a Linux CI runner. The signed-EFI enrollment flow itself is also still to be written.
 
 <a id="rig-b3"></a>
@@ -491,6 +493,7 @@ Development keys and firmware state can never be mistaken for shipping credentia
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-boot --arch x86_64 --case RIG-B3` exits 5 (Blocked); the swtpm argument builder with per-run state and the missing-TPM probe are covered by unit tests `rig_b3_*` (whole-suite run).
+- **Evidence** b0407bf+dirty · Windows 11 · `cargo xtask test-boot --arch x86_64 --case RIG-B3` · Blocked again, exit 5 · `out/evidence/review/M0-M2-20261220.txt`
 - **Blocker** missing `swtpm` (no Windows build ships with QEMU) and depends on RIG-B2. Clears with: install swtpm and set `ORION_SWTPM`, or run on a Linux runner. The TPM boot flow itself is also still to be written.
 
 <a id="boot"></a>
@@ -999,12 +1002,24 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 <a id="pre-m3"></a>
 ### M2 → M3 handoff · 2026-12-20
 
-**Resumed at [USER-E1](#user-e1).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
+**Local regression audit · 2026-12-20** Windows 11, Rust 1.100.0, QEMU 11.1.94, b0407bf+dirty before the dd3fc17 checkpoint. Exact commands, outcomes and run IDs are in `out/evidence/review/M0-M2-20261220.txt`. 52 selectors passed, including LAB-C5 on x86 and Arm and both USER-C5 log profiles. LAB-B1 is a provenance review.
 
-- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E6–E7, F1–F10 are reviewed (21/27). M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
-- **Next** USER-E1 frame-backed user tables, E2 storage, E3 lineage, E4 process ABI, E5 CPU quotas, final E8. Keep M3 paused.
-- **Suggested order** E1–E5 → E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Keep M3 paused even after E8.
-- **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap/table arena. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
+| Scope | Completed | Remaining |
+| --- | --- | --- |
+| M0 LAB | 12/12 | None in original scope |
+| Shared RIG fixtures | A1–A5 and B1 | B2 secure firmware and B3 TPM return 5. Both require host tools and integration work before TRUST. Neither gates M3. |
+| M1 BOOT | 13/13 | None in original scope |
+| M2 | MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
+| Hardening | D1–D9, E1, E6–E7, F1–F10, OPS-A1 and OPS-A4 | E2–E5, F11 and E8 |
+| M3 | IPC 0/14, OPS-A5 0/1 | IPC-A1–A3 scheduling and time, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
+| M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
+
+**Resumed at [USER-E2](#user-e2).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
+
+- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E1, E6–E7, F1–F10, OPS-A1 and OPS-A4 are reviewed (24/30 including OPS-A1, OPS-A4 and F11 in scope). M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
+- **Next** USER-E2 storage, E3 lineage, E4 process ABI, E5 CPU quotas, F11 panic audit, final E8. Keep M3 paused.
+- **Suggested order** E2–E5 → F11 → E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Keep M3 paused even after E8.
+- **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap arena. E1 moved lower-level user tables into the frame pool on the BSP. Both bootstrap roots remain reserved. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
 
 <a id="feedback-audit"></a>
 **Conversation audit · 2026-12-20**
@@ -1023,6 +1038,12 @@ The following map records the implementation requests and follow-up suggestions 
 | CPU follow-up | [F10](#user-f10) adds AMD enumeration and dual-vendor emulation. [SMP-A1](#smp-a1) owns the KPTI and predictor qualification gate, [IPC-A1](#ipc-a1) XSAVE and [ARM-A3](#arm-a3) page geometry including a separate x86 LA57 evaluation. Current x86 user addresses remain below 2^47. |
 | Execution and CPU protection | [D8](#user-d8) checked release arithmetic, [D9](#user-d9) separate code authority and permanent sealing. [E6](#user-e6) KASLR covers the kernel only. [E7](#user-e7) feature selection and emulated fallback only. Before SMP qualify advertised IBPB and MD_CLEAR paths, SMT and return prediction on capable hosts. FP stays blocked through [IPC-A1](#ipc-a1). Review CET earlier with that state design and retain [EVOLVE-A2](#evolve-a2) for full qualification. |
 | Authorization, zero-day response and recovery | Explicit per-app file grants [GUI-C3](#gui-c3), separate capture/device/network permission [DESK-B2](#desk-b2) and [NET-B3](#net-b3), offline vault [KEY-C3](#key-c3), agent snapshots and reviewed publish [AGT-B3](#agt-b3), recovery [FS-C4](#fs-c4), rapid signed fix [SET-C2](#set-c2). Evaluate hypervisor-backed separation as research. Dedicated malware detection is post-v1. |
+
+**Architecture follow-up · 2026-12-20**
+
+- Before M3, track allocation ownership in [E2](#user-e2), budget membership in [E4](#user-e4), refills in [E5](#user-e5), bounded tracing in [OPS-A1](#ops-a1) and panic reachability in [F11](#user-f11). [OPS-A4](#ops-a4) adds lab panic diagnostics. All three gate [E8](#user-e8). [OPS-A5](#ops-a5) adds the basic decoder and qdbg in M3.
+- M3 owns checked interrupt duration, priority hints, reusable keyed waits with batched results and authorized subtree stop. Review the wait contract before IPC-A3 coding. [BUS-A1](#bus-a1) and [BUS-A2](#bus-a2) apply the [service design](plan.md#service-boundaries-and-recovery) before M4 drivers. [BUS-C3](#bus-c3) exercises lab-only driver failures.
+- Later, [SMP-B3](#smp-b3) unifies file reads and mappings, [SET-C2](#set-c2) stages updates, [APP-A2](#app-a2) and [DESK-A3](#desk-a3) isolate settings, [OPS-A2](#ops-a2) covers hardware errors and [QA-B2](#qa-b2) retains old clients. Keep drivers and graphics in user space, transactions in OrionFS and authority in explicit grants.
 
 **Later work, outside this checkpoint**
 
@@ -1153,26 +1174,30 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-e1"></a>
 #### USER-E1 · Allocate user page tables from the frame pool
 
-**Priority** P0 · **Status** Ready · **Depends on** [USER-D5](#user-d5)
+**Priority** P0 · **Status** Done · **Depends on** [USER-D5](#user-d5)
 
 - **Description** Allocate user page tables from the frame pool.
 - **How to implement** Keep a bounded early boot arena. Allocate and zero subsequent tables from owned frames, debit actual growth and release empty tables after invalidation.
 - **Acceptance criteria** Exercise more than 640 tables, holes and quota rollback. Reclaim all child tables without crossing into the emergency reserve.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E1`
-- **Preparation** Registered the boot case. Expected red (unknown isolation stage). Resume after the requested M0–M2 verification.
 - **Owner** Codex
 - **Started** 2026-12-20
+- **Evidence** dd3fc17+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-E1` · Independent review passed after an expired-lease probe reproduced the missing check (20261220T212314Z-58132-ecb25c74). On Q35 TCG 11.1.94 the final run `out/evidence/USER-E1/20261220T212355Z-54196-b2f5bd14/` rejected expired and live-table frames, grew 645 shared lower-level tables, rolled back a partial walk and reclaimed before all 13 child outcomes. Boot arena retains two roots. `cargo test --locked --target-dir target/host-tests -p quartz-core --test table_frames` passed 2 tests including 796 leases over holes with 3 reserved frames. `cargo xtask test-host --case USER-D5`, `cargo xtask test-boot --arch x86_64 --case USER-C5` and the same boot command for USER-D4 and MEM-C3 passed. Bare and lab-log HAL Clippy, `cargo xtask layering` and `cargo xtask ci` passed (`out/evidence/CI/20261220T212544Z/job.json`). · `out/evidence/review/USER-E1.txt`
 
 <a id="user-e2"></a>
 #### USER-E2 · Grow budgeted object and handle storage
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-E1](#user-e1)
+**Priority** P0 · **Status** In progress · **Depends on** [USER-E1](#user-e1)
 
 - **Description** Grow budgeted object and handle storage.
 - **Additional acceptance** Distinguish guaranteed reservations from maximum usage. Define pressure thresholds and notification behavior with OPS-B3. Keep fault and recovery reserves available.
 - **How to implement** Use charged slab pages for processes, CSpaces, VMOs, mappings and threads. Remove the two-process, 12-slot and 64 KiB object ceilings from policy.
 - **Acceptance criteria** Grow across slabs and test larger VMOs and fragmented RAM. Exhaust each budget, roll back and reuse slots safely.
+- **Accounting** Attribute each allocation to its budget and kind. Track live counts, payload bytes, slab overhead and peaks. Count shared frames once. Check denial, rollback and zero residuals. Review BudgetCreate and BudgetQuery authority before activation.
+- **Checkpoint** New selector is red while growing storage is incomplete. Nested limits, pressure hysteresis and typed accounting are in progress. Two pressure and rollback tests passed. Resumed after OPS-A4.
 - **Check** `cargo xtask test-host --case USER-E2`
+- **Owner** Codex
+- **Started** 2026-12-20
 
 <a id="user-e3"></a>
 #### USER-E3 · Separate revocation identity from handle slots
@@ -1193,6 +1218,7 @@ The following map records the implementation requests and follow-up suggestions 
 - **Additional acceptance** Name or type startup grants. Validate major version, negotiated features and bounded lengths. Preserve strict v0 parsing and test incompatible records.
 - **How to implement** Specify an explicit versioned ABI for empty suspended process creation, authorized mapping of supplied VMOs and typed startup grants. Keep ELF parsing in user space. Review registry, wire lengths and compatibility first.
 - **Acceptance criteria** Launch a child from a synthetic non-archive VMO. Deny ambient grants, invalid stacks, overlapping mappings and double start. Prove partial construction fully unwinds.
+- **Supervision** Bind each suspended process to its authorized budget subtree before start. Prevent escape during teardown. Preserve this identity through IPC-C4. Review AddressSpaceCreate with the process ABI.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E4`
 
 <a id="user-e5"></a>
@@ -1234,7 +1260,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-e8"></a>
 #### USER-E8 · Revalidate the pre-M3 baseline
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9), [USER-F10](#user-f10)
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9), [USER-F10](#user-f10), [USER-F11](#user-f11), [OPS-A1](#ops-a1), [OPS-A4](#ops-a4)
 
 - **Description** Revalidate the pre-M3 baseline.
 - **How to implement** Audit unsafe inventory, ABI changes and independent reviews. Run formatting, locked Clippy, layering, local CI and all affected boot cases.
@@ -1376,6 +1402,16 @@ The following map records the implementation requests and follow-up suggestions 
 - **Started** 2026-12-20
 - **Evidence** b0407bf+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-F10` · Independent review passed. Q35 TCG EPYC-Milan-v4 and EPYC-Turin-v2 with explicit x2apic=on plus GraniteRapids-v7 each reached all 13 outcomes, mask 0 (`out/evidence/USER-F10/` 20261220T071905Z-55816-3a0b2ab2, 20261220T071913Z-55816-67706745, 20261220T071923Z-55816-8522ddd1). Stock Milan lacks the required x2APIC and halted. `cargo test --locked --target-dir target/host-tests -p quartz-boot --lib user_f10_` passed 2 tests including AMD-only IBPB. `cargo test --locked -p xtask --lib --target-dir target/host-tests user_f10_`, target Clippy, `cargo xtask test-boot --arch x86_64 --case USER-E7` (20261220T071931Z-54464-9721f0ad) and `cargo xtask ci` (`out/evidence/CI/20261220T071953Z/job.json`) passed. Physical protection and timing remain open at SMP-A1 and PC-B2. · `out/evidence/review/USER-F10.txt`
 
+<a id="user-f11"></a>
+#### USER-F11 · Audit panic paths reachable from user requests
+
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [OPS-A1](#ops-a1)
+
+- **Description** Keep malformed requests and resource exhaustion recoverable. Keep fail-stop behavior for violated internal invariants.
+- **How to implement** Inventory explicit panics, unwraps, assertions, indexing and checked arithmetic along syscall, rollback and return paths. Replace user-triggerable failures with typed errors. Document each remaining invariant and its enforcement. Add boundary and fault-injection tests plus a review check for new sites.
+- **Acceptance criteria** Host adversarial sequences preserve accounting and return errors or terminate only the offending task. A lab-only injected panic prints a bounded source basename and line with the build ID. Exclude host paths, arguments, raw addresses and user data. Check bare exclusion and retain independent safety review. Record any gaps in proof.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-F11`
+
 <a id="ipc"></a>
 ## Epic IPC · Scheduling, IPC and service recovery
 
@@ -1406,6 +1442,7 @@ Blocking and preemption preserve process state and service availability. Before 
 - **Additional acceptance** Charge elapsed CPU time against refilling limits and constrain priority changes by capability. Preserve an extension point for fair sharing and heterogeneous CPUs.
 - **How to implement** Implement ready, running, blocked and dying transitions with fixed-priority FIFO queues, round robin within a band and an idle path. Charge each slice. Reserve fixed-priority bands for admitted input, audio and display work. Cap each reservation and guarantee ordinary work a bounded opportunity to run. Make accounting hooks common to preemption, blocking, voluntary yield and direct handoff.
 - **Acceptance criteria** A spinning peer cannot freeze equal-priority workers. A blocked thread consumes no slices and a stopped one never requeues.
+- **Interrupt limit** Mask or acknowledge, signal and defer service work. In checked builds measure handler duration and test a synthetic overrun with a bounded report. Charge deferred work. Treat interactive and background labels as hints within authorized limits. Test forged priority escalation.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-A2`
 
 <a id="ipc-a3"></a>
@@ -1417,6 +1454,7 @@ Blocking and preemption preserve process state and service availability. Before 
 - **Additional acceptance** Coalesce repeated notifications. Wait with a deadline, recheck authoritative state on every wake and recover after a lost signal.
 - **How to implement** Implement ClockRead, read-only sequence-counter time page, timer queue and EventCreate, EventSignal, EventWait. Serialize registration and signal consumption.
 - **Acceptance criteria** Expired waits return once. Signal-before-wait is preserved. Reader retries on a torn time-page sample. State a maximum publication interval, bound retries and use ClockRead for fresh time or stalled updates. If approved, a non-delegable counter grant may clear TSD only for its holder. Test alternating trusted and untrusted threads, revocation before the next return to user mode, CPU migration, discontinuity after suspend and denial of RDTSC and RDTSCP to other tasks.
+- **ABI review before implementation** Specify a reusable, capability-owned wait set for WaitMany (reserved 70). Charge registrations. Return bounded batches of user keys, registration generations and readiness flags. Define attach, rearm, remove, deadlines, overflow and fair draining before assigning further numbers. Test signal during registration, revoke during dequeue, key reuse, short output, saturation and peer death. Keys carry no authority.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-A3`
 
 <a id="ipc-b"></a>
@@ -1477,6 +1515,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 - **Description** Measure and validate direct server handoff.
 - **How to implement** Compare the reference scheduler with a direct switch after IPC-B4. Check rights, priority, affinity, cancellation, donation, quotas and revocation. Fall back on ambiguity. Compare current barriers with a candidate that issues IBPB at changes of mutually untrusted protection domains. Preserve kernel-entry protection independently. Require vendor-specific review of eIBRS, BHI, return prediction, SMT and microcode before reducing IBPB. Retain conservative fallback on unknown features. Benchmark same-domain, cross-domain, interrupted and nested calls with identical rights checks.
 - **Acceptance criteria** Differential traces match. Simulate expired quotas, higher priority ready tasks, cancellation and endpoint revocation at each handoff boundary. Record p50/p95/p99, switch count, barrier count, payload length, clock source, warm-up and alternating test order. TCG validates behavior only. Under 2,000 cycles on a 5900X is an unverified warm call/reply target. Record CPU, microcode, enabled protections and measured costs separately.
+- **VM readiness** Record trust-domain boundaries and the cost of predictor barriers with the XSAVE policy. Document how future host and guest transitions will be covered. Never infer coverage from TCG latency.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B5`
 
 <a id="ipc-c"></a>
@@ -1523,12 +1562,13 @@ A client can revoke a running server’s data access and reconnect after a crash
 - **Additional acceptance** Log and discard late results from an old generation. Re-read authoritative state on restart before retrying work.
 - **How to implement** Start a test server with a private endpoint. On death invalidate its generation, wake callers, respawn within a restart budget and issue a fresh endpoint.
 - **Acceptance criteria** Old endpoints return PeerGone. A new call succeeds and repeated failures stop at the restart ceiling.
+- **Subtree stop** Require explicit supervisor authority over a budget subtree. Close admission first, cancel waits and replies, stop descendants and reclaim after invalidation. Test concurrent creation, repeated stop, an unaffected sibling and an unauthorized caller. Account for quarantined device leases.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C4`
 
 <a id="ipc-c5"></a>
 #### IPC-C5 · Prove two-process recovery
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B5](#ipc-b5), [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4), [RIG-A5](#rig-a5), [IPC-C6](#ipc-c6), [QA-A1](#qa-a1)
+**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B5](#ipc-b5), [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4), [RIG-A5](#rig-a5), [IPC-C6](#ipc-c6), [QA-A1](#qa-a1), [OPS-A5](#ops-a5)
 
 - **Description** Close M3 with the plan’s opening demonstration.
 - **How to implement** Transfer a read-only VMO, verify denied write and disk access, revoke while waiting, kill the server and reconnect. Check budgets and emit [QZ:IPC].
@@ -1564,6 +1604,7 @@ Only declared services and budgets reach a process. **Work area** `user/init/`, 
 - **Additional acceptance** Use one versioned definition per protocol to generate Rust codecs, validation and fuzz cases in lib/protocol. Encode request IDs, retry safety and outcome unknown. Prove a lost reply cannot repeat non-idempotent work.
 - **How to implement** Define service, version, opcode, request ID, length and capability-count fields. Decode bounded bytes without Rust enum casts. Specify a major-version handshake.
 - **Acceptance criteria** Unknown major and inconsistent descriptor counts fail. Old peers ignore an optional newer field.
+- **Driver contract** Before any driver, generate Stop, Suspend, Resume and DeviceGone transitions with generation checks and idempotent teardown. Test removal during suspend and stale completions. Specify asynchronous submission, completion, cancellation, bounded credits and batched wakeups for disk, networking and graphics. Keep descriptor parsing in user processes. Platform power ordering follows in M12.
 - **Check** `cargo xtask test-host --case BUS-A1`
 
 <a id="bus-a2"></a>
@@ -1575,6 +1616,7 @@ Only declared services and budgets reach a process. **Work area** `user/init/`, 
 - **Additional acceptance** Split processes by trust, crash risk and restart needs. Use direct capability endpoints with no central message bus. Keep the vault offline, separate trusted UI and policy, and supervise each driver group. Organize service code by operation. Reject bad grants, versions or dependencies at startup with a specific reason.
 - **How to implement** Validate an acyclic manifest of programs, budgets, dependencies and injected rights. Use a fixed lab manifest until signature verification lands. Start RAM rescue first and drop surplus grants.
 - **Acceptance criteria** Startup order matches the graph. A cyclic graph or excessive grant fails before launch. A disconnected service can be replaced.
+- **Configuration** Supply a bounded, typed and versioned configuration per service through a private grant. Validate before activation. Test bad versions, rollback to last known good and sibling isolation. Use synthetic snapshots until durable storage exists.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BUS-A2`
 
 <a id="bus-a3"></a>
@@ -1610,6 +1652,7 @@ A lab driver obtains a bounded device lease. **Work area** `user/platform/`, `ke
 - **Description** Implement the restricted DeviceControl path.
 - **How to implement** Mint range-scoped leases. Put volatile width and alignment checks in the driver adapter. Mediate configuration writes, MSI tables and port I/O through closed operations.
 - **Acceptance criteria** A driver reads its own status. Adjacent ports, other BARs, arbitrary config writes and IRQ programming fail.
+- **Closed interface** Reject unknown DeviceControl operations and unsupported widths before any side effect. Avoid catch-all commands and opaque driver buffers.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BUS-B2`
 
 <a id="bus-b3"></a>
@@ -1620,6 +1663,7 @@ A lab driver obtains a bounded device lease. **Work area** `user/platform/`, `ke
 - **Description** Wake only the owning service.
 - **How to implement** Bind IRQ events to the owner, mask level lines until acknowledgement and reclaim routes on driver exit. Test IOAPIC now and verify MSI-X delivery on the first VirtIO queue in BUS-C2.
 - **Acceptance criteria** A test interrupt wakes its owner. A wrong badge cannot acknowledge. Repeated unhandled interrupts are masked.
+- **Interrupt limit** Apply the IPC-A2 checked-build time limit. Inject an overrun and a late IRQ. Mask and defer without blocking, allocating or notifying a replacement owner.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BUS-B3`
 
 <a id="bus-b4"></a>
@@ -1666,6 +1710,7 @@ Block, input, network and display drivers reuse the same queue ownership rules. 
 - **Description** Avoid stale completions after restart.
 - **How to implement** Stop submissions, fail waiters, mask interrupts and confirm reset before releasing buffers. Use the supervisor generation on every completion and quarantine on timeout.
 - **Acceptance criteria** A forced crash reconnects once. A late completion cannot finish a new request and failed reset retains its buffers.
+- **Driver stress mode** Lab-only, seed-replayable injection of late and duplicate IRQs, lost replies, allocation failure at each step, detach while busy and reset timeout. Require bounded recovery, balanced charges or explicit quarantine and no stale completion or post-revoke DMA reuse. Check production exclusion.
 - **Check** `cargo xtask test-boot --arch x86_64 --case BUS-C3`
 
 <a id="con"></a>
@@ -2014,6 +2059,7 @@ Fault handling preserves the same quotas and rights as eager mappings. **Work ar
 - **Description** Allow memory-limited readers to reuse verified storage.
 - **How to implement** Use an isolated file pager with reserved resident buffers, generation-bound requests and clean-page eviction. Recheck authority on completion.
 - **Acceptance criteria** Evicted data reloads with the same verified hash. A stale callback after unmap cannot reinstall the page.
+- **Cache coherence** Serve ordinary reads and mappings from the same verified VMO pages keyed by file identity, immutable generation and offset. Test one fill, independent grants, concurrent read and map, eviction and snapshot isolation across versions. Recheck access on cache hits.
 - **Check** `cargo xtask test-boot --arch x86_64 --case SMP-B3`
 
 <a id="smp-b4"></a>
@@ -2666,6 +2712,7 @@ An owner can recover from an unbootable update or a lost drive. **Work area** `u
 - **Additional acceptance** Measure time to apply a synthetic emergency fix. Test signed service replacement with restart when compatible, reboot for kernel changes, health checks and rollback without bypassing security floors.
 - **How to implement** Write only inactive system and boot assets, verify and flush, then request a trial. Require storage and session health before promotion. Block incompatible irreversible migrations.
 - **Acceptance criteria** A healthy trial promotes once. Two failed boots roll back with home data intact. A cut before activation keeps the old selection.
+- **Rollout** Advance a synthetic canary cohort only after health checks. Inject a regression, halt promotion and exercise automatic rollback before wider deployment.
 - **Check** `cargo xtask test-boot --arch x86_64 --case SET-C2`
 
 <a id="set-c3"></a>
@@ -2846,6 +2893,7 @@ Users can install signed software without silently expanding access. **Work area
 - **Description** Maintain atomic versions under storage quotas.
 - **How to implement** Resolve pinned dependencies, stage and verify blobs, switch one activation root and retain previous state. Keep active generations pinned until exit.
 - **Acceptance criteria** An interrupted upgrade keeps the old version. A running process survives replacement and unreferenced blobs are reclaimed later.
+- **Private settings** Use one bundle format. Remove app-owned settings on uninstall while preserving user documents. Test rollback of incompatible migrations and deny cross-app writes.
 - **Check** `cargo xtask test-boot --arch x86_64 --case APP-A2`
 
 <a id="app-a3"></a>
@@ -3792,12 +3840,16 @@ The smallest useful evidence survives a failure without exporting secrets. **Wor
 <a id="ops-a1"></a>
 #### OPS-A1 · Define bounded trace records
 
-**Priority** P0 · **Status** Backlog · **Depends on** [MEM-A2](#mem-a2)
+**Priority** P0 · **Status** Done · **Depends on** [MEM-A2](#mem-a2)
 
 - **Description** Use stable event codes before a scheduler exists. Record denied requests in bounded counters by operation and reason. Gate detailed tracing at build time and exclude addresses, payloads and secrets.
 - **How to implement** Specify build ID, tick, CPU, event kind, opaque object ID and permitted numbers. Reject arbitrary strings and memory payloads. Add a bounded ring with dropped count.
 - **Acceptance criteria** Wrapping preserves record boundaries. A synthetic secret and raw user buffer never appear in decoded output.
+- **Timing** Required before USER-E8. Use bounded per-CPU storage with nonblocking writes. Verify a live denial as well as host wrapping and redaction. Allow scheduling and wait events in M3.
 - **Check** `cargo xtask test-host --case OPS-A1`
+- **Owner** Codex
+- **Started** 2026-12-20
+- **Evidence** dd3fc17+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case OPS-A1` · Independent review passed. Three tests passed for wrapping, saturation, zero capacity, strict decoding and identical encoded records for distinct untrusted words. BSP records use the calibration interrupt count, which stays at 3 until scheduling. The 32-record lab ring checks actual TaskStop and DeviceControl denials. Bare builds omit the detailed ring and observer. `cargo xtask test-boot --arch x86_64 --case USER-F3` passed three profiles (`out/evidence/USER-F3/` 20261220T212830Z-39676-720cffb0, 20261220T212839Z-39676-e698036d, 20261220T212850Z-39676-c90d78a8). USER-C5 and USER-E1 boot regressions, bare and lab-log target Clippy, workspace Clippy and `cargo xtask ci` passed (`out/evidence/CI/20261220T213011Z/job.json`). · `out/evidence/review/OPS-A1.txt`
 
 <a id="ops-a2"></a>
 #### OPS-A2 · Capture and symbolize panics
@@ -3807,6 +3859,8 @@ The smallest useful evidence survives a failure without exporting secrets. **Wor
 - **Description** Match guest failures to the exact kernel.
 - **How to implement** Record per-CPU scheduling and transition events without blocking. Save relative PCs and selected fault fields. Resolve them on the host against matching ELF debug symbols.
 - **Acceptance criteria** Two injected traps map to correct source lines. Mismatched build ID is rejected and trace overflow cannot deadlock a core.
+- **Hardware errors** Add bounded redacted records for corrected and fatal hardware errors. Test synthetic nested NMI and machine-check reports without allocation, blocking or disclosing addresses. Keep fatal handling fail-stop until separately qualified.
+- **M3 precursor** Extend the basic offline decoder in OPS-A5 to multicore capture and hardware errors.
 - **Check** `cargo xtask test-boot --arch x86_64 --case OPS-A2`
 
 <a id="ops-a3"></a>
@@ -3817,7 +3871,32 @@ The smallest useful evidence survives a failure without exporting secrets. **Wor
 - **Description** Inspect resource and wait relationships.
 - **How to implement** Add capability-filtered snapshots of task trees, budgets, lineage counts and wait edges through a development observer endpoint. Bound traversal and hide addresses.
 - **Acceptance criteria** A known blocked call is visible to its supervisor. A sibling and a production app cannot inspect it.
+- **M3 precursor** Extend the lab-only OPS-A5 view to the full read-only diagnostic service.
 - **Check** `cargo xtask test-boot --arch x86_64 --case OPS-A3`
+
+<a id="ops-a4"></a>
+#### OPS-A4 · Report a bounded lab panic location and reason
+
+**Priority** P0 · **Status** Done · **Depends on** [OPS-A1](#ops-a1)
+
+- **Description** Give developers a source location before the full panic audit.
+- **How to implement** In lab builds only, emit a sanitized source basename, line and closed reason with the existing build tag. Do not format arbitrary panic arguments or host paths. Preserve bounded output and fail-stop behavior.
+- **Acceptance criteria** An isolated synthetic panic yields the expected marker. Bare excludes the injection and detail. All ordinary boot cases still reject panics.
+- **Check** `cargo xtask test-boot --arch x86_64 --case OPS-A4`
+- **Owner** Codex
+- **Started** 2026-12-20
+- **Evidence** dd3fc17+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case OPS-A4` · Independent review passed. Q35 lab fault 17 emitted exactly `[QZ:PANIC] file=lib.rs line=48 reason=injected` with matching build and run. Bare image ignored the same trigger and lacked injection and detail strings. Records `out/evidence/OPS-A4/20261220T213513Z-53472-29fe17a0/` and `20261220T213523Z-53472-8bae3e43/`. Bare and lab-log HAL Clippy with `--no-deps` passed. Dynamic panic text falls back to a closed invariant category. Full reachability audit remains USER-F11. · `out/evidence/review/OPS-A4.txt`
+
+<a id="ops-a5"></a>
+#### OPS-A5 · Decode lab crashes and inspect M3 wait state
+
+**Priority** P0 · **Status** Backlog · **Depends on** [OPS-A4](#ops-a4), [IPC-A3](#ipc-a3)
+
+- **Target** M3 before IPC-C5. Full per-CPU diagnostics stay in OPS-A2 and OPS-A3.
+- **Description** Match a lab crash to its stamped build and expose a minimal read-only qdbg snapshot.
+- **How to implement** Decode bounded records offline. Require a scoped, revocable debug grant for one subtree’s task states, wait relationships and budget counters. Omit raw addresses and user memory.
+- **Acceptance criteria** Reject mismatched builds, other subtrees and revoked grants. Show a blocked and a resumed task. Verify production exclusion.
+- **Check** `cargo xtask test-boot --arch x86_64 --case OPS-A5`
 
 <a id="ops-b"></a>
 ### OPS-B · Story · Administer Orion locally
@@ -3852,6 +3931,7 @@ Users can manage the machine without an unrestricted administrator shell. **Work
 - **Description** Make performance and permission failures actionable.
 - **How to implement** Render per-principal CPU, resident and pinned RAM, queue depth and fault counters. Offer a redacted export preview and require explicit consent.
 - **Acceptance criteria** A synthetic pressure job is identifiable. A denied user sees no other session’s data and cancelling export writes nothing.
+- **Pressure** USER-E2 raises pressure at 80% on any finite nonzero metered resource and clears after all fall to 60% or less. Changes coalesce. Read current usage and pressure on wake, startup and timeout.
 - **Check** `cargo xtask test-boot --arch x86_64 --case OPS-B3`
 
 <a id="desk"></a>
@@ -3892,6 +3972,7 @@ The installer, login and applications are usable without a mouse and across writ
 - **Description** Keep locale and display settings independent per user.
 - **How to implement** Persist language, time zone, scale, high contrast, reduced motion and font zoom. Apply safe options before login and validate mode changes with a restore timeout.
 - **Acceptance criteria** A reboot restores each user’s settings. An unreadable mode reverts and one user cannot change another’s profile.
+- **Shared UI** Use GUI-C1 controls and one settings application. Route changes to the owning service via scoped grants. Preserve per-service validation and rollback.
 - **Check** `cargo xtask test-boot --arch x86_64 --case DESK-A3`
 
 <a id="desk-a4"></a>
@@ -4536,6 +4617,7 @@ A supported binary has a documented stable interface. **Work area** `os-abi/`, `
 - **Description** Resolve missing operation semantics before promising compatibility. Evaluate a kernel-supplied vDSO for syscall compatibility, typed startup grants and length-version negotiation. Test compatible trailing fields and rejection of truncated structures.
 - **How to implement** Review each proposed operation, cancellation point, right, feature and service version. Publish compatibility rules, extension registry and a previous-client fixture. Record deliberate changes in an ADR.
 - **Acceptance criteria** Both targets run the frozen client. Unsupported major versions fail deterministically and incompatible layout changes fail CI.
+- **Compatibility** Publish the supported orion-rt API and versioned binary contracts. Preserve shipped syscall encodings for static clients or provide tested compatibility veneers. Keep frozen v1 clients in recurring local CI on both architectures. Never silently reuse a number.
 - **Check** Review
 
 <a id="qa-b3"></a>
@@ -4852,6 +4934,7 @@ New compute features remain optional to boot and login. **Work area** `user/driv
 - **Description** Design the hypervisor boundary.
 - **How to implement** Start with AMD SVM and nested paging. Track Intel VMX and EPT as a separate backend with the same isolation tests. Check firmware enablement and guest exposure at runtime. Specify nested translation, VMO-backed guest RAM, revocation and exit validation. Review 76–80 before making any call available.
 - **Acceptance criteria** Model hostile exits, invalid ranges and memory withdrawal. No ambient host access.
+- **Guest memory** Track an exclusive guest mapping class in the physical alias ledger. Host and VMM aliases are NX and writable only by grant. Confine guest execute permissions to NPT or EPT and require an explicit exception review for guest RWX. Prevent simultaneous native executable, sealed-code or unauthorized DMA aliases. Test withdrawal across vCPU exits, nested TLB invalidation and zeroing before native reuse.
 - **Check** Review
 
 <a id="evolve-d2"></a>
@@ -4862,6 +4945,7 @@ New compute features remain optional to boot and login. **Work area** `user/driv
 - **Description** Schedule vCPUs and bridge events.
 - **How to implement** Schedule each vCPU as a quota-charged thread. Preserve all guest and host extended register state across exits using IPC-A1. Connect guest interrupts and Orion events in both directions. Use bounded combined waits and shared rings.
 - **Acceptance criteria** Test coalescing, cancellation, teardown, interrupt floods and exhausted guest time without starving host work.
+- **Entry and exit costs** Require reviewed XSAVE isolation, scheduling and IPC measurements plus the vendor-specific predictor policy from IPC-B5 and SMP-A1. Measure I/O exits with enabled mitigations on capable CPUs. Keep existing barriers pending security review.
 - **Check** Review
 
 <a id="evolve-d3"></a>
@@ -4882,6 +4966,16 @@ New compute features remain optional to boot and login. **Work area** `user/driv
 - **Description** Assess GPU ownership and screen confidentiality.
 - **How to implement** Assess RTX assignment separately. Keep trusted composition and sensitive scanout outside guest control. Document reset, display ownership and fallback.
 - **Acceptance criteria** Reject assignment when screen confidentiality, DMA isolation or recovery cannot be demonstrated.
+- **Check** Review
+
+<a id="evolve-d5"></a>
+#### EVOLVE-D5 · Evaluate a disposable microVM per agent task
+
+**Priority** P3 · **Status** Backlog · **Depends on** [EVOLVE-D2](#evolve-d2), [AGT-B3](#agt-b3), [NET-B3](#net-b3)
+
+- **Description** Evaluate extra containment for tools that need a guest environment.
+- **How to implement** Give each task a fresh VM, bounded vCPUs, a private copy-on-write branch and explicit gateway grants. Exclude shared daemon sockets, host credentials and raw devices. Keep approval and publication on the host.
+- **Acceptance criteria** Two synthetic tasks cannot read each other’s branch or reach host control sockets. After cancellation or crash revoke network and memory, discard unapproved writes and prove the next task starts clean.
 - **Check** Review
 
 <a id="phone"></a>

@@ -1,6 +1,8 @@
 mod bitmap;
+mod runs;
 use crate::hal::PAGE_BYTES;
 use quartz_abi::Error;
+pub use runs::PageRuns;
 
 /// Page-aligned direct-map leaves contained in one normalized RAM span.
 pub fn ram_leaves(
@@ -44,6 +46,22 @@ pub fn table_pages(base: u64, bytes: u64) -> Result<u64, Error> {
 }
 pub use bitmap::Bitmap;
 mod budget;
-pub use budget::{Budget, Charge, Cost, Pages, Pool};
+pub(crate) use budget::{Backing, Label, MappingCharge};
+/// Reserve before publication so no allocation is needed on rollback.
+pub(crate) fn vacant<T>(
+    rows: &mut alloc::vec::Vec<Option<T>>,
+    limit: usize,
+) -> Result<usize, Error> {
+    if let Some(i) = rows.iter().position(Option::is_none) {
+        return Ok(i);
+    }
+    if rows.len() >= limit {
+        return Err(Error::Quota);
+    }
+    rows.try_reserve(1).map_err(|_| Error::Quota)?;
+    rows.push(None);
+    Ok(rows.len() - 1)
+}
+pub use budget::{Allocation, Budget, Charge, Cost, Pages, Pool, TableFrames, Usage};
 mod slab;
 pub use slab::{ObjectId, Pin, Slab};

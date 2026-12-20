@@ -72,7 +72,7 @@ boot/                     Limine manifests, BootInfo adapter, later signed slot 
 kernel/core/              quartz-core, portable memory, objects, IPC, scheduling
 kernel/hal/{x86_64,aarch64}/    entry, traps, MMU, IRQ, timers, IOMMU
 kernel/image/             final link, architecture scripts, boot integration
-lib/{rt,ipc,protocol,driver,ui,agent-sdk}/    orion-* guest libraries
+lib/{elf,rt,ipc,protocol,driver,ui,agent-sdk}/    orion-* guest libraries
 user/{init,platform,drivers,vfs,orionfs,net,vault,auth}/
 user/{compositor,shell,login,installer,update,recovery}/
 user/{wasm,agent,provider,tools,apps}/
@@ -194,6 +194,14 @@ Define syscall number in RAX or X8, six argument words in RDI/RSI/RDX/R10/R8/R9 
 3. **Revocation.** Bound derivation depth and track descendants, live mappings, transfers, waits and DMA leases. Mark the subtree unavailable under synchronization, cancel pending delivery, remove CPU access, fence devices and wait for acknowledgements before returning success. Quarantine pages if a device cannot stop. Services must revoke their own derived sessions too. Bytes already copied or sent remain outside this guarantee.
 4. **Bulk data.** Start with single-producer/single-consumer rings over `VmObject`, monotonic indices, release/acquire publication, checked lengths, credits, sequence IDs and backpressure. Trust no peer-owned index. Use events for completion and implement atomic compare-and-park futex waits keyed by object identity, generation and offset. Handle unmap, timeout, spurious wake and lost-wake races.
 5. **Scheduling.** Begin with preemptive fixed-priority queues, round robin within a band and a simple kernel lock. Bound critical sections, order locks and never sleep holding a spinlock. Donate priority and charge time across synchronous calls with cycle and depth checks. Progress to per-CPU queues, idle balancing, affinity and cache/NUMA-aware placement. Reserve admitted, capped low-latency budgets for input and audio. Enforce fair background budgets for agents. Hard real-time claims require independent worst-case analysis.
+
+### Service boundaries and recovery
+
+Quartz keeps portable capability, memory, scheduling, IPC and device access policy in safe `kernel/core`. Hardware adapters implement its traits in `kernel/hal`. Use the same decisions with host fakes. Keep linking and bootstrap in `kernel/image`, shared parsing in safe libraries such as `lib/elf`, and test observers and fault injection behind lab features. Guest libraries and services cannot depend transitively on kernel crates.
+
+Choose process boundaries by authority, crash impact and restart policy. Init supervises a tree and supplies private endpoints. Peers communicate directly. Give each app, agent and driver group its own grants. Separate trusted UI, policy, offline secrets, file service and networking. Keep code together when it needs the same authority and always restarts together. Within each service group validation, implementation and tests by operation.
+
+Generate bounded Rust codecs, validators and failure fixtures from one versioned definition per protocol in `lib/protocol`. Each mutation declares its retry policy and a way to check completion by request ID. A lost reply may mean the outcome is unknown. Reconcile before repeating a mutation. Keep service generation, execution state, death reason and notification delivery separate. On every wake, timeout or restart, read authoritative state again. A notification can be coalesced or delayed. Reject stale generations even when names or wait keys match.
 
 ## Drivers and hardware
 

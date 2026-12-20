@@ -15,16 +15,13 @@ type Checked<T> = core::result::Result<T, Error>;
 const LAB: Space = Space(1);
 const CHILD: Space = Space(2);
 const A: u64 = 0x400000;
-pub(crate) struct User {
-    t: Tables,
+mod tables;
+pub(crate) use tables::Setup;
+pub(crate) struct User<'a> {
+    hw: &'a mut tables::Hardware,
+    frames: quartz_core::mem::TableFrames<'a, 'static>,
     #[cfg(feature = "lab")]
     fault_copy: core::cell::Cell<Option<Space>>,
-    child: u64,
-    spans: &'static [quartz_boot::Region],
-    metadata: core::ops::Range<u64>,
-    window: u64,
-    free: [u64; N],
-    count: usize,
 }
 fn invalidate(va: u64) {
     // SAFETY: CPL0 on sole active CPU, PCID disabled and no global user pages.
@@ -35,7 +32,7 @@ fn invalidate(va: u64) {
 // Dedicated supervisor windows shared by both roots. No writable direct alias.
 const ZERO: u64 = 0xffff_fe00_0000_0000;
 const METADATA: u64 = ZERO + PAGE;
-impl quartz_core::syscall::Platform for &mut User {
+impl quartz_core::syscall::Platform for &mut User<'_> {
     fn active(&self, s: Space) -> bool {
         self.root(s) == Ok(copy::controls().0)
     }
@@ -51,38 +48,23 @@ impl quartz_core::syscall::Platform for &mut User {
     }
 }
 
-impl User {
+impl User<'_> {
     #[cfg(feature = "lab")]
     pub(crate) fn has_init_leaf(&self) -> bool {
         self.leaf(A).is_some()
     }
     #[cfg(feature = "lab")]
     pub(crate) fn table_count(&self) -> usize {
-        self.t.used - self.count
+        self.frames.count()
     }
     #[cfg(feature = "lab")]
     pub(crate) fn child_empty(&self) -> bool {
-        (0..256).all(|i| self.t.load(self.child, i << 39, 39) == Ok(0))
-    }
-    fn owns(&self, p: u64) -> bool {
-        p.is_multiple_of(PAGE)
-            && !self.metadata.contains(&p)
-            && self
-                .spans
-                .iter()
-                .any(|r| p >= r.base.0 && p - r.base.0 < r.bytes)
-    }
-    fn allocate(&mut self) -> u64 {
-        if self.count == 0 {
-            return self.t.next().expect("preflight capacity");
-        }
-        self.count -= 1;
-        self.free[self.count]
+        (0..256).all(|i| self.hw.t.load(self.hw.child, i << 39, 39) == Ok(0))
     }
     fn root(&self, s: Space) -> Checked<u64> {
         match s {
-            LAB => Ok(self.t.root),
-            CHILD => Ok(self.child),
+            LAB => Ok(self.hw.t.root),
+            CHILD => Ok(self.hw.child),
             _ => Err(Error::Denied),
         }
     }
@@ -96,51 +78,6 @@ impl User {
         }
         if copy::controls().0 != root {
             return Err(Error::Invalid);
-        }
-        Ok(())
-    }
-    fn install(&mut self, space: Space, va: u64, old: u64, new: u64) -> Checked<()> {
-        let mut path = [self.root(space)?; 4];
-        let shifts = [39, 30, 21];
-        for (i, s) in shifts.into_iter().enumerate() {
-            let parent = path[i];
-            let v = self.t.load(parent, va, s).map_err(|_| Error::Invalid)?;
-            if v == 0 {
-                if old != 0 {
-                    return Err(Error::Stale);
-                }
-                if self.count + N - self.t.used < 3 - i {
-                    return Err(Error::Quota);
-                }
-                let child = self.allocate();
-                self.t.store(parent, va, s, child | 7).expect("parent");
-                path[i + 1] = child;
-            } else {
-                if v & (NX | 0x87) != 7 {
-                    return Err(Error::Denied);
-                }
-                path[i + 1] = v & MASK;
-            }
-        }
-        let pt = path[3];
-        if self.t.load(pt, va, 12).map_err(|_| Error::Invalid)? & !0x60 != old {
-            return Err(Error::Stale);
-        }
-        self.t.store(pt, va, 12, new).expect("checked leaf");
-        invalidate(va);
-        if new == 0 {
-            // Each empty table has a single parent. Reclaim bottom-up, detaching
-            // it before reuse. All its former leaves have been invalidated.
-            for i in (0..3).rev() {
-                let p = path[i + 1];
-                if (0..512).any(|j| self.t.load(p, j << 12, 12).expect("table") != 0) {
-                    break;
-                }
-                self.t.store(path[i], va, shifts[i], 0).expect("parent");
-                invalidate(va);
-                self.free[self.count] = p;
-                self.count += 1;
-            }
         }
         Ok(())
     }
@@ -160,23 +97,15 @@ impl User {
     fn leaf(&self, va: u64) -> Option<u64> {
         self.leaf_in(LAB, va)
     }
-    fn leaf_in(&self, s: Space, va: u64) -> Option<u64> {
-        let mut t = self.root(s).ok()?;
-        for s in [39, 30, 21] {
-            let v = self.t.load(t, va, s).ok()?;
-            if v & (NX | 0x87) != 7 {
-                return None;
-            }
-            t = v & MASK;
-        }
-        self.t
-            .load(t, va, 12)
-            .ok()
-            .map(|v| v & !0x60)
-            .filter(|v| v & 5 == 5)
-    }
 }
-impl Translation for User {
+impl Translation for User<'_> {
+    fn table_reservation(&self, budget: &Budget<'_>, _: u64, _: u64) -> Checked<u64> {
+        if self.frames.billed_to(budget) {
+            Ok(0)
+        } else {
+            Err(Error::Denied)
+        }
+    }
     fn replace(
         &mut self,
         s: Space,
@@ -191,100 +120,7 @@ impl Translation for User {
         self.install(s, va, self.encode(old)?, self.encode(new)?)
     }
 }
-impl Frames for User {
-    fn zero(&mut self, f: Frame) -> Checked<()> {
-        let p = f.address();
-        if !self.owns(p) {
-            return Err(Error::Denied);
-        }
-        if self.t.load(self.window, ZERO, 12) != Ok(0) {
-            return Err(Error::Busy);
-        }
-        self.t
-            .store(self.window, ZERO, 12, p | RW)
-            .map_err(|_| Error::Invalid)?;
-        invalidate(ZERO);
-        // SAFETY: Private HAL owned solely by Vm. Pool has just leased this
-        // exclusive usable page. There are no user translations until publication.
-        unsafe {
-            core::ptr::write_bytes(ZERO as *mut u8, 0, PAGE as usize);
-        }
-        self.t
-            .store(self.window, ZERO, 12, 0)
-            .expect("reserved zero slot");
-        invalidate(ZERO);
-        Ok(())
-    }
-}
-fn setup(mut t: Tables, state: &'static State) -> Checked<(User, Pool<'static>)> {
-    let spans = &state.spans[..state.info.range_count as usize];
-    let r = spans.iter().max_by_key(|r| r.bytes).ok_or(Error::Quota)?;
-    let end = spans
-        .last()
-        .ok_or(Error::Invalid)?
-        .end()
-        .map_err(|_| Error::Invalid)?;
-    let words = Bitmap::words_for(end)?;
-    let bytes = (words as u64 * 8)
-        .checked_next_multiple_of(PAGE)
-        .ok_or(Error::Invalid)?;
-    if bytes >= r.bytes || bytes > isize::MAX as u64 {
-        return Err(Error::Quota);
-    }
-    let base = r.base.0;
-    let start = base + bytes;
-    for p in (base..start).step_by(4096) {
-        let va = METADATA.checked_add(p - base).ok_or(Error::Invalid)?;
-        t.map(va, p, RW).map_err(|_| Error::Quota)?;
-        invalidate(va);
-    }
-    // Reserve a walk to a non-present leaf before cloning the upper half.
-    t.map(ZERO, 0, 0).map_err(|_| Error::Invalid)?;
-    let mut window = t.root;
-    for shift in [39, 30, 21] {
-        window = t.load(window, ZERO, shift).map_err(|_| Error::Invalid)? & MASK;
-    }
-    // SAFETY: The unique Tables token is consumed exactly once after boot.
-    // This whole aligned, checked usable prefix stays reserved by Bitmap.
-    let slice = unsafe {
-        let ptr = METADATA as *mut u64;
-        ptr.write_bytes(0, words);
-        core::slice::from_raw_parts_mut(ptr, words)
-    };
-    let mut ram = [(0, 0); handoff::MAX * 2];
-    for (row, r) in ram.iter_mut().zip(spans) {
-        *row = (r.base.0, r.bytes);
-    }
-    let bitmap = Bitmap::seed(slice, Frame::from_address(base)?, &ram[..spans.len()])?;
-    if bitmap.remaining() != spans.iter().map(|r| r.bytes / PAGE).sum::<u64>() - bytes / PAGE {
-        return Err(Error::Invalid);
-    }
-    // Reserve one reusable process root. Never copy user entries.
-    let child = t.next().map_err(|_| Error::Quota)?;
-    for index in 256..512u64 {
-        let va = index << 39;
-        let entry = t.load(t.root, va, 39).map_err(|_| Error::Invalid)?;
-        if entry & 4 != 0 {
-            return Err(Error::Denied);
-        }
-        t.store(child, va, 39, entry).map_err(|_| Error::Invalid)?;
-    }
-    Ok((
-        User {
-            #[cfg(feature = "lab")]
-            fault_copy: core::cell::Cell::new(None),
-            child,
-            t,
-            spans,
-            metadata: base..start,
-            window,
-            free: [0; N],
-            count: 0,
-        },
-        Pool::new(bitmap),
-    ))
-}
-impl quartz_core::hal::RevokeTranslation for &mut User {
+impl quartz_core::hal::RevokeTranslation for &mut User<'_> {
     fn invalidate_live(&mut self, space: Space, page: Page, expected: Mapping) {
         // Nonzero old leaf selects only the allocation-free walk. BSP only,
         // PCID disabled, no global user pages. install flushes before reuse.
@@ -293,7 +129,10 @@ impl quartz_core::hal::RevokeTranslation for &mut User {
             .expect("live leaf under exclusive VM lock");
     }
 }
-impl Translation for &mut User {
+impl Translation for &mut User<'_> {
+    fn table_reservation(&self, budget: &Budget<'_>, base: u64, bytes: u64) -> Checked<u64> {
+        (**self).table_reservation(budget, base, bytes)
+    }
     fn replace(
         &mut self,
         s: Space,
@@ -304,12 +143,12 @@ impl Translation for &mut User {
         (**self).replace(s, p, old, new)
     }
 }
-impl Frames for &mut User {
+impl Frames for &mut User<'_> {
     fn zero(&mut self, f: Frame) -> Checked<()> {
         (**self).zero(f)
     }
 }
-impl quartz_core::hal::UserAccess for &mut User {
+impl quartz_core::hal::UserAccess for &mut User<'_> {
     fn verify(&self, s: Space, p: Page, m: Mapping) -> Checked<()> {
         (**self).verify(s, p, m)
     }
@@ -318,7 +157,14 @@ impl quartz_core::hal::UserAccess for &mut User {
     }
 }
 pub fn prove(t: Tables, state: &'static State) -> Result<()> {
-    let (mut user, pool) = setup(t, state).map_err(|_| "user pool")?;
+    let (mut setup, pool) = tables::setup(t, state).map_err(|_| "user pool")?;
+    #[cfg(feature = "lab")]
+    if handoff::fault() == 16 {
+        table_probe(&mut setup, &pool).map_err(|_| "table probe")?;
+        serial::line(format_args!(
+            "[QZ:TABLES] 645 shared quota rollback reclaimed"
+        ));
+    }
     let initial = pool.remaining();
     let b = Budget::new(
         Cost {
@@ -331,6 +177,7 @@ pub fn prove(t: Tables, state: &'static State) -> Result<()> {
         Cost::default(),
     )
     .map_err(|_| "budget")?;
+    let mut user = setup.bind(&pool, &b).map_err(|_| "table owner")?;
     let mut vm = Vm::<_, 4, 4, 8>::new(&pool, &mut user);
     let result = (|| -> Checked<()> {
         let id = vm.create(&b, Rights::MANAGE, 2 * PAGE)?;
@@ -406,7 +253,84 @@ pub fn prove(t: Tables, state: &'static State) -> Result<()> {
     if handoff::stage() >= 4 {
         // SAFETY: Unique private tables after GDT/TSS/IDT install, BSP masked.
         unsafe { crate::traps::ring::install() }.map_err(|_| "ring controls")?;
-        execution::boot(&mut user, &pool, state)?;
+        execution::boot(&mut setup, &pool, state)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lab")]
+fn table_probe(setup: &mut Setup, pool: &Pool<'static>) -> Checked<()> {
+    let initial = pool.remaining();
+    let b = Budget::new(
+        Cost {
+            pages: 1,
+            tables: 646,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )?;
+    let mut user = setup.bind(pool, &b)?;
+    let expired = {
+        let lease = pool.take_zeroed::<1>(&b, &mut user)?;
+        lease.frames()[0]
+    };
+    let data = |frame| {
+        Some(Mapping {
+            frame,
+            access: Access::Read,
+            user: true,
+        })
+    };
+    if user.replace(CHILD, Page::from_address(A)?, None, data(expired)) != Err(Error::Denied)
+        || user.zero(expired) != Err(Error::Denied)
+    {
+        return Err(Error::Invalid);
+    }
+    let lease = pool.take_zeroed::<1>(&b, &mut user)?;
+    let m = data(lease.frames()[0]);
+    for i in 1..=642 {
+        user.replace(CHILD, Page::from_address(i << 21)?, None, m)?;
+    }
+    let adjacent = Page::from_address((1 << 21) + PAGE)?;
+    let table = Frame::from_address(
+        user.hw
+            .t
+            .load(user.hw.child, 0, 39)
+            .map_err(|_| Error::Invalid)?
+            & MASK,
+    )?;
+    if user.replace(CHILD, adjacent, None, data(table)) != Err(Error::Denied)
+        || user.zero(table) != Err(Error::Denied)
+    {
+        return Err(Error::Invalid);
+    }
+    user.replace(CHILD, adjacent, None, m)?;
+    if user.table_count() != 645 || b.used().tables != 645 || pool.remaining() + 646 != initial {
+        return Err(Error::Invalid);
+    }
+    // A separate PML4 slot needs three frames. Only the first fits.
+    let hole = Page::from_address(1 << 39)?;
+    if user.replace(CHILD, hole, None, m) != Err(Error::Quota)
+        || user.hw.t.load(user.hw.child, hole.address(), 39) != Ok(0)
+        || b.used().tables != 645
+        || pool.remaining() + 646 != initial
+    {
+        return Err(Error::Invalid);
+    }
+    for i in 1..=642 {
+        user.replace(CHILD, Page::from_address(i << 21)?, m, None)?;
+    }
+    if user.table_count() != 3 || user.leaf_in(CHILD, adjacent.address()) != Some(user.encode(m)?) {
+        return Err(Error::Stale);
+    }
+    user.replace(CHILD, adjacent, m, None)?;
+    drop(lease);
+    if !user.child_empty()
+        || user.table_count() != 0
+        || b.used() != Cost::default()
+        || pool.remaining() != initial
+    {
+        return Err(Error::Stale);
     }
     Ok(())
 }

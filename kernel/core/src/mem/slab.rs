@@ -1,5 +1,6 @@
 //! Bounded object storage. Only live references can obtain new pins.
-use super::{Budget, Charge, Cost};
+use super::{Allocation, Budget, Charge, Cost, Label};
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use quartz_abi::{Error, Kind};
 
@@ -26,54 +27,131 @@ struct Entry<'a, T> {
     refs: u32,
     pins: u32,
     _charge: Charge<'a>,
+    _usage: Label<'a>,
+}
+
+struct Block<'a, T> {
+    entries: Vec<Option<Entry<'a, T>>>,
+    budget: &'a Budget<'a>,
+    _page: Charge<'a>,
 }
 
 pub struct Slab<'a, T, const N: usize> {
     kind: Kind,
-    entries: [Option<Entry<'a, T>>; N],
+    blocks: Vec<Option<Block<'a, T>>>,
+    live: usize,
 }
 impl<'a, T, const N: usize> Slab<'a, T, N> {
+    const SIZE: usize = core::mem::size_of::<Option<Entry<'a, T>>>();
+    const WIDTH: usize = if Self::SIZE > 4096 {
+        1
+    } else {
+        4096 / Self::SIZE
+    };
     pub fn new(kind: Kind) -> Self {
         Self {
             kind,
-            entries: core::array::from_fn(|_| None),
+            blocks: Vec::new(),
+            live: 0,
         }
     }
-    pub fn insert(&mut self, budget: &'a Budget<'_>, value: T) -> Result<ObjectId, Error> {
-        let slot = self
-            .entries
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::Quota)?;
-        // Conservatively charge a whole table page even for a partial entry.
+    pub fn insert(&mut self, budget: &'a Budget<'a>, value: T) -> Result<ObjectId, Error> {
+        if self.live >= N {
+            return Err(Error::Quota);
+        }
         let charge = budget.charge(Cost {
             objects: 1,
-            tables: core::mem::size_of::<Option<Entry<'_, T>>>().div_ceil(4096) as u64,
             ..Cost::default()
         })?;
-        // Global ticket prevents same-kind cross-slab aliasing. Exhaustion is permanent.
+        let slot = self.blocks.iter().enumerate().find_map(|(i, page)| {
+            let block = page.as_ref()?;
+            if !core::ptr::eq(budget, block.budget) {
+                return None;
+            }
+            let offset = block.entries.iter().position(Option::is_none)?;
+            Some(i * Self::WIDTH + offset)
+        });
         let generation = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |g| g.checked_add(1))
             .map_err(|_| Error::Quota)?;
-        self.entries[slot] = Some(Entry {
+        let payload = core::mem::size_of::<T>() as u64;
+        let usage = budget.label(
+            Allocation::Object(self.kind),
+            payload,
+            Self::SIZE as u64 - payload,
+        )?;
+        let slot = match slot {
+            Some(slot) => slot,
+            None => {
+                let page = budget.charge(Cost {
+                    tables: Self::SIZE.div_ceil(4096) as u64,
+                    ..Cost::default()
+                })?;
+                let mut entries = Vec::new();
+                let len = Self::WIDTH.min(N);
+                entries.try_reserve_exact(len).map_err(|_| Error::Quota)?;
+                entries.resize_with(len, || None);
+                let block = Block {
+                    entries,
+                    budget,
+                    _page: page,
+                };
+                let i = self
+                    .blocks
+                    .iter()
+                    .position(Option::is_none)
+                    .unwrap_or(self.blocks.len());
+                if i == self.blocks.len() {
+                    self.blocks.try_reserve(1).map_err(|_| Error::Quota)?;
+                    self.blocks.push(None);
+                }
+                self.blocks[i] = Some(block);
+                i * Self::WIDTH
+            }
+        };
+        let target = self.at_mut(slot).expect("reserved entry");
+        *target = Some(Entry {
             value,
             generation,
             refs: 1,
             pins: 0,
             _charge: charge,
+            _usage: usage,
         });
+        self.live += 1;
         Ok(ObjectId {
             slot,
             generation,
             kind: self.kind,
         })
     }
+    fn at_mut(&mut self, slot: usize) -> Option<&mut Option<Entry<'a, T>>> {
+        self.blocks
+            .get_mut(slot / Self::WIDTH)?
+            .as_mut()?
+            .entries
+            .get_mut(slot % Self::WIDTH)
+    }
+    fn remove(&mut self, slot: usize) {
+        let page = &mut self.blocks[slot / Self::WIDTH];
+        let entries = &mut page.as_mut().expect("live page").entries;
+        entries[slot % Self::WIDTH] = None;
+        self.live -= 1;
+        if entries.iter().all(Option::is_none) {
+            *page = None;
+        }
+        if self.live == 0 {
+            self.blocks = Vec::new();
+        }
+    }
     fn entry(&self, id: ObjectId) -> Result<&Entry<'a, T>, Error> {
         if id.kind != self.kind {
             return Err(Error::Denied);
         }
-        self.entries
-            .get(id.slot)
+        self.blocks
+            .get(id.slot / Self::WIDTH)
+            .and_then(Option::as_ref)
+            .and_then(|b| b.entries.get(id.slot % Self::WIDTH))
             .and_then(Option::as_ref)
             .filter(|e| e.generation == id.generation)
             .ok_or(Error::Stale)
@@ -90,7 +168,9 @@ impl<'a, T, const N: usize> Slab<'a, T, N> {
     }
     fn live(&mut self, id: ObjectId) -> Result<&mut Entry<'a, T>, Error> {
         self.get(id, self.kind)?;
-        self.entries[id.slot].as_mut().ok_or(Error::Stale)
+        self.at_mut(id.slot)
+            .and_then(Option::as_mut)
+            .ok_or(Error::Stale)
     }
     pub fn retain(&mut self, id: ObjectId) -> Result<(), Error> {
         let e = self.live(id)?;
@@ -109,7 +189,7 @@ impl<'a, T, const N: usize> Slab<'a, T, N> {
         let e = self.live(id)?;
         e.refs -= 1;
         if e.refs == 0 && e.pins == 0 {
-            self.entries[id.slot] = None;
+            self.remove(id.slot);
         }
         Ok(())
     }
@@ -118,7 +198,7 @@ impl<'a, T, const N: usize> Slab<'a, T, N> {
         if let Err(err) = self.entry(id) {
             return Err((err, pin));
         }
-        let Some(e) = self.entries[id.slot].as_mut() else {
+        let Some(e) = self.at_mut(id.slot).and_then(Option::as_mut) else {
             return Err((Error::Stale, pin));
         };
         if e.pins == 0 {
@@ -126,7 +206,7 @@ impl<'a, T, const N: usize> Slab<'a, T, N> {
         }
         e.pins -= 1;
         if e.refs == 0 && e.pins == 0 {
-            self.entries[id.slot] = None;
+            self.remove(id.slot);
         }
         Ok(())
     }

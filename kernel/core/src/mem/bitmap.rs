@@ -69,6 +69,18 @@ impl<'a> Bitmap<'a> {
             remaining,
         })
     }
+    pub(super) fn plane_words(&self) -> usize {
+        self.free.len()
+    }
+    pub(super) fn allocated(&self, frame: Frame) -> bool {
+        let Ok(i) = usize::try_from(frame.index() / 64) else {
+            return false;
+        };
+        let mask = 1u64 << (frame.index() % 64);
+        self.eligible
+            .get(i)
+            .is_some_and(|bits| bits & !self.free[i] & mask != 0)
+    }
     pub fn remaining(&self) -> u64 {
         self.remaining
     }

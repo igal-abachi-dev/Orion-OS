@@ -39,10 +39,20 @@ impl Write for Port {
     }
 }
 
-pub fn line(args: core::fmt::Arguments<'_>) {
+fn identity() -> [u8; 64] {
     // SAFETY: The linker supplies an immutable, fully initialized 64-byte
     // field in the kernel R segment. Host stamping finishes before launch.
-    let tag = unsafe { core::ptr::read_volatile(&raw const super::RUN) };
+    unsafe { core::ptr::read_volatile(&raw const super::RUN) }
+}
+
+#[cfg(feature = "lab")]
+pub(crate) fn build_id() -> Option<u64> {
+    let tag = identity();
+    u64::from_str_radix(core::str::from_utf8(&tag[40..56]).ok()?, 16).ok()
+}
+
+pub fn line(args: core::fmt::Arguments<'_>) {
+    let tag = identity();
     let n = tag.iter().position(|b| *b == 0).unwrap_or(tag.len());
     let id = core::str::from_utf8(&tag[..n]).unwrap_or("invalid");
     let build = core::str::from_utf8(&tag[40..56])

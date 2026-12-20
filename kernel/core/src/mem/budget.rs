@@ -1,5 +1,6 @@
 use super::Bitmap;
 use crate::hal::{Frame, Frames};
+use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use quartz_abi::Error;
 
@@ -27,24 +28,59 @@ impl Cost {
             pages, tables, objects, slots, pinned, queued, threads, cpu_ns
         ))
     }
+    fn excess(self, floor: Self) -> Self {
+        macro_rules! delta{($($field:ident),*)=>{Self{$($field:self.$field.saturating_sub(floor.$field)),*}}}
+        delta!(
+            pages, tables, objects, slots, pinned, queued, threads, cpu_ns
+        )
+    }
+    fn pressure(self, limit: Self, high: bool) -> bool {
+        let over = |used: u64, max: u64| {
+            max != 0
+                && if high {
+                    u128::from(used) * 5 > u128::from(max) * 3
+                } else {
+                    u128::from(used) * 5 >= u128::from(max) * 4
+                }
+        };
+        over(self.pages, limit.pages)
+            || over(self.tables, limit.tables)
+            || over(self.slots, limit.slots)
+            || over(self.objects, limit.objects)
+            || over(self.pinned, limit.pinned)
+            || over(self.queued, limit.queued)
+            || over(self.threads, limit.threads)
+    }
 }
 
-/// Single-kernel-lock accounting. Each child holds its entire limit against
-/// the parent. The parent cannot disappear while descendants retain charges.
+mod accounting;
+pub use accounting::{Allocation, Usage};
+pub(crate) use accounting::{Label, MappingCharge};
+
+/// Under the kernel lock each parent holds max(guarantee, actual) per
+/// resource. Debit ancestors first so refusal never changes a descendant.
 pub struct Budget<'p> {
     limit: Cost,
     used: Cell<Cost>,
-    _parent: Option<Charge<'p>>,
+    reservation: Option<Charge<'p>>,
+    depth: u8,
+    high: Cell<bool>,
+    changed: Cell<bool>,
+    stats: [Cell<Usage>; accounting::KINDS],
 }
 #[must_use]
 pub struct Charge<'a> {
-    used: &'a Cell<Cost>,
+    owner: &'a Budget<'a>,
     cost: Cost,
+}
+impl Charge<'_> {
+    pub(crate) fn billed_to(&self, budget: &Budget<'_>) -> bool {
+        core::ptr::eq(self.owner, budget)
+    }
 }
 impl Drop for Charge<'_> {
     fn drop(&mut self) {
-        self.used
-            .set(self.used.get().subtract(self.cost).expect("live charge"));
+        self.owner.refund(self.cost);
     }
 }
 impl Budget<'static> {
@@ -52,7 +88,11 @@ impl Budget<'static> {
         Ok(Self {
             limit: limit.subtract(reserve)?,
             used: Cell::default(),
-            _parent: None,
+            reservation: None,
+            depth: 0,
+            high: Cell::new(false),
+            changed: Cell::new(false),
+            stats: Default::default(),
         })
     }
 }
@@ -63,19 +103,68 @@ impl Budget<'_> {
     pub fn available(&self) -> Cost {
         self.limit.subtract(self.used()).expect("budget invariant")
     }
+    fn commit(&self, next: Cost) {
+        self.used.set(next);
+        let pressure = next.pressure(self.limit, self.high.get());
+        if self.high.replace(pressure) != pressure {
+            self.changed.set(true);
+        }
+    }
+    /// Edge notifications coalesce. Consumers always re-read the latest level.
+    pub fn take_pressure_change(&self) -> Option<bool> {
+        self.changed.replace(false).then(|| self.high.get())
+    }
+    pub fn under_pressure(&self) -> bool {
+        self.high.get()
+    }
+    fn debit(&self, cost: Cost) -> Result<(), Error> {
+        let next = self.limit.subtract(self.available().subtract(cost)?)?;
+        if let Some(r) = &self.reservation {
+            let extra = next.excess(r.cost).subtract(self.used().excess(r.cost))?;
+            if extra != Cost::default() {
+                r.owner.debit(extra)?;
+            }
+        }
+        self.commit(next);
+        Ok(())
+    }
+    fn refund(&self, cost: Cost) {
+        if cost == Cost::default() {
+            return;
+        }
+        let next = self.used().subtract(cost).expect("live charge");
+        if let Some(r) = &self.reservation {
+            let extra = self
+                .used()
+                .excess(r.cost)
+                .subtract(next.excess(r.cost))
+                .expect("monotone refund");
+            r.owner.refund(extra);
+        }
+        self.commit(next);
+    }
     pub fn charge(&self, cost: Cost) -> Result<Charge<'_>, Error> {
-        let remaining = self.available().subtract(cost)?;
-        self.used.set(self.limit.subtract(remaining)?);
-        Ok(Charge {
-            used: &self.used,
-            cost,
-        })
+        self.debit(cost)?;
+        Ok(Charge { owner: self, cost })
     }
     pub fn child(&self, limit: Cost) -> Result<Budget<'_>, Error> {
+        self.child_with_limits(limit, limit)
+    }
+    pub fn child_with_limits(&self, guarantee: Cost, maximum: Cost) -> Result<Budget<'_>, Error> {
+        maximum.subtract(guarantee)?;
+        self.limit.subtract(maximum)?;
+        // Bound stack use for propagation while on the single BSP stack.
+        if self.depth >= 16 {
+            return Err(Error::Quota);
+        }
         Ok(Budget {
-            limit,
+            limit: maximum,
             used: Cell::default(),
-            _parent: Some(self.charge(limit)?),
+            reservation: Some(self.charge(guarantee)?),
+            depth: self.depth + 1,
+            high: Cell::new(false),
+            changed: Cell::new(false),
+            stats: Default::default(),
         })
     }
 }
@@ -86,11 +175,151 @@ pub struct Pool<'b> {
     reserve: u64,
     bitmap: RefCell<Bitmap<'b>>,
 }
+
+/// A single VMO lease over independently allocated physical frames.
+pub(crate) struct Backing<'a, 'b> {
+    pool: &'a Pool<'b>,
+    pub frames: Vec<Frame>,
+    _charge: Charge<'a>,
+    _usage: Label<'a>,
+}
+impl Drop for Backing<'_, '_> {
+    fn drop(&mut self) {
+        self.pool.rollback(&self.frames);
+    }
+}
+impl<'b> Pool<'b> {
+    pub(crate) fn backing<'a>(
+        &'a self,
+        b: &'a Budget<'_>,
+        count: u64,
+        hal: &mut impl Frames,
+    ) -> Result<Backing<'a, 'b>, Error> {
+        if count == 0 || count > self.remaining().saturating_sub(self.reserve) {
+            return Err(Error::Quota);
+        }
+        let storage = count
+            .checked_mul(size_of::<Frame>() as u64)
+            .ok_or(Error::Quota)?;
+        let charge = b.charge(Cost {
+            pages: count,
+            tables: storage.div_ceil(4096),
+            ..Cost::default()
+        })?;
+        let mut pages = Backing {
+            pool: self,
+            frames: Vec::new(),
+            _charge: charge,
+            _usage: b.label(
+                Allocation::Data,
+                count.checked_mul(4096).ok_or(Error::Quota)?,
+                storage,
+            )?,
+        };
+        pages
+            .frames
+            .try_reserve_exact(usize::try_from(count).map_err(|_| Error::Quota)?)
+            .map_err(|_| Error::Quota)?;
+        for _ in 0..count {
+            let frame = self.bitmap.borrow_mut().allocate()?;
+            pages.frames.push(frame);
+        }
+        // Complete the reservation before any reentrant HAL callback.
+        for &frame in &pages.frames {
+            hal.zero(frame)?;
+        }
+        Ok(pages)
+    }
+}
+
+/// One ownership bit per physical frame. Detach and invalidate each table
+/// before release. Losing the owner must never recycle a live hardware page.
+#[must_use]
+pub struct TableFrames<'a, 'b> {
+    pool: &'a Pool<'b>,
+    budget: &'a Budget<'a>,
+    owned: &'a mut [u64],
+    count: usize,
+}
+impl<'a, 'b> TableFrames<'a, 'b> {
+    pub fn new(
+        pool: &'a Pool<'b>,
+        budget: &'a Budget<'a>,
+        owned: &'a mut [u64],
+    ) -> Result<Self, Error> {
+        if owned.len() < pool.bitmap.borrow().plane_words() || owned.iter().any(|w| *w != 0) {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            pool,
+            budget,
+            owned,
+            count: 0,
+        })
+    }
+    pub fn billed_to(&self, budget: &Budget<'_>) -> bool {
+        core::ptr::eq(self.budget, budget)
+    }
+    pub fn count(&self) -> usize {
+        self.count
+    }
+    fn bit(f: Frame) -> (usize, u64) {
+        ((f.index() / 64) as usize, 1 << (f.index() % 64))
+    }
+    pub fn contains(&self, f: Frame) -> bool {
+        let (i, mask) = Self::bit(f);
+        self.owned.get(i).is_some_and(|w| w & mask != 0)
+    }
+    /// A usable span alone cannot establish ownership. Exclude free frames,
+    /// bitmap storage, holes and live tables before installing user PTEs.
+    pub fn is_data(&self, f: Frame) -> bool {
+        self.pool.bitmap.borrow().allocated(f) && !self.contains(f)
+    }
+    fn cost() -> Cost {
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        }
+    }
+    pub fn take(&mut self, zero: impl FnOnce(Frame) -> Result<(), Error>) -> Result<Frame, Error> {
+        if self.pool.remaining() <= self.pool.reserve {
+            return Err(Error::Quota);
+        }
+        let mut charge = self.budget.charge(Self::cost())?;
+        let label = self.budget.label(Allocation::Table, 4096, 0)?;
+        let frame = self.pool.bitmap.borrow_mut().allocate()?;
+        if let Err(e) = zero(frame) {
+            self.pool.rollback(&[frame]);
+            return Err(e);
+        }
+        let (i, mask) = Self::bit(frame);
+        assert_eq!(self.owned[i] & mask, 0);
+        self.owned[i] |= mask;
+        self.count += 1;
+        // Transfer the debit to the membership bit until explicit release.
+        charge.cost = Cost::default();
+        core::mem::forget(label);
+        Ok(frame)
+    }
+    pub fn release(&mut self, frame: Frame) -> Result<(), Error> {
+        if !self.contains(frame) {
+            return Err(Error::Denied);
+        }
+        let (i, mask) = Self::bit(frame);
+        self.owned[i] &= !mask;
+        self.count -= 1;
+        self.pool.rollback(&[frame]);
+        self.budget.refund(Self::cost());
+        self.budget.release_table();
+        Ok(())
+    }
+}
 #[must_use]
 pub struct Pages<'a, 'b, const N: usize> {
     pool: &'a Pool<'b>,
     frames: [Frame; N],
     _charge: Charge<'a>,
+    _label: Label<'a>,
 }
 impl<const N: usize> Pages<'_, '_, N> {
     pub fn frames(&self) -> &[Frame; N] {
@@ -133,6 +362,11 @@ impl<'b> Pool<'b> {
             return Err(Error::Quota);
         }
         let charge = budget.charge(Cost::pages(N as u64))?;
+        let label = budget.label(
+            Allocation::Data,
+            (N as u64).checked_mul(4096).ok_or(Error::Quota)?,
+            0,
+        )?;
         let mut frames = [Frame::from_address(0)?; N];
         for i in 0..N {
             let next = self.bitmap.borrow_mut().allocate();
@@ -154,6 +388,7 @@ impl<'b> Pool<'b> {
             pool: self,
             frames,
             _charge: charge,
+            _label: label,
         })
     }
     pub fn release<const N: usize>(&self, pages: Pages<'_, 'b, N>) -> Result<(), Error> {

@@ -17,7 +17,7 @@ pub struct Reply {
 }
 #[derive(Default)]
 pub struct Calls {
-    maps: [Option<MappingLease>; 8],
+    maps: alloc::vec::Vec<Option<MappingLease>>,
     #[cfg(feature = "lab-log")]
     logged: bool,
     #[cfg(feature = "lab")]
@@ -182,13 +182,9 @@ impl Calls {
                 }
                 let vm = &mut caps.store_mut().vm;
                 if op == Op::VmMap {
-                    let slot = self
-                        .maps
-                        .iter_mut()
-                        .find(|s| s.is_none())
-                        .ok_or(Error::Quota)?;
+                    let slot = crate::mem::vacant(&mut self.maps, usize::MAX)?;
                     vm.map(g, y, z, n, access()?)?;
-                    *slot = Some(MappingLease {
+                    self.maps[slot] = Some(MappingLease {
                         authority: [space, object],
                         grant: g,
                         base: y,
@@ -203,7 +199,8 @@ impl Calls {
                         .iter_mut()
                         .find(|m| {
                             m.is_some_and(|m| {
-                                m.base == y
+                                m.grant.space() == s
+                                    && m.base == y
                                     && m.bytes == n
                                     && m.authority[1].object == object.object
                             })

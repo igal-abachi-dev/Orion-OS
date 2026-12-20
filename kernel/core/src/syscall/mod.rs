@@ -26,14 +26,16 @@ pub const BOOT: u64 = 0x800000;
 pub const TLS: u64 = BOOT + PAGE;
 pub const STACK: u64 = 0x7000_0000;
 pub const STACK_BYTES: u64 = 16 * PAGE;
-pub type Memory<'a, H> = Vm<'a, 'static, H, 18, 16, 112>;
+// Small const limits remain available for exhaustion fixtures.
+const GROW: usize = usize::MAX;
+pub type Memory<'a, H> = Vm<'a, 'static, H, GROW, GROW, GROW>;
 
 pub struct Inventory<'a, H: Platform> {
-    pub budget: Slab<'a, &'a Budget<'a>, 1>,
-    pub space: Slab<'a, Space, 1>,
-    pub processes: Slab<'a, bool, 2>,
-    pub threads: Slab<'a, ObjectId, 1>,
-    pub replies: Slab<'a, ObjectId, 1>,
+    pub budget: Slab<'a, &'a Budget<'a>, GROW>,
+    pub space: Slab<'a, Space, GROW>,
+    pub processes: Slab<'a, bool, GROW>,
+    pub threads: Slab<'a, ObjectId, GROW>,
+    pub replies: Slab<'a, ObjectId, GROW>,
     pub factory: Slab<'a, (), 1>,
     pub debug: Slab<'a, (), 1>,
     pub vm: Memory<'a, H>,
@@ -66,7 +68,8 @@ impl<H: Platform> References for Inventory<'_, H> {
         }
     }
 }
-pub type Caps<'a, H> = CSpaces<'a, Inventory<'a, H>, 2, 12>;
+// Partition the v0 slot word until revocation has independent lineage.
+pub type Caps<'a, H> = CSpaces<'a, Inventory<'a, H>, 65536, 65536>;
 
 impl<'a, H: Platform> Inventory<'a, H> {
     pub fn new(vm: Memory<'a, H>) -> Self {

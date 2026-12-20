@@ -2,7 +2,7 @@ use super::Aliases;
 mod copy;
 use crate::{
     hal::{Access, Frames, Mapping, PAGE_BYTES as PAGE, Page, Space, Translation},
-    mem::{Budget, Charge, Cost, ObjectId, Pages, Pin, Pool, Slab},
+    mem::{Backing, Budget, Charge, Cost, MappingCharge, ObjectId, Pin, Pool, Slab},
 };
 pub use copy::CopyWindow;
 use quartz_abi::{Error, Kind, Rights};
@@ -15,6 +15,9 @@ pub struct MapGrant {
     rights: Rights,
 }
 impl MapGrant {
+    pub(crate) fn space(self) -> Space {
+        self.space
+    }
     pub fn new(
         space: Space,
         space_rights: Rights,
@@ -42,7 +45,7 @@ impl MapGrant {
 struct Object<'a, 'b, const P: usize> {
     budget: &'a Budget<'a>,
     sealed: core::cell::Cell<bool>,
-    frames: [Option<Pages<'a, 'b, 1>>; P],
+    backing: Backing<'a, 'b>,
     bytes: u64,
 }
 struct Region<'a> {
@@ -55,6 +58,7 @@ struct Region<'a> {
     ceiling: Access,
     pin: Pin,
     _charge: Charge<'a>,
+    _storage: MappingCharge<'a>,
 }
 impl Region<'_> {
     fn page(&self, i: u64) -> Page {
@@ -66,7 +70,7 @@ impl Region<'_> {
 pub struct Vm<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize> {
     pool: &'a Pool<'b>,
     objects: Slab<'a, Object<'a, 'b, P>, O>,
-    regions: [Option<Region<'a>>; M],
+    regions: alloc::vec::Vec<Option<Region<'a>>>,
     aliases: Aliases<M>,
     hal: H,
 }
@@ -78,7 +82,7 @@ impl<'a, 'b, H: Translation + Frames, const O: usize, const P: usize, const M: u
             pool,
             hal,
             objects: Slab::new(Kind::Vmo),
-            regions: core::array::from_fn(|_| None),
+            regions: alloc::vec::Vec::new(),
             aliases: Aliases::new(),
         }
     }
@@ -96,15 +100,12 @@ impl<'a, 'b, H: Translation + Frames, const O: usize, const P: usize, const M: u
         if bytes / PAGE > P as u64 {
             return Err(Error::Quota);
         }
-        let mut o = Object {
+        let o = Object {
             budget,
             sealed: core::cell::Cell::new(false),
-            frames: core::array::from_fn(|_| None),
+            backing: self.pool.backing(budget, bytes / PAGE, &mut self.hal)?,
             bytes,
         };
-        for f in &mut o.frames[..(bytes / PAGE) as usize] {
-            *f = Some(self.pool.take_zeroed(budget, &mut self.hal)?);
-        }
         self.objects.insert(budget, o)
     }
 }
@@ -116,8 +117,8 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         if obj.sealed.get() {
             return Err(Error::Busy);
         }
-        for lease in obj.frames.iter().flatten() {
-            let (writes, _, dma) = self.aliases.counts(lease.frames()[0]);
+        for &frame in &obj.backing.frames {
+            let (writes, _, dma) = self.aliases.counts(frame);
             if writes != 0 || dma != 0 {
                 return Err(Error::Busy);
             }
@@ -171,14 +172,13 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         {
             return Err(Error::Invalid);
         }
-        let slot = self
-            .regions
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::Quota)?;
+        let storage_bytes = size_of::<Option<Region<'_>>>() as u64
+            + (bytes / PAGE) * size_of::<Option<super::Alias>>() as u64;
+        let storage = obj.budget.mapping(storage_bytes)?;
+        let slot = crate::mem::vacant(&mut self.regions, M)?;
         // Bound page-table pressure even for sparsely scattered single-page maps.
         let charge = obj.budget.charge(Cost {
-            tables: crate::mem::table_pages(base, bytes)?,
+            tables: self.hal.table_reservation(obj.budget, base, bytes)?,
             ..Cost::default()
         })?;
         let r = Region {
@@ -191,6 +191,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
             ceiling: access,
             pin: self.objects.pin(g.id)?,
             _charge: charge,
+            _storage: storage,
         };
         for i in 0..bytes / PAGE {
             if let Err(e) = self.restore(&r, i) {
@@ -208,10 +209,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     }
     fn restore(&mut self, r: &Region<'_>, i: u64) -> Result<(), Error> {
         let o = self.objects.pinned(&r.pin)?;
-        let frame = o.frames[(r.offset / PAGE + i) as usize]
-            .as_ref()
-            .ok_or(Error::Stale)?
-            .frames()[0];
+        let frame = o.backing.frames[(r.offset / PAGE + i) as usize];
         self.aliases.map_with_ceiling(
             &mut self.hal,
             r.space,
@@ -283,7 +281,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     where
         H: crate::hal::RevokeTranslation,
     {
-        for k in 0..M {
+        for k in 0..self.regions.len() {
             if self.regions[k].as_ref().is_some_and(|r| r.space == space) {
                 self.retire(k);
             }
@@ -304,7 +302,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     }
     /// Called only after stopping all threads in this address space.
     pub fn clear_space(&mut self, space: Space) -> Result<(), Error> {
-        for i in 0..M {
+        for i in 0..self.regions.len() {
             if self.regions[i].as_ref().is_some_and(|r| r.space == space) {
                 self.remove(i)?;
             }
@@ -329,7 +327,7 @@ impl<H: Translation, const O: usize, const P: usize, const M: usize> Drop
     for Vm<'_, '_, H, O, P, M>
 {
     fn drop(&mut self) {
-        for i in 0..M {
+        for i in 0..self.regions.len() {
             if self.regions[i].is_some() {
                 self.remove(i).expect("invalidate before releasing frames");
             }

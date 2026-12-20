@@ -1,6 +1,7 @@
 //! All CPU and device aliases in one bounded, BSP-serialized ledger.
 //! Counts are derived from live records to avoid a second, fallible index.
 use crate::hal::{Access, Frame, Mapping, Page, Space, Translation};
+use alloc::vec::Vec;
 use quartz_abi::Error;
 
 #[derive(Clone, Copy)]
@@ -10,8 +11,8 @@ struct Alias {
     ceiling: Access,
 }
 pub struct Aliases<const N: usize> {
-    cpu: [Option<Alias>; N],
-    dma: [Option<Frame>; N],
+    cpu: Vec<Option<Alias>>,
+    dma: Vec<Option<Frame>>,
 }
 impl<const N: usize> Default for Aliases<N> {
     fn default() -> Self {
@@ -21,8 +22,8 @@ impl<const N: usize> Default for Aliases<N> {
 impl<const N: usize> Aliases<N> {
     pub const fn new() -> Self {
         Self {
-            cpu: [None; N],
-            dma: [None; N],
+            cpu: Vec::new(),
+            dma: Vec::new(),
         }
     }
     /// Writable CPU, executable CPU and device-write counts.
@@ -54,11 +55,8 @@ impl<const N: usize> Aliases<N> {
         if self.counts(f).1 != 0 {
             return Err(Error::Denied);
         }
-        *self
-            .dma
-            .iter_mut()
-            .find(|s| s.is_none())
-            .ok_or(Error::Quota)? = Some(f);
+        let slot = crate::mem::vacant(&mut self.dma, N)?;
+        self.dma[slot] = Some(f);
         Ok(())
     }
     /// Called by the lease owner only after the device has been fenced.
@@ -103,13 +101,9 @@ impl<const N: usize> Aliases<N> {
             return Err(Error::Busy);
         }
         self.check(m)?;
-        let slot = self
-            .cpu
-            .iter_mut()
-            .find(|v| v.is_none())
-            .ok_or(Error::Quota)?;
+        let slot = crate::mem::vacant(&mut self.cpu, N)?;
         h.replace(s, p, None, Some(m))?;
-        *slot = Some(Alias {
+        self.cpu[slot] = Some(Alias {
             key: (s, p),
             mapping: m,
             ceiling,

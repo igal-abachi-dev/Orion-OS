@@ -42,6 +42,7 @@ fn exact_trace(data: &str, e: &Expectation, build: &str) -> bool {
             return false;
         };
         let isolation_record = marker.starts_with("[QZ:DEATH]")
+            || marker.starts_with("[QZ:PANIC]")
             || marker.starts_with("[QZ:HEARTBEAT]")
             || marker.starts_with("[QZ:DISPATCH]")
             || marker == "[QZ:USER]";
@@ -224,8 +225,8 @@ fn check(
     variant: u8,
     previous: &mut Option<LayoutSample>,
 ) -> Result<(), String> {
-    let bare = matches!(case, "USER-D2" | "USER-F3" | "USER-F4") && variant == 9;
-    let negative = variant != 0 && !bare && !matches!(case, "USER-E6" | "USER-F10");
+    let bare = matches!(case, "USER-D2" | "USER-F3" | "USER-F4" | "OPS-A4") && variant == 9;
+    let negative = variant != 0 && !bare && !matches!(case, "USER-E6" | "USER-F10" | "USER-E1");
     let isolation = !bare && !case.starts_with("BOOT-");
     let out = root.join("out/runs");
     let run = RunRoot::create(&out, case)?;
@@ -242,6 +243,7 @@ fn check(
         for needle in [
             "[QZ:DISPATCH]",
             "load fault injection",
+            "missing denial trace",
             "[QZ:CHILD]",
             "[QZ:USER]",
         ] {
@@ -251,6 +253,14 @@ fn check(
         }
     }
     let build = crate::hashing::sha256_hex(&elf);
+    if case == "OPS-A4"
+        && bare
+        && ["injected failure", "[QZ:PANIC] file="]
+            .iter()
+            .any(|s| elf.windows(s.len()).any(|w| w == s.as_bytes()))
+    {
+        return Err("lab panic detail in bare image".into());
+    }
     let repeat = previous.is_some();
     // E6 compares byte-identical media. The host still creates a fresh
     // serial log, vars copy, run directory and evidence record per boot.
@@ -263,9 +273,15 @@ fn check(
     elf[off + 48..off + 64].copy_from_slice(&build.as_bytes()[..16]);
     if bare {
         elf[off + 70] = 9;
-        stamp_fault(&mut elf, 2);
+        stamp_fault(&mut elf, if case == "OPS-A4" { 17 } else { 2 });
     }
-    let (drive, expectation) = if isolation {
+    let (drive, expectation) = if case == "OPS-A4" && !bare {
+        stamp_fault(&mut elf, 17);
+        let mut e = quartz_expectation(&stamp_id, &["[QZ:ENTRY]"]);
+        e.fault = Some("[QZ:PANIC] file=lib.rs line=".into());
+        e.panic_patterns.push("[QZ:BOOT]".into());
+        (image::live::package(root, &run, &elf, true)?, e)
+    } else if isolation {
         let stage = match case {
             "USER-F8" | "MEM-C2" => 1,
             "MEM-C3" => 2,
@@ -276,7 +292,7 @@ fn check(
             "USER-C3" => 7,
             "USER-C4" => 8,
             "USER-F4" | "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6"
-            | "USER-F10" | "USER-E7" | "USER-C5" => 9,
+            | "USER-E1" | "USER-F10" | "USER-E7" | "USER-C5" => 9,
             _ => return Err("unknown isolation stage".into()),
         };
         elf[off + 70] = stage;
@@ -305,6 +321,10 @@ fn check(
             .extend(["[QZ:HALT]".into(), "[QZ:FAULT]".into()]);
         if case == "USER-E6" {
             e.markers.insert(2, "[QZ:KASLR] tag=".into());
+        }
+        if case == "USER-E1" {
+            e.markers
+                .push("[QZ:TABLES] 645 shared quota rollback reclaimed".into());
         }
         if stage >= 2 {
             e.markers
@@ -500,7 +520,20 @@ fn check(
                         .ok_or_else(|| BootError::GuestEvent("invalid CPU sample".into()))?,
                 );
             }
-            if !exact_trace(&serial, &plan.expectation, &build[..16]) {
+            let mut expected = plan.expectation.clone();
+            if case == "OPS-A4" && !bare {
+                let src = std::fs::read_to_string(root.join("kernel/hal/x86_64/src/lib.rs"))
+                    .map_err(|e| BootError::Setup(e.to_string()))?;
+                let line = src
+                    .lines()
+                    .position(|l| l.contains("panic!(\"injected failure\")"))
+                    .ok_or_else(|| BootError::GuestEvent("no panic probe".into()))?
+                    + 1;
+                expected.markers.push(format!(
+                    "[QZ:PANIC] file=lib.rs line={line} reason=injected"
+                ));
+            }
+            if !exact_trace(&serial, &expected, &build[..16]) {
                 return Err(BootError::GuestEvent(
                     "unexpected boot sequence or build identity".into(),
                 ));
@@ -553,7 +586,10 @@ fn check(
         mode: Mode::Qemu,
         assertions: vec![Assertion {
             name: match (case, negative) {
+                ("USER-E1", _) => "frame-backed-tables",
                 ("USER-F8", _) => "nested-ist",
+                ("OPS-A4", _) if bare => "bare-no-panic-detail",
+                ("OPS-A4", _) => "lab-panic-location",
                 ("USER-F10", _) => plan.x86_model.name(),
                 ("USER-E7", _) => "cpu-domain-controls",
                 ("USER-E6", _) if !repeat => "kernel-layout-baseline",
@@ -624,7 +660,9 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         return Outcome::Blocked(e);
     }
     let variants: &[u8] = match case {
+        "OPS-A4" => &[17, 9],
         "USER-E6" => &[10, 10],
+        "USER-E1" => &[16],
         "USER-F8" => &[12],
         "USER-F10" => &[13, 14, 15],
         "USER-E7" => &[11],

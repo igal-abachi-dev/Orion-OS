@@ -49,6 +49,18 @@ pub trait Frames {
 }
 
 pub trait Translation {
+    /// Fallback for platforms without a frame-backed table allocator.
+    /// A platform billing actual growth must verify the owner before
+    /// waiving this per-region reservation.
+    fn table_reservation(
+        &self,
+        _budget: &crate::mem::Budget<'_>,
+        base: u64,
+        bytes: u64,
+    ) -> Result<u64, Error> {
+        crate::mem::table_pages(base, bytes)
+    }
+
     /// Atomically compare the current translation with old, replace it with
     /// new and finish invalidation before returning. On failure both the
     /// translation and the allocation ledger must be unchanged.

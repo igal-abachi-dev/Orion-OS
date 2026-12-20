@@ -9,7 +9,7 @@ use quartz_core::{
     syscall::Platform,
 };
 
-pub(crate) fn enter(vm: &Memory<'_>, space: Space, f: &mut ring::Frame) -> Result<u64, Error> {
+pub(crate) fn enter(vm: &Memory<'_, '_>, space: Space, f: &mut ring::Frame) -> Result<u64, Error> {
     if !f.valid() {
         return Err(Error::Invalid);
     }

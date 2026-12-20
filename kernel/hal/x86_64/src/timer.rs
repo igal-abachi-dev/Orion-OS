@@ -8,6 +8,11 @@ type Result<T> = core::result::Result<T, &'static str>;
 static TICKS: AtomicU32 = AtomicU32::new(0);
 static DELAY: AtomicU32 = AtomicU32::new(0);
 
+// Monotonic interrupt count. Before IPC-A2 the calibration ends at tick 3.
+pub(crate) fn trace_tick() -> u64 {
+    u64::from(TICKS.load(Ordering::Relaxed))
+}
+
 #[repr(u32)]
 enum Input {
     Base = 0x1b,

@@ -1,6 +1,7 @@
 //! Per-process capability slots. The caller index comes from the running
 //! thread. Never accept it from an untrusted argument register.
-use crate::mem::{Budget, Charge, Cost, ObjectId, Slab};
+use crate::mem::{Allocation, Budget, Charge, Cost, Label, ObjectId, Slab};
+use alloc::vec::Vec;
 use quartz_abi::{CapId, Error, Kind, Rights};
 pub const MAX_DEPTH: usize = 8;
 
@@ -47,26 +48,40 @@ struct Entry<'a> {
     cap: Resolved,
     dead: bool,
     _charge: Charge<'a>,
+    _usage: Label<'a>,
 }
-struct Slot<'a> {
+// Keep only generation tombstones when a handle page is empty. They
+// survive until the CSpace is destroyed, including permanently retired slots.
+const WIDTH: usize = 4096 / core::mem::size_of::<Option<Entry<'static>>>();
+#[derive(Clone, Copy)]
+struct Slot {
     generation: u32,
-    entry: Option<Entry<'a>>,
+}
+struct HandlePage<'a> {
+    owner: usize,
+    first: usize,
+    meta: [Slot; WIDTH],
+    entries: Vec<Option<Entry<'a>>>,
+    page: Option<Charge<'a>>,
+}
+impl HandlePage<'_> {
+    fn reclaim(&mut self) {
+        if self.entries.iter().all(Option::is_none) {
+            self.entries = Vec::new();
+            self.page = None;
+        }
+    }
 }
 pub struct CSpaces<'a, H: References, const C: usize, const S: usize, const MAX: u32 = { u32::MAX }>
 {
     store: H,
-    slots: [[Slot<'a>; S]; C],
+    pages: Vec<HandlePage<'a>>,
 }
 impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<'a, H, C, S, MAX> {
     pub fn new(store: H) -> Self {
         Self {
             store,
-            slots: core::array::from_fn(|_| {
-                core::array::from_fn(|_| Slot {
-                    generation: 1,
-                    entry: None,
-                })
-            }),
+            pages: Vec::new(),
         }
     }
     /// Kernel construction only. Never release references owned by slots.
@@ -141,49 +156,123 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         self.insert(owner, b, cap)
     }
     fn insert(&mut self, owner: usize, b: &'a Budget<'_>, cap: Resolved) -> Result<CapId, Error> {
-        let row = self.slots.get_mut(owner).ok_or(Error::Denied)?;
-        let (index, slot) = row
-            .iter_mut()
+        if owner >= C {
+            return Err(Error::Denied);
+        }
+        if MAX == 0 || S == 0 {
+            return Err(Error::Quota);
+        }
+        let mut next = 0;
+        let mut candidate = None;
+        for (i, page) in self
+            .pages
+            .iter()
             .enumerate()
-            .find(|(_, s)| s.entry.is_none() && (1..=MAX).contains(&s.generation))
-            .ok_or(Error::Quota)?;
-        // Give each table a disjoint slot range. Always check the caller before
-        // indexing even if a handle names another process's live slot.
+            .filter(|(_, p)| p.owner == owner)
+        {
+            next = page.first + WIDTH;
+            if page.page.as_ref().is_some_and(|payer| !payer.billed_to(b)) {
+                continue;
+            }
+            if let Some(k) = (0..WIDTH.min(S - page.first)).find(|&j| {
+                (1..=MAX).contains(&page.meta[j].generation)
+                    && page.entries.get(j).is_none_or(Option::is_none)
+            }) {
+                candidate = Some((i, k));
+                break;
+            }
+        }
+        let (i, k) = candidate.unwrap_or((self.pages.len(), 0));
+        if i == self.pages.len() && next >= S {
+            return Err(Error::Quota);
+        }
+        let (index, generation) = self
+            .pages
+            .get(i)
+            .map_or((next, 1), |p| (p.first + k, p.meta[k].generation));
         let raw = owner
             .checked_mul(S)
             .and_then(|v| v.checked_add(index))
             .ok_or(Error::Quota)?;
-        let id = CapId::new(
-            u32::try_from(raw).map_err(|_| Error::Quota)?,
-            slot.generation,
-        )?;
+        let id = CapId::new(u32::try_from(raw).map_err(|_| Error::Quota)?, generation)?;
         let charge = b.charge(Cost {
             slots: 1,
             ..Cost::default()
         })?;
+        let bytes = core::mem::size_of::<Resolved>() as u64;
+        let usage = b.label(
+            Allocation::Handle,
+            bytes,
+            core::mem::size_of::<Option<Entry<'a>>>() as u64 - bytes,
+        )?;
+        let fresh = if self.pages.get(i).is_none_or(|p| p.page.is_none()) {
+            let debit = b.charge(Cost {
+                tables: 1,
+                ..Cost::default()
+            })?;
+            let mut entries = Vec::new();
+            entries.try_reserve_exact(WIDTH).map_err(|_| Error::Quota)?;
+            entries.resize_with(WIDTH, || None);
+            if i == self.pages.len() {
+                self.pages.try_reserve(1).map_err(|_| Error::Quota)?;
+            }
+            Some((debit, entries))
+        } else {
+            None
+        };
         self.store.acquire(cap.object)?;
-        slot.entry = Some(Entry {
+        if i == self.pages.len() {
+            self.pages.push(HandlePage {
+                owner,
+                first: next,
+                meta: [Slot { generation: 1 }; WIDTH],
+                entries: Vec::new(),
+                page: None,
+            });
+        }
+        let page = &mut self.pages[i];
+        if let Some((debit, entries)) = fresh {
+            page.page = Some(debit);
+            page.entries = entries;
+        }
+        page.entries[k] = Some(Entry {
             cap,
             dead: false,
             _charge: charge,
+            _usage: usage,
         });
         Ok(id)
     }
-    fn find(&self, owner: usize, id: CapId) -> Result<usize, Error> {
-        let row = self.slots.get(owner).ok_or(Error::Denied)?;
-        let i = (id.slot() as usize)
+    fn find(&self, owner: usize, id: CapId) -> Result<(usize, usize), Error> {
+        if owner >= C {
+            return Err(Error::Denied);
+        }
+        let idx = (id.slot() as usize)
             .checked_sub(owner.checked_mul(S).ok_or(Error::Denied)?)
+            .filter(|&v| v < S)
             .ok_or(Error::Denied)?;
-        let s = row.get(i).ok_or(Error::Denied)?;
-        if s.generation != id.generation() || s.entry.as_ref().is_none_or(|entry| entry.dead) {
+        let i = self
+            .pages
+            .iter()
+            .position(|p| p.owner == owner && p.first == idx / WIDTH * WIDTH)
+            .ok_or(Error::Stale)?;
+        let page = &self.pages[i];
+        let k = idx % WIDTH;
+        let s = page.meta[k];
+        if s.generation != id.generation()
+            || page
+                .entries
+                .get(k)
+                .and_then(Option::as_ref)
+                .is_none_or(|entry| entry.dead)
+        {
             return Err(Error::Stale);
         }
-        Ok(i)
+        Ok((i, k))
     }
-    /// Authorize by caller and generation before decoding kind-specific masks.
     pub fn inspect(&self, owner: usize, id: CapId) -> Result<Resolved, Error> {
-        let i = self.find(owner, id)?;
-        Ok(self.slots[owner][i].entry.as_ref().ok_or(Error::Stale)?.cap)
+        let (i, k) = self.find(owner, id)?;
+        Ok(self.pages[i].entries[k].as_ref().ok_or(Error::Stale)?.cap)
     }
     pub fn lookup(
         &self,
@@ -200,8 +289,11 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         Ok(cap)
     }
     pub fn close(&mut self, owner: usize, id: CapId) -> Result<(), Error> {
-        let i = self.find(owner, id)?;
-        Self::release(&mut self.store, &mut self.slots[owner][i])
+        let (i, k) = self.find(owner, id)?;
+        let page = &mut self.pages[i];
+        Self::release(&mut self.store, page, k)?;
+        page.reclaim();
+        Ok(())
     }
     pub fn revoke(
         &mut self,
@@ -213,10 +305,9 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         let branch = Branch(id);
         // Invalidate the entire subtree before any cleanup can wake a waiter.
         for e in self
-            .slots
+            .pages
             .iter_mut()
-            .flatten()
-            .filter_map(|s| s.entry.as_mut())
+            .flat_map(|p| p.entries.iter_mut().flatten())
         {
             e.dead |= branch.contains(&e.cap);
         }
@@ -224,16 +315,20 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         hooks.mappings(branch, &mut self.store);
         hooks.waits(branch);
         let mut n = 0;
-        for slot in self.slots.iter_mut().flatten() {
-            if slot.entry.as_ref().is_some_and(|e| e.dead) {
-                Self::release(&mut self.store, slot)?;
-                n += 1;
+        for page in &mut self.pages {
+            for k in 0..page.entries.len() {
+                if page.entries[k].as_ref().is_some_and(|e| e.dead) {
+                    Self::release(&mut self.store, page, k)?;
+                    n += 1;
+                }
             }
+            page.reclaim();
         }
         Ok(n)
     }
-    fn release(store: &mut H, slot: &mut Slot<'a>) -> Result<(), Error> {
-        let entry = slot.entry.take().ok_or(Error::Stale)?;
+    fn release(store: &mut H, page: &mut HandlePage<'a>, k: usize) -> Result<(), Error> {
+        let entry = page.entries[k].take().ok_or(Error::Stale)?;
+        let slot = &mut page.meta[k];
         slot.generation = if slot.generation == MAX {
             0
         } else {
@@ -247,10 +342,8 @@ impl<H: References, const C: usize, const S: usize, const MAX: u32> Drop
     for CSpaces<'_, H, C, S, MAX>
 {
     fn drop(&mut self) {
-        for slot in self.slots.iter_mut().flatten() {
-            if let Some(e) = slot.entry.take() {
-                self.store.release(e.cap.object)
-            }
+        for e in self.pages.iter().flat_map(|p| p.entries.iter().flatten()) {
+            self.store.release(e.cap.object)
         }
     }
 }

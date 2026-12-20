@@ -1,6 +1,25 @@
 //! Lab assertions kept separate from task policy. Observe completed
 //! operations and real fault frames, never select a reason from the fixture.
 use super::*;
+
+pub(super) fn denials(trace: &Trace, build: u64) -> bool {
+    use quartz_abi::Syscall;
+    use quartz_core::trace::Record;
+    [Syscall::TaskStop, Syscall::DeviceControl]
+        .into_iter()
+        .all(|op| {
+            trace.count(Some(op), Error::Denied) > 0
+                && trace.records().any(|raw| {
+                    Record::decode(&raw).is_some_and(|r| {
+                        r.build == build
+                            && r.cpu == 0
+                            && r.tick >= 3
+                            && r.operation == Some(op)
+                            && r.reason == Error::Denied
+                    })
+                })
+        })
+}
 use quartz_abi::task::{FAULT, STOPPED};
 use quartz_core::{hal::Buffer, task::Lifecycle};
 
@@ -16,12 +35,12 @@ pub(super) struct Evidence {
     complete: usize,
     failed: bool,
 }
-fn usage(caps: &mut syscall::Caps<'_, &mut User>, b: &Budget<'_>) -> (Cost, u64, usize) {
+fn usage(caps: &mut syscall::Caps<'_, &mut User<'_>>, b: &Budget<'_>) -> (Cost, u64, usize) {
     let vm = &caps.store_mut().vm;
     let h = vm.platform();
     (b.used(), vm.free_pages(), h.table_count())
 }
-impl syscall::Observer<&mut User> for Evidence {
+impl syscall::Observer<&mut User<'_>> for Evidence {
     fn event(&mut self, event: syscall::Event) {
         use syscall::Event::*;
         match event {
@@ -33,7 +52,7 @@ impl syscall::Observer<&mut User> for Evidence {
         }
     }
 
-    fn begin(&mut self, caps: &mut syscall::Caps<'_, &mut User>, b: &Budget<'_>) {
+    fn begin(&mut self, caps: &mut syscall::Caps<'_, &mut User<'_>>, b: &Budget<'_>) {
         self.baseline = Some(usage(caps, b));
         self.waited = None;
         self.denials = 0;
@@ -41,7 +60,7 @@ impl syscall::Observer<&mut User> for Evidence {
     }
     fn wait(
         &mut self,
-        caps: &mut syscall::Caps<'_, &mut User>,
+        caps: &mut syscall::Caps<'_, &mut User<'_>>,
         b: &Budget<'_>,
         report: [u64; 4],
         terminal: bool,
@@ -65,7 +84,7 @@ impl syscall::Observer<&mut User> for Evidence {
     // change CapClose's result or hold a released slot in a terminal state.
     fn reaped(
         &mut self,
-        caps: &mut syscall::Caps<'_, &mut User>,
+        caps: &mut syscall::Caps<'_, &mut User<'_>>,
         b: &Budget<'_>,
         life: &Lifecycle,
     ) {
@@ -77,7 +96,7 @@ impl syscall::Observer<&mut User> for Evidence {
 impl Evidence {
     fn validate(
         &mut self,
-        caps: &mut syscall::Caps<'_, &mut User>,
+        caps: &mut syscall::Caps<'_, &mut User<'_>>,
         b: &Budget<'_>,
         life: &Lifecycle,
     ) -> Checked<()> {

@@ -116,6 +116,7 @@ pub fn run_builtin(name: &str, arch: Option<&str>) -> Outcome {
         ("user-e7", Some("x86_64")) => crate::qemu::boot::quartz(&root, "USER-E7"),
         ("user-f3", Some("x86_64")) => crate::qemu::boot::quartz(&root, "USER-F3"),
         ("user-f8", Some("x86_64")) => crate::qemu::boot::quartz(&root, "USER-F8"),
+        ("ops-a4", Some("x86_64")) => crate::qemu::boot::quartz(&root, "OPS-A4"),
         ("user-f4", Some("x86_64")) => crate::qemu::boot::quartz(&root, "USER-F4"),
         ("user-f10", Some("x86_64")) => crate::qemu::boot::quartz(&root, "USER-F10"),
         ("user-e1", Some("x86_64")) => crate::qemu::boot::quartz(&root, "USER-E1"),

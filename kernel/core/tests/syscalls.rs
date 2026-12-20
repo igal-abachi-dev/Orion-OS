@@ -1,5 +1,70 @@
 use quartz_abi::{Error, Kind, Rights, Syscall as Op};
 use quartz_core::{cap::References, hal::*, mem::*, syscall::*, vm::Vm};
+
+#[test]
+fn user_e2_real_inventory_grows_across_holes_and_mappings() {
+    let words = Box::leak(Box::new([0; 12]));
+    let pool = Pool::with_reserve(
+        Bitmap::seed(
+            words,
+            Frame::from_address(0).unwrap(),
+            &[(0, 65 * 4096), (128 * 4096, 128 * 4096)],
+        )
+        .unwrap(),
+        4,
+    );
+    let b = Budget::new(
+        Cost {
+            pages: 256,
+            tables: 512,
+            slots: 80,
+            objects: 128,
+            threads: 8,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let before = pool.remaining();
+    {
+        let mut c = Caps::new(Inventory::new(Vm::new(&pool, Fake::default())));
+        let mut processes = Vec::new();
+        for i in 0..32 {
+            let store = c.store_mut();
+            let p = store.processes.insert(&b, false).unwrap();
+            let t = store.threads.insert(&b, p).unwrap();
+            let slot = c.grant(i / 16, &b, p, Rights::WAIT).unwrap();
+            processes.push((p, t, i / 16, slot));
+        }
+        let other = c.grant(3, &b, processes[0].0, Rights::WAIT).unwrap();
+        c.close(3, other).unwrap();
+        let vm = &mut c.store_mut().vm;
+        let cost = b.used();
+        assert_eq!(vm.create(&b, Rights::MANAGE, 189 * 4096), Err(Error::Quota));
+        assert_eq!(b.used(), cost);
+        let id = vm.create(&b, Rights::MANAGE, 128 * 4096).unwrap();
+        let g =
+            quartz_core::vm::MapGrant::new(Space(1), Rights::MAP, id, Rights::MAP | Rights::READ)
+                .unwrap();
+        for i in 0..128 {
+            vm.map(g, (i + 1) * 4096, i * 4096, 4096, Access::Read)
+                .unwrap();
+        }
+        assert_eq!(b.usage(Allocation::Mapping).live, 128);
+        assert_eq!(b.usage(Allocation::Data).payload_bytes, 128 * 4096);
+        vm.close(id).unwrap();
+        vm.clear_space(Space(1)).unwrap();
+        assert!(vm.platform().leaves.is_empty());
+        assert_eq!(b.used(), cost);
+        for (p, t, i, slot) in processes {
+            c.close(i, slot).unwrap();
+            c.store_mut().threads.close(t).unwrap();
+            c.store_mut().processes.close(p).unwrap();
+        }
+        assert_eq!(b.used(), Cost::default());
+    }
+    assert_eq!(pool.remaining(), before);
+}
 #[derive(Default)]
 struct Fake<'a> {
     track: Option<&'a Budget<'a>>,

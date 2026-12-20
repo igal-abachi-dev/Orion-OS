@@ -43,7 +43,7 @@ fn enable() -> Checked<()> {
     }
     Ok(())
 }
-impl UserAccess for User {
+impl UserAccess for User<'_> {
     fn verify(&self, s: Space, p: Page, m: Mapping) -> Checked<()> {
         if controls().0 != self.root(s)?
             || p.address() >= 1 << 47
@@ -106,7 +106,7 @@ impl UserAccess for User {
 /// Requires the caller to authorize both endpoints. Never keep a user
 /// pointer across a CR3 switch. A failed source cannot modify the target.
 pub(super) fn between<const O: usize, const P: usize, const M: usize>(
-    vm: &mut Vm<'_, '_, &mut User, O, P, M>,
+    vm: &mut Vm<'_, '_, &mut User<'_>, O, P, M>,
     b: &Budget<'_>,
     src: (Space, u64),
     dst: (Space, u64),
@@ -131,7 +131,10 @@ pub(super) fn between<const O: usize, const P: usize, const M: usize>(
     result
 }
 
-pub(super) fn prove<'a>(vm: &mut Vm<'a, '_, &mut User, 4, 4, 8>, b: &'a Budget<'a>) -> Checked<()> {
+pub(super) fn prove<'a>(
+    vm: &mut Vm<'a, '_, &mut User<'_>, 4, 4, 8>,
+    b: &'a Budget<'a>,
+) -> Checked<()> {
     enable()?;
     let id = vm.create(b, Rights::MANAGE, 8192)?;
     let g = MapGrant::new(

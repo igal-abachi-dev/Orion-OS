@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use crate::{
     handoff::{self, State},
-    mmu::user::User,
+    mmu::user::{Setup, User},
     traps::entry,
 };
 use quartz_abi::{Error, Rights};
@@ -12,6 +12,7 @@ use quartz_core::{
     syscall::{CHILD, LAB, Platform},
 };
 type Checked<T> = core::result::Result<T, Error>;
+type Trace = quartz_core::trace::Diagnostics<32>;
 type Result<T> = core::result::Result<T, &'static str>;
 #[cfg(feature = "lab")]
 mod checks;
@@ -23,7 +24,7 @@ use checks::Evidence;
 #[derive(Default)]
 struct Evidence;
 #[cfg(not(feature = "lab"))]
-impl syscall::Observer<&mut User> for Evidence {}
+impl syscall::Observer<&mut User<'_>> for Evidence {}
 use crate::traps::ring;
 use quartz_abi::{CapId, Kind, wire::Bootstrap};
 use quartz_core::{
@@ -31,10 +32,10 @@ use quartz_core::{
     syscall::{self, ARCHIVE, BOOT, Inventory, SCRATCH, STACK, STACK_BYTES, TLS, TOP, load_into},
     task::Death,
 };
-pub(super) type Memory<'a> = syscall::Memory<'a, &'a mut User>;
-type Caps<'a> = syscall::Caps<'a, &'a mut User>;
+pub(super) type Memory<'a, 'p> = syscall::Memory<'a, &'a mut User<'p>>;
+type Caps<'a, 'p> = syscall::Caps<'a, &'a mut User<'p>>;
 fn install<'a>(
-    vm: &mut Memory<'a>,
+    vm: &mut Memory<'a, '_>,
     b: &'a Budget<'a>,
     address: u64,
     bytes: u64,
@@ -44,10 +45,11 @@ fn install<'a>(
     load_into(vm, b, LAB, address, bytes, data, access)
 }
 fn launch<'a>(
-    user: &'a mut User,
+    user: &'a mut User<'_>,
     pool: &'a Pool<'static>,
     b: &'a Budget<'a>,
     archive: &[u8],
+    trace: &mut Trace,
     #[cfg(feature = "lab")] corrupt: Option<usize>,
 ) -> Checked<()> {
     let image = quartz_boot::archive::Archive::parse(archive)
@@ -170,6 +172,7 @@ fn launch<'a>(
     if handoff::stage() >= 5 {
         kernel.dispatch(
             b,
+            trace,
             #[cfg(feature = "lab")]
             corrupt,
         )?;
@@ -188,21 +191,23 @@ enum Run {
     Parent,
     BlockedOnChild {
         frame: ring::Frame,
+        subject: quartz_core::trace::Subject,
         rights: Rights,
         remaining: u8,
     },
 }
-struct Kernel<'a, 'm> {
-    caps: Caps<'a>,
+struct Kernel<'a, 'm, 'p> {
+    caps: Caps<'a, 'p>,
     parent: ring::Frame,
     state: Run,
     calls: syscall::Calls,
-    child: syscall::Child<'a, 'm, &'a mut User, Evidence>,
+    child: syscall::Child<'a, 'm, &'a mut User<'p>, Evidence>,
 }
-impl<'a> Kernel<'a, '_> {
+impl<'a> Kernel<'a, '_, '_> {
     fn dispatch(
         &mut self,
         b: &'a Budget<'a>,
+        trace: &mut Trace,
         #[cfg(feature = "lab")] corrupt: Option<usize>,
     ) -> Checked<()> {
         let Self {
@@ -215,9 +220,11 @@ impl<'a> Kernel<'a, '_> {
         #[cfg(feature = "lab")]
         let (mut parked, mut resumed, mut traps) = (0, 0, 0);
         let mut pass = 0;
+        let parent = trace.subject();
         loop {
             if let Run::BlockedOnChild {
                 frame,
+                subject,
                 rights,
                 remaining,
             } = state
@@ -249,6 +256,12 @@ impl<'a> Kernel<'a, '_> {
                             match task.syscall(caps, frame.rax, frame.rdi) {
                                 Ok(death) => Ok(Some(death)),
                                 Err(status) => {
+                                    trace.failure(
+                                        *subject,
+                                        frame.rax,
+                                        status,
+                                        crate::timer::trace_tick(),
+                                    );
                                     reply(frame, status as u64, [0; 4]);
                                     Ok(None)
                                 }
@@ -266,6 +279,12 @@ impl<'a> Kernel<'a, '_> {
                     .switch(LAB)
                     .expect("restore parent root");
                 if let Err(e) = task.complete(caps, b, *rights, result) {
+                    trace.failure(
+                        parent,
+                        quartz_abi::Syscall::ThreadStart as u64,
+                        e,
+                        crate::timer::trace_tick(),
+                    );
                     f.rax = e as u64;
                 }
                 *state = Run::Parent;
@@ -294,6 +313,9 @@ impl<'a> Kernel<'a, '_> {
                     [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9],
                     task,
                 );
+                if let Ok(reason) = Error::try_from(result.status) {
+                    trace.failure(parent, f.rax, reason, crate::timer::trace_tick());
+                }
                 reply(f, result.status, result.words);
                 if let Some(start) = task.start.take() {
                     let rights = start.rights;
@@ -301,6 +323,7 @@ impl<'a> Kernel<'a, '_> {
                     frame.rdx = start.argument;
                     *state = Run::BlockedOnChild {
                         frame,
+                        subject: trace.subject(),
                         rights,
                         remaining: 64,
                     };
@@ -361,6 +384,7 @@ impl<'a> Kernel<'a, '_> {
         }
     }
 }
+const INIT_SLOTS: u64 = 128;
 fn boot_budget(slots: u64) -> Result<Budget<'static>> {
     Budget::new(
         Cost {
@@ -376,17 +400,20 @@ fn boot_budget(slots: u64) -> Result<Budget<'static>> {
     )
     .map_err(|_| "load budget")
 }
-pub(super) fn boot(user: &mut User, pool: &Pool<'static>, state: &State) -> Result<()> {
+pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Result<()> {
     let bytes = state.archive;
     #[cfg(feature = "lab")]
     {
+        let build = serial::build_id().ok_or("trace build id")?;
+        let mut trace = Trace::new(build, 0);
         let baseline = pool.remaining();
         let failures = if handoff::stage() >= 5 { 5 } else { 0 };
         for case in 0..=failures + 1 {
-            let slots = if case == 0 { 1 } else { 12 };
+            let slots = if case == 0 { 1 } else { INIT_SLOTS };
             let corrupt = (1..=failures).contains(&case).then(|| case - 1);
             let b = boot_budget(slots)?;
-            let result = launch(user, pool, &b, bytes, corrupt);
+            let mut user = setup.bind(pool, &b).map_err(|_| "table owner")?;
+            let result = launch(&mut user, pool, &b, bytes, &mut trace, corrupt);
             if slots == 1 || corrupt.is_some() {
                 // Fail at grant two or terminate a live task before returning from syscall one.
                 if result != Err(Error::Cancelled) {
@@ -423,13 +450,17 @@ pub(super) fn boot(user: &mut User, pool: &Pool<'static>, state: &State) -> Resu
             ));
         }
         if handoff::stage() == 9 {
+            if !checks::denials(&trace, build) {
+                return Err("missing denial trace");
+            }
             serial::line(format_args!("[QZ:USER]"));
         }
         Ok(())
     }
     #[cfg(not(feature = "lab"))]
     {
-        let b = boot_budget(12)?;
-        launch(user, pool, &b, bytes).map_err(|_| "init load")
+        let b = boot_budget(INIT_SLOTS)?;
+        let mut user = setup.bind(pool, &b).map_err(|_| "table owner")?;
+        launch(&mut user, pool, &b, bytes, &mut Trace::new(0, 0)).map_err(|_| "init load")
     }
 }
