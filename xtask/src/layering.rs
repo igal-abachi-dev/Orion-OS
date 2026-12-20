@@ -618,6 +618,20 @@ mod tests {
         assert!(report.violations.is_empty(), "{:?}", report.violations);
     }
     #[test]
+    fn lab_a3_user_f4_image_delegates_to_audited_x86_hal() {
+        let p = parse_policy(include_str!("../../profiles/lab/layering.json")).unwrap();
+        let (root, crates, _) = load_workspace(&crate::repo::root(), &p).unwrap();
+        let package = |name: &str| crates.iter().find(|c| c.name == name).unwrap();
+        let hal = package("quartz-x86");
+        assert_eq!(hal.class, Class::AuditedUnsafe);
+        assert_eq!(hal.dir, root.join("kernel/hal/x86_64"));
+        assert!(hal.deps.iter().any(|d| d.name == "quartz-core"));
+        let image = package("quartz-image");
+        assert!(image.deps.iter().any(|d| d.name == hal.name));
+        assert!(!image.deps.iter().any(|d| d.name == "quartz-core"));
+        assert_eq!(package("quartz-core").class, Class::SafeLeaf);
+    }
+    #[test]
     fn user_f2_relative_cargo_root_still_checks_real_users() {
         let p = parse_policy(include_str!("../../profiles/lab/layering.json")).unwrap();
         let (root, mut crates, _) = load_workspace(Path::new("."), &p).unwrap();

@@ -118,13 +118,13 @@ pub fn fault() -> u8 {
 /// every requested response, including the pointer vectors. Module bytes
 /// and the 36-byte Q35 ACPI 2+ RSDP are immutable, mapped, and disjoint
 /// from writable image storage. No AP or firmware writes them.
-pub unsafe fn take() -> Result<&'static State> {
+pub unsafe fn take(tag: *const [u64; 3], requests: *const Requests) -> Result<&'static State> {
     // SAFETY: Called once by BSP after loader writes end. The base record
     // contains only integers. No response pointer is followed here.
-    let base = unsafe { read_volatile(&raw const super::BASE) };
+    let base = unsafe { read_volatile(tag) };
     let q = negotiate(base, || {
         // SAFETY: All request fields are initialized integers, owned by BSP now.
-        unsafe { read_volatile(&raw const super::REQUESTS) }
+        unsafe { read_volatile(requests) }
     })
     .map_err(|_| "revision")?;
     let (h, rows, n);

@@ -2,7 +2,7 @@
 # Double-click run-orion.cmd, or run: .\run-orion.cmd [-Rebuild] [-Memory 4096] [-Case USER-C2]
 # The disk image is opened read-only, firmware variable writes are discarded, and there is no network.
 param(
-    [string]$Case = 'USER-C5',
+    [string]$Case = 'USER-F8',
     [int]$Memory = 1024,
     [switch]$Rebuild,
     [string]$QemuDir = 'C:\Program Files\qemu'

@@ -1,4 +1,5 @@
 //! BSP exception and privilege transition boundary.
+pub(crate) mod entry;
 pub mod ring;
 use super::{halt, serial};
 use core::arch::{asm, global_asm};
@@ -11,7 +12,12 @@ global_asm!(include_str!("vectors.S"),handler=sym handler);
 // SAFETY: Read-only array of aligned code addresses defined in vectors.S.
 unsafe extern "C" {
     static __image_start: u8;
-    static __ist_top: u8;
+    static __df_guard: u8;
+    static __df_top: u8;
+    static __nmi_guard: u8;
+    static __nmi_top: u8;
+    static __mc_guard: u8;
+    static __mc_top: u8;
     static qz_vectors: [u64; 34];
 }
 
@@ -33,6 +39,20 @@ static mut IDT: [u128; 256] = [0; 256];
 static mut TSS: [u8; 104] = [0; 104];
 static RETURNED: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn ist_guards() -> [u64; 3] {
+    [
+        &raw const __df_guard as u64,
+        &raw const __nmi_guard as u64,
+        &raw const __mc_guard as u64,
+    ]
+}
+fn ist_tops() -> [u64; 3] {
+    [
+        &raw const __df_top as u64,
+        &raw const __nmi_top as u64,
+        &raw const __mc_top as u64,
+    ]
+}
 fn gate(addr: u64, ist: u8) -> u128 {
     u128::from(addr & 0xffff)
         | 8 << 16
@@ -54,16 +74,21 @@ pub unsafe fn install() {
     };
     let tss = (&raw mut TSS).cast::<u8>();
     let base = tss as u64;
-    // SAFETY: Exclusive BSP initialization. All descriptors and the 32 KiB
-    // double-fault stack are pinned kernel storage. The architected TSS IST1
+    // SAFETY: Exclusive BSP initialization. All descriptors and three 16 KiB
+    // emergency stacks are pinned kernel storage. The architected TSS IST1–3
     // and I/O map offsets fit 104 bytes. The GDT remains writable for LTR.
     unsafe {
-        let top = &raw const __ist_top;
-        tss.add(36).cast::<u64>().write_unaligned(top as u64);
-        // NMI has a separate stack below the DF stack, including during SWAPGS.
-        tss.add(44)
-            .cast::<u64>()
-            .write_unaligned(top as u64 - 16384);
+        let guards = ist_guards();
+        let tops = ist_tops();
+        for (i, top) in tops.into_iter().enumerate() {
+            if !guards[i].is_multiple_of(4096)
+                || top.checked_sub(guards[i]) != Some(4096 + 16384)
+                || (i > 0 && guards[i] < tops[i - 1])
+            {
+                halt();
+            }
+            tss.add(36 + 8 * i).cast::<u64>().write_unaligned(top);
+        }
         tss.add(102).cast::<u16>().write_unaligned(104);
         GDT[3] = 103 | ((base & 0xffffff) << 16) | (0x89 << 40) | ((base >> 24 & 255) << 56);
         GDT[4] = base >> 32;
@@ -77,7 +102,8 @@ pub unsafe fn install() {
                 *pc,
                 match i {
                     8 => 1,
-                    2 | 18 => 2,
+                    2 => 2,
+                    18 => 3,
                     _ => 0,
                 },
             );
@@ -90,6 +116,23 @@ pub unsafe fn install() {
         asm!("lgdt [{gd}]","push 8","lea rax,[rip+2f]","push rax","retfq","2:",
     "mov ax,16","mov ds,ax","mov es,ax","mov ss,ax","mov ax,24","ltr ax",
     "lidt [{id}]","int3",gd=in(reg)&gdt,id=in(reg)&idt,out("rax") _);
+    }
+    // SAFETY: The BSP owns the just-installed tables with interrupts
+    // masked. Read packed IST fields unaligned and check the live IDT/TR.
+    unsafe {
+        let mut installed = Descriptor { base: 0, limit: 0 };
+        let tr: u16;
+        asm!("sidt [{}]", "str {:x}",in(reg)&mut installed,out(reg)tr,options(nostack,preserves_flags));
+        if installed.base != idt.base || installed.limit != idt.limit || tr != 0x18 {
+            halt();
+        }
+        for (i, vector) in [8, 2, 18].into_iter().enumerate() {
+            if (IDT[vector] >> 32) & 7 != (i + 1) as u128
+                || tss.add(36 + 8 * i).cast::<u64>().read_unaligned() != ist_tops()[i]
+            {
+                halt();
+            }
+        }
     }
     if !RETURNED.load(Ordering::Relaxed) {
         halt();
@@ -106,6 +149,29 @@ pub unsafe fn install() {
     }
 }
 extern "C" fn handler(vector: u64, error: u64, rip: u64) {
+    #[cfg(feature = "lab")]
+    if super::handoff::fault() == 12 && matches!(vector, 2 | 18) {
+        let sp: u64;
+        // SAFETY: Only sample RSP, never dereference the captured word.
+        unsafe {
+            asm!("mov {},rsp",out(reg)sp,options(nomem,nostack,preserves_flags));
+        }
+        let i = if vector == 2 { 1 } else { 2 };
+        if !(ist_guards()[i] + 4096..ist_tops()[i]).contains(&sp) {
+            halt();
+        }
+        if vector == 2 {
+            serial::line(format_args!("[QZ:IST] nmi stack"));
+            // SAFETY: Only in the dedicated lab run at CPL0 with verified
+            // IST3. Vector 18 takes no error code and never returns.
+            unsafe {
+                asm!("int 18");
+            }
+        } else {
+            serial::line(format_args!("[QZ:IST] nested machine-check stack"));
+        }
+        halt()
+    }
     if vector == 255 {
         return;
     }

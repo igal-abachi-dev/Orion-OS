@@ -14,7 +14,7 @@ with a modern desktop and installer , apps runs in wasm sandbox
 - OrionFS — persistent CoW storage, snapshots and crash recovery.
 - Desktop — graphical installer, login, compositor, applications and updates.
 - Claude and Codex — native HTTPS SDK, sandboxed agents, Chrome integration and permission controls.
-- Long-term roadmap — desktop migration(from windows 10/11,linux/macOs), and support for: servers/hpc, laptops(and touch) and mobile devices.
+- Long-term roadmap — desktop migration(from windows 10/11,linux/macOs), and support for: servers/hpc, laptops(and touch) and mobile devices and iot/embedded.
 
 
 ## 2. Core Architectural Principles 

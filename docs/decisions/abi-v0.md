@@ -14,7 +14,7 @@ layouts require a major version change. Never reuse a retired operation.
 
 ## Reservations after VmoSeal
 
-USER-F1 reserves names and numbers only. These entries are deliberately
+USER-F1 and USER-F9 reserve names and numbers only. These entries are deliberately
 absent from the callable registry. Until each implementation has a reviewed
 argument layout, authority contract and feature negotiation, an invocation
 returns Unsupported before any handler runs. No startup grants change.
@@ -37,6 +37,19 @@ returns Unsupported before any handler runs. No startup grants change.
 | 78 | `VcpuReadState` | Virtualization |
 | 79 | `VcpuWriteState` | Virtualization |
 | 80 | `VcpuInjectInterrupt` | Virtualization |
+| 81 | `IpcReplyRecv` | One-shot reply followed by a bounded receive |
+
+### M3 proposal pending ABI review
+
+For a negotiated short IPC profile, use the second input word for the absolute
+deadline, leaving four payload words and one endpoint or bound reply handle.
+Revalidate receive authority on the bound endpoint. Specify separately what
+happens if the reply commits and the next receive times out. Never resend it.
+On successful receive propose R8 and R9 for the kernel badge and one-use reply
+handle after the four words. Review X5 and X6 and their clobbers for Arm.
+Clear all outputs on failure. Specify a versioned bounded descriptor snapshot
+before reading only declared bytes. Keep the v0 register and page checks below
+unchanged until negotiation, runtime wrappers and negative tests are ready.
 
 ## Register contract
 

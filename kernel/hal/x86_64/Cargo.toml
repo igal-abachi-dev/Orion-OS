@@ -1,0 +1,20 @@
+[package]
+name = "quartz-x86"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+lab = ["quartz-core/lab"]
+lab-log = ["lab","quartz-core/lab-log"]
+
+[dependencies]
+orion-elf = { path = "../../../lib/elf" }
+quartz-core = { path = "../../core" }
+quartz-abi = { path = "../../../os-abi" }
+quartz-boot = { path = "../../../boot" }
+
+[lints]
+workspace = true

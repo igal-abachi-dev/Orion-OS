@@ -87,7 +87,8 @@ registry!(
     VcpuRun = 77,
     VcpuReadState = 78,
     VcpuWriteState = 79,
-    VcpuInjectInterrupt = 80
+    VcpuInjectInterrupt = 80,
+    IpcReplyRecv = 81
 );
 
 /// No global syscall flags are assigned in v0. Operation-specific arguments

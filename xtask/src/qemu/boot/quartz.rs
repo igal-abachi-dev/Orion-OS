@@ -203,7 +203,7 @@ fn check(
     variant: u8,
     previous: &mut Option<LayoutSample>,
 ) -> Result<(), String> {
-    let bare = matches!(case, "USER-D2" | "USER-F3") && variant == 9;
+    let bare = matches!(case, "USER-D2" | "USER-F3" | "USER-F4") && variant == 9;
     let negative = variant != 0 && !bare && case != "USER-E6";
     let isolation = !bare && !case.starts_with("BOOT-");
     let out = root.join("out/runs");
@@ -217,7 +217,7 @@ fn check(
             && !matches!(case, "USER-C1")
             && variant != 8,
     )?;
-    if case == "USER-F3" {
+    if matches!(case, "USER-F3" | "USER-F4") {
         for needle in [
             "[QZ:DISPATCH]",
             "load fault injection",
@@ -246,7 +246,7 @@ fn check(
     }
     let (drive, expectation) = if isolation {
         let stage = match case {
-            "MEM-C2" => 1,
+            "USER-F8" | "MEM-C2" => 1,
             "MEM-C3" => 2,
             "MEM-C4" => 3,
             "USER-B3" => 4,
@@ -254,8 +254,8 @@ fn check(
             "USER-C2" => 6,
             "USER-C3" => 7,
             "USER-C4" => 8,
-            "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6" | "USER-E7"
-            | "USER-C5" => 9,
+            "USER-F4" | "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6"
+            | "USER-E7" | "USER-C5" => 9,
             _ => return Err("unknown isolation stage".into()),
         };
         elf[off + 70] = stage;
@@ -333,6 +333,10 @@ fn check(
             e.markers.push("[QZ:USER]".into());
         }
         match variant {
+            12 => e.markers.extend([
+                "[QZ:IST] nmi stack".into(),
+                "[QZ:IST] nested machine-check stack".into(),
+            ]),
             7 => e.markers.push("[QZ:PROBE] unmapped error=0".into()),
             5 => e.markers.push("[QZ:PROBE] guard error=0".into()),
             6 => e.markers.push("[QZ:PROBE] alias error=3".into()),
@@ -507,6 +511,7 @@ fn check(
         mode: Mode::Qemu,
         assertions: vec![Assertion {
             name: match (case, negative) {
+                ("USER-F8", _) => "nested-ist",
                 ("USER-E7", _) => "cpu-domain-controls",
                 ("USER-E6", _) if !repeat => "kernel-layout-baseline",
                 ("USER-E6", _) => "distinct-kernel-layout",
@@ -518,13 +523,17 @@ fn check(
                 ("USER-C3", false) => "suspended-child",
                 ("USER-C3", true) => "child-no-log",
                 ("USER-C4", false) => "fault-reply",
-                ("USER-F3" | "USER-D2", _) if bare => "bare-ignores-probes",
-                ("USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5", false) => {
-                    "user-isolation"
-                }
-                ("USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5", true) => {
-                    "user-isolation-no-log"
-                }
+                ("USER-F4" | "USER-F3" | "USER-D2", _) if bare => "bare-ignores-probes",
+                (
+                    "USER-F4" | "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6"
+                    | "USER-C5",
+                    false,
+                ) => "user-isolation",
+                (
+                    "USER-F4" | "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6"
+                    | "USER-C5",
+                    true,
+                ) => "user-isolation-no-log",
                 ("MEM-C4", false) => "user-copy",
                 ("MEM-C3", false) => "shared-rollback",
                 ("MEM-C2", _) => match variant {
@@ -573,6 +582,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
     }
     let variants: &[u8] = match case {
         "USER-E6" => &[10, 10],
+        "USER-F8" => &[12],
         "USER-E7" => &[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],
@@ -581,7 +591,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "USER-C2" => &[0, 8],
         "USER-C3" => &[0, 8],
         "USER-C4" => &[0],
-        "USER-F3" | "USER-D2" => &[9, 0, 8],
+        "USER-F4" | "USER-F3" | "USER-D2" => &[9, 0, 8],
         "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5" => &[0, 8],
         "MEM-C4" => &[0],
         _ => &[0, 1],

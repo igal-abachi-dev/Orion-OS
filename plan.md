@@ -181,11 +181,11 @@ Propose ABI v0 below. Preserve the blueprint’s numbers 0–25 and reserve expl
 | 22–25 | `IrqBind`, `IrqAck`, `IommuMap`, `DebugLog` | Constrained IRQ, device group and DMA region. Logging is rate-limited and removable. |
 | 26–31 proposed | `IommuUnmap`, `TaskStop`, `TaskWait`, `ClockRead`, `DeviceControl`, `FaultReply` | Complete teardown, supervision, platform control and faults. Device operations are a closed typed list including safe port access and interrupt configuration. |
 | 64 extension | `VmoSeal` | [Explicit code authority](docs/decisions/abi-v0.md#code-authority-extension-user-d9) and permanent object sealing. Ordinary VMOs lack EXECUTE. Slots 32–63 stay reserved. |
-| 65–80 reserved | [Resource, wait, VMO, debug, send and virtual CPU numbers](docs/decisions/abi-v0.md#reservations-after-vmoseal) | Return `Unsupported` until individually specified and enabled. |
+| 65–81 reserved | [Resource, wait, VMO, debug, IPC and virtual CPU numbers](docs/decisions/abi-v0.md#reservations-after-vmoseal) | Return `Unsupported` until individually specified and enabled. |
 
 Start rights bits 0–11 in order with `READ WRITE EXECUTE MAP DERIVE GRANT REVOKE CALL RECEIVE SIGNAL WAIT MANAGE`. Restrict valid masks by object type. Use little-endian fixed-width fields, `repr(C)`, explicit padding, integer tags decoded with checked conversion, maximum sizes, a version/feature handshake and generated layout tests. Never deserialize arbitrary Rust enums, references or `usize`. Specify errors including denied, stale, invalid, busy, quota, timeout, cancelled, peer gone and unsupported.
 
-Define syscall number in RAX or X8, six argument words in RDI/RSI/RDX/R10/R8/R9 or X0–X5, status in RAX or X0 and documented output registers. Use four inline payload words plus endpoint and control. Use a bounded registered IPC page for extra descriptors, deadlines and at most two transferred caps initially. Publish clobbers, cancellation points and restart rules. Version each service protocol independently.
+Define syscall number in RAX or X8, six argument words in RDI/RSI/RDX/R10/R8/R9 or X0–X5, status in RAX or X0 and documented output registers. Use four inline payload words plus endpoint and control. Use a bounded registered IPC page for extra descriptors, deadlines and at most two transferred caps initially. Review the proposed short IPC profile with a register deadline, two additional receive results and combined reply/receive before IPC-B1. Publish clobbers, cancellation points and restart rules. Version each service protocol independently.
 
 ### Memory, IPC and scheduling invariants
 

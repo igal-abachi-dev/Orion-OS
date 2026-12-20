@@ -2,8 +2,8 @@
 //! normalized usable RAM. Metadata pages are excluded from every user PTE.
 use super::*;
 mod copy;
-mod entry;
-mod process;
+use crate::execution;
+pub(crate) use copy::controls;
 use quartz_abi::{Error, Rights};
 use quartz_core::{
     hal::{Access, Frame, Frames, Mapping, Page, Space, Translation},
@@ -15,7 +15,7 @@ type Checked<T> = core::result::Result<T, Error>;
 const LAB: Space = Space(1);
 const CHILD: Space = Space(2);
 const A: u64 = 0x400000;
-struct User {
+pub(crate) struct User {
     t: Tables,
     #[cfg(feature = "lab")]
     fault_copy: core::cell::Cell<Option<Space>>,
@@ -35,7 +35,35 @@ fn invalidate(va: u64) {
 // Dedicated supervisor windows shared by both roots. No writable direct alias.
 const ZERO: u64 = 0xffff_fe00_0000_0000;
 const METADATA: u64 = ZERO + PAGE;
+impl quartz_core::syscall::Platform for &mut User {
+    fn active(&self, s: Space) -> bool {
+        self.root(s) == Ok(copy::controls().0)
+    }
+    fn switch(&self, s: Space) -> Checked<()> {
+        self.activate(s)
+    }
+    fn unmapped(&self, s: Space, a: u64) -> bool {
+        self.root(s).is_ok() && self.leaf_in(s, a).is_none()
+    }
+    fn debug(&self, _msg: &str) {
+        #[cfg(feature = "lab-log")]
+        serial::line(format_args!("[QZ:LOG] {_msg}"));
+    }
+}
+
 impl User {
+    #[cfg(feature = "lab")]
+    pub(crate) fn has_init_leaf(&self) -> bool {
+        self.leaf(A).is_some()
+    }
+    #[cfg(feature = "lab")]
+    pub(crate) fn table_count(&self) -> usize {
+        self.t.used - self.count
+    }
+    #[cfg(feature = "lab")]
+    pub(crate) fn child_empty(&self) -> bool {
+        (0..256).all(|i| self.t.load(self.child, i << 39, 39) == Ok(0))
+    }
     fn owns(&self, p: u64) -> bool {
         p.is_multiple_of(PAGE)
             && !self.metadata.contains(&p)
@@ -378,7 +406,7 @@ pub fn prove(t: Tables, state: &'static State) -> Result<()> {
     if handoff::stage() >= 4 {
         // SAFETY: Unique private tables after GDT/TSS/IDT install, BSP masked.
         unsafe { crate::traps::ring::install() }.map_err(|_| "ring controls")?;
-        process::boot(&mut user, &pool, state)?;
+        execution::boot(&mut user, &pool, state)?;
     }
     Ok(())
 }

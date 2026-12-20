@@ -19,7 +19,20 @@ qz_common:
     push \reg
     .endr
     test byte ptr [rsp + 144],3
-    jnz qz_user_trap
+    jz .Lkernel
+    # Keep fatal IST vectors on their emergency stacks even from CPL3.
+    # They cannot resume as ordinary process-local fault reports.
+    cmp qword ptr [rsp + 120],2
+    je .Lfatal_user
+    cmp qword ptr [rsp + 120],8
+    je .Lfatal_user
+    cmp qword ptr [rsp + 120],18
+    jne qz_user_trap
+.Lfatal_user:
+    swapgs
+    lfence
+    jmp .Ldispatch
+.Lkernel:
     # Only a supervisor data #PF at our exact REP may recover. r8..r9
     # bounds the user operand. Check the live cursor and access direction
     # too, so a kernel-side fault still follows the ordinary fatal path.

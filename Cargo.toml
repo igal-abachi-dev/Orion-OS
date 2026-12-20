@@ -6,7 +6,7 @@
 # `more-ideas/**` holds read-only reference examples with their own workspaces.
 [workspace]
 resolver = "3"
-members = ["xtask", "boot", "kernel/image", "os-abi", "kernel/core", "lib/rt", "lib/elf", "user/init"]
+members = ["xtask", "boot", "kernel/image", "kernel/hal/x86_64", "os-abi", "kernel/core", "lib/rt", "lib/elf", "user/init"]
 default-members = ["xtask"]
 exclude = ["more-ideas", "out", "target", "templates"]
 

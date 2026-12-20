@@ -200,6 +200,14 @@ dependencies = [
 name = "quartz-image"
 version = "0.0.0"
 dependencies = [
+ "quartz-boot",
+ "quartz-x86",
+]
+
+[[package]]
+name = "quartz-x86"
+version = "0.0.0"
+dependencies = [
  "orion-elf",
  "quartz-abi",
  "quartz-boot",

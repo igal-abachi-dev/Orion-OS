@@ -19,7 +19,7 @@ pub(super) struct Evidence {
 fn usage(caps: &mut syscall::Caps<'_, &mut User>, b: &Budget<'_>) -> (Cost, u64, usize) {
     let vm = &caps.store_mut().vm;
     let h = vm.platform();
-    (b.used(), vm.free_pages(), h.t.used - h.count)
+    (b.used(), vm.free_pages(), h.table_count())
 }
 impl syscall::Observer<&mut User> for Evidence {
     fn event(&mut self, event: syscall::Event) {
@@ -86,10 +86,8 @@ impl Evidence {
         }
         let h = caps.store_mut().vm.platform();
         // All lower-half children of the reusable PML4 must have been detached.
-        for i in 0..256 {
-            if h.t.load(h.child, i << 39, 39) != Ok(0) {
-                return Err(Error::Busy);
-            }
+        if !h.child_empty() {
+            return Err(Error::Busy);
         }
         let [reason, address, error, token] = life.wait(Rights::WAIT)?;
         if token != 0 || self.waited != Some([reason, address, error, 0]) || !self.repeat {

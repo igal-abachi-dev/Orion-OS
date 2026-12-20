@@ -6,6 +6,7 @@
     "orion-init": "audited-unsafe",
     "quartz-boot": "safe-leaf",
     "quartz-image": "audited-unsafe",
+    "quartz-x86": "audited-unsafe",
     "quartz-abi": "safe-leaf",
     "quartz-core": "safe-leaf",
     "xtask": "host"

@@ -8,7 +8,7 @@ unsafe extern "C" {
 }
 const SMAP: u64 = 1 << 21;
 const SMEP: u64 = 1 << 20;
-pub(super) fn controls() -> (u64, u64, u64) {
+pub(crate) fn controls() -> (u64, u64, u64) {
     let (root, cr4, flags): (u64, u64, u64);
     // SAFETY: CPL0 register snapshots on the masked BSP. Stack balanced.
     unsafe {

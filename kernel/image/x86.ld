@@ -34,10 +34,18 @@ SECTIONS {
     .bss (NOLOAD) : {
         *(.bss .bss.* COMMON)
         . = ALIGN(4096);
-        __ist_guard = .;
+        __df_guard = .;
         . += 4096;
-        . += 32K;
-        __ist_top = .;
+        . += 16K;
+        __df_top = .;
+        __nmi_guard = .;
+        . += 4096;
+        . += 16K;
+        __nmi_top = .;
+        __mc_guard = .;
+        . += 4096;
+        . += 16K;
+        __mc_top = .;
         __stack_guard = .;
         . += 4096;
         . += 256K;

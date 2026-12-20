@@ -51,12 +51,12 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [RIG · Reusable integration fixtures](#rig) | M0–M5 | [RIG-A](#rig-a) · [RIG-B](#rig-b) | 8 |
 | [BOOT · From UEFI to Quartz on Q35](#boot) | M1 | [BOOT-A](#boot-a) · [BOOT-B](#boot-b) · [BOOT-C](#boot-c) | 13 |
 | [MEM · Address spaces and the object ABI](#mem) | M2 | [MEM-A](#mem-a) · [MEM-B](#mem-b) · [MEM-C](#mem-c) | 10 |
-| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) · [USER-F](#user-f) | 11 + 23 |
-| [IPC · Scheduling, IPC and service recovery](#ipc) | M3 | [IPC-A](#ipc-a) · [IPC-B](#ipc-b) · [IPC-C](#ipc-c) | 13 |
+| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) · [USER-F](#user-f) | 11 + 26 |
+| [IPC · Scheduling, IPC and service recovery](#ipc) | M3 | [IPC-A](#ipc-a) · [IPC-B](#ipc-b) · [IPC-C](#ipc-c) | 14 |
 | [BUS · Supervised drivers and virtual devices](#bus) | M4 | [BUS-A](#bus-a) · [BUS-B](#bus-b) · [BUS-C](#bus-c) | 10 |
 | [CON · An interactive RAM workstation](#con) | M4 | [CON-A](#con-a) · [CON-B](#con-b) · [CON-C](#con-c) | 9 |
 | [FS · Persistent OrionFS and project snapshots](#fs) | M5 | [FS-A](#fs-a) · [FS-B](#fs-b) · [FS-C](#fs-c) | 12 |
-| [SMP · Multicore memory and CPU confinement](#smp) | M6 | [SMP-A](#smp-a) · [SMP-B](#smp-b) | 8 |
+| [SMP · Multicore memory and CPU confinement](#smp) | M6 | [SMP-A](#smp-a) · [SMP-B](#smp-b) | 9 |
 | [DMA · DMA isolation and driver recovery](#dma) | M6 | [DMA-A](#dma-a) · [DMA-B](#dma-b) | 8 |
 | [ARM · AArch64 parity through protected I/O](#arm) | M1–M6 | [ARM-A](#arm-a) · [ARM-B](#arm-b) · [ARM-C](#arm-c) | 9 |
 | [GUI · A usable graphical session](#gui) | M7 | [GUI-A](#gui-a) · [GUI-B](#gui-b) · [GUI-C](#gui-c) | 13 |
@@ -82,7 +82,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [SRV · An independently usable headless server](#srv) | M12 | [SRV-A](#srv-a) · [SRV-B](#srv-b) · [SRV-C](#srv-c) | 9 |
 | [QA · Continuous verification and ABI stability](#qa) | M3–M12 | [QA-A](#qa-a) · [QA-B](#qa-b) | 8 |
 | [SHIP · Integrate and publish a recoverable release](#ship) | M12 | [SHIP-A](#ship-a) · [SHIP-B](#ship-b) · [SHIP-C](#ship-c) | 10 |
-| [EVOLVE · Extend the platform after v1](#evolve) | Later | [EVOLVE-A](#evolve-a) · [EVOLVE-B](#evolve-b) · [EVOLVE-C](#evolve-c) | 15 |
+| [EVOLVE · Extend the platform after v1](#evolve) | Later | [EVOLVE-A](#evolve-a) · [EVOLVE-B](#evolve-b) · [EVOLVE-C](#evolve-c) · [EVOLVE-D](#evolve-d) | 19 |
 | [PHONE · Move from virtual Arm to mobile devices](#phone) | Later | [PHONE-A](#phone-a) · [PHONE-B](#phone-b) · [PHONE-C](#phone-c) | 11 |
 
 ## Working agreement
@@ -998,10 +998,10 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 <a id="pre-m3"></a>
 ### M2 → M3 handoff · 2026-12-20
 
-**Resumed at [USER-F7](#user-f7).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
+**Resumed at [USER-F4](#user-f4).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
 
-- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E6–E7 and F1–F3 are reviewed. M3 IPC 0/13 and M4 BUS/CON 0/19 are untouched implementations.
-- **Next** F7 synchronous revocation, F8 IST separation, then F4–F6, E1–E5 and final E8.
+- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E6–E7 and F1–F3 and F7–F8 are reviewed. M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
+- **Next** F4 x86 HAL extraction, then F5–F6, E1–E5 and final E8.
 - **Suggested order** F1–F3 → F7–F8 → F4–F6 → E1–E5 → E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Keep M3 paused even after E8.
 - **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap/table arena. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
 
@@ -1018,14 +1018,14 @@ The following map records the implementation requests and follow-up suggestions 
 | Isolation and user copies | [D4](#user-d4) precise supervisor copy fixup and bounded 4 KiB cross-root bounce, verified on the BSP. Recheck cross-core invalidation under [SMP-A3](#smp-a3) and [SMP-B4](#smp-b4). Independently test each guard under [F5](#user-f5). |
 | Scale memory, capabilities and accounting | [D5](#user-d5) aligned 2 MiB leaves, all usable regions, scratch writes, sized bitmaps and range charges. [E1](#user-e1)–[E5](#user-e5) cover the remaining fixed tables, storage ceilings, lineage, empty-process lifecycle and spent CPU quotas. |
 | Kernel structure and service boundaries | [D6](#user-d6) one dispatch loop. [D7](#user-d7) portable dispatch and fake-machine tests. [F2](#user-f2)–[F6](#user-f6) cover shared ELF, observers, x86 HAL, fault injection and transaction rollback. [BUS-A1](#bus-a1) and [BUS-A2](#bus-a2) own generated protocols, retry rules, vertical slices and supervision by trust and restart boundary. |
-| ABI evolution | [F1](#user-f1) reserves 65–80. Track resource calls with [E2](#user-e2), [E4](#user-e4), [E5](#user-e5) and [IPC-A2](#ipc-a2), combined waits with [IPC-A3](#ipc-a3), VMO resize and decommit with [SMP-B1](#smp-b1), debugger authority with [OPS-A3](#ops-a3). One-way messages and virtual CPUs remain later proposals. Review a vDSO and extensible length/version negotiation at [QA-B2](#qa-b2). No reservation is an implemented call. |
+| ABI evolution | [F1](#user-f1) reserves 65–80 and [F9](#user-f9) reserves IpcReplyRecv at 81. Track resource calls with [E2](#user-e2), [E4](#user-e4), [E5](#user-e5) and [IPC-A2](#ipc-a2), combined waits with [IPC-A3](#ipc-a3), VMO resize and decommit with [SMP-B1](#smp-b1), debugger authority with [OPS-A3](#ops-a3). One-way messages and virtual CPUs remain later proposals. Review a vDSO and extensible length/version negotiation at [QA-B2](#qa-b2). No reservation is an implemented call. |
 | CPU follow-up | [SMP-A1](#smp-a1) owns the KPTI and predictor qualification gate, [IPC-A1](#ipc-a1) XSAVE and [ARM-A3](#arm-a3) page geometry including a separate x86 LA57 evaluation. Current x86 user addresses remain below 2^47. |
 | Execution and CPU protection | [D8](#user-d8) checked release arithmetic, [D9](#user-d9) separate code authority and permanent sealing. [E6](#user-e6) KASLR covers the kernel only. [E7](#user-e7) feature selection and emulated fallback only. Before SMP qualify advertised IBPB and MD_CLEAR paths, SMT and return prediction on capable hosts. FP stays blocked through [IPC-A1](#ipc-a1). Review CET earlier with that state design and retain [EVOLVE-A2](#evolve-a2) for full qualification. |
 | Authorization, zero-day response and recovery | Explicit per-app file grants [GUI-C3](#gui-c3), separate capture/device/network permission [DESK-B2](#desk-b2) and [NET-B3](#net-b3), offline vault [KEY-C3](#key-c3), agent snapshots and reviewed publish [AGT-B3](#agt-b3), recovery [FS-C4](#fs-c4), rapid signed fix [SET-C2](#set-c2). Evaluate hypervisor-backed separation as research. Dedicated malware detection is post-v1. |
 
 **Later work, outside this checkpoint**
 
-- M3 should unify message, interrupt, timer and client-exit waits, notify the server on last-client loss and benchmark IPC-B1. Review direct handoff after M3. Keep device protocols asynchronous and generate validated wire bindings before M4.
+- M3 should unify message, interrupt, timer and client-exit waits, notify the server on last-client loss and benchmark IPC-B1. Evaluate direct handoff at [IPC-B5](#ipc-b5) immediately after IPC-B4. Track [PCID](#smp-a5) before SMP-A3 and [Linux driver VMs](#evolve-d) after v1. Keep device protocols asynchronous and generate validated wire bindings before M4.
 - Track [x86 HAL](#user-f4), [page geometry](#arm-a3), [DMA allocation](#bus-b4), [memory pressure](#user-e2), [denial records](#ops-a1), [capability proofs](#qa-a3), [scheduler fairness](#smp-a4), [program ASLR](#key-a1) and [CET](#evolve-a2).
 - M5/M8 should test recovery after damage within granted files, rapid signed security updates, revocation, safe service restart, reboot fallback and rollback. Preserve explicit authority for files, vault, devices, capture and network access. Consider hypervisor isolation separately. A kernel compromise remains a system-wide risk. Additional malware detection is post-v1.
 
@@ -1230,7 +1230,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-e8"></a>
 #### USER-E8 · Revalidate the pre-M3 baseline
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8)
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9)
 
 - **Description** Revalidate the pre-M3 baseline.
 - **How to implement** Audit unsafe inventory, ABI changes and independent reviews. Run formatting, locked Clippy, layering, local CI and all affected boot cases.
@@ -1284,12 +1284,15 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-f4"></a>
 #### USER-F4 · Separate the x86 HAL from boot and policy
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-F2](#user-f2), [USER-F3](#user-f3)
+**Priority** P0 · **Status** Done · **Depends on** [USER-F2](#user-f2), [USER-F3](#user-f3)
 
 - **Description** Separate the x86 HAL from boot and policy.
 - **How to implement** Move architecture entry, traps, timer, CPU controls, copies and page tables into kernel/hal/x86_64 behind reviewed traits. Keep boot/linking in kernel/image and process policy outside mmu/.
 - **Acceptance criteria** Audit all unsafe boundaries, repeat host, bare and Q35 checks, preserve private roots and KASLR.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-F4`
+- **Owner** Codex
+- **Started** 2026-12-20
+- **Evidence** c79a474+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-F4` · Independent unsafe review passed for quartz-x86 loader bridge, guarded stacks and safe execution module outside mmu. Bare and lab ± log under `out/evidence/USER-F4/` (20261220T010547Z-21908-2193b3c9, 20261220T010555Z-21908-4272d2b5, 20261220T010605Z-21908-917faf41). `cargo xtask layering`, `cargo xtask test-host --case LAB-A3` (12), target Clippy for quartz-x86 and quartz-image, and `cargo xtask ci` passed (`out/evidence/CI/20261220T010626Z/job.json`). `cargo xtask test-boot --arch x86_64 --case <ID>` passed USER-F8 (20261220T010616Z-13116-4f907fa5), USER-E6 (20261220T010624Z-57884-573f815b and 20261220T010632Z-57884-311f1594), USER-E7 (20261220T010639Z-10548-2bc6f287), BOOT-C6 (20261220T010647Z-56436-334a0f09 and 20261220T010654Z-56436-b0258457), USER-C5 (20261220T010702Z-50992-c5b8099a and 20261220T010709Z-50992-5c8a87bc). · `out/evidence/review/USER-F4.txt`
 
 <a id="user-f5"></a>
 #### USER-F5 · Test each isolation guard independently
@@ -1314,7 +1317,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-f7"></a>
 #### USER-F7 · Finish revocation before releasing slot references
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-A3](#user-a3), [MEM-C3](#mem-c3), [USER-D7](#user-d7)
+**Priority** P0 · **Status** Done · **Depends on** [USER-A3](#user-a3), [MEM-C3](#mem-c3), [USER-D7](#user-d7)
 
 - **Description** Close the gap between marking leases dead and actually removing translations.
 - **How to implement** Mark descendants under exclusive access, synchronously invalidate dependent mappings through an allocation-free teardown path, cancel transfers and waits, then release references. Keep ordinary user unmap fallible.
@@ -1322,16 +1325,32 @@ The following map records the implementation requests and follow-up suggestions 
 - **Check** `cargo xtask test-host --case USER-F7`
 - **Owner** Codex
 - **Started** 2026-12-20
+- **Evidence** c79a474+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-F7` · Passed independent review. Before fix, injected ordinary unmap failure also failed revoke. After fix both authority paths synchronously invalidate four leaves under the original slot charge, including a closed handle, then release and preserve a sibling. `cargo xtask test-host --case USER-A3`, `cargo xtask test-host --case QA-A1`, `cargo xtask test-host --case USER-D9` and `cargo xtask ci` passed (`out/evidence/CI/20261220T010048Z/job.json`). `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles under `out/evidence/USER-C5/` (20261220T005959Z-57052-fdb104f0, 20261220T010009Z-57052-a2f42efb). Fixed-size test trace rechecked after review. BSP only. · `out/evidence/review/USER-F7.txt`
 
 <a id="user-f8"></a>
 #### USER-F8 · Separate NMI and machine-check stacks
 
-**Priority** P0 · **Status** Backlog · **Depends on** [BOOT-C6](#boot-c6), [USER-E6](#user-e6)
+**Priority** P0 · **Status** Done · **Depends on** [BOOT-C6](#boot-c6), [USER-E6](#user-e6)
 
 - **Description** Prevent a machine check from overwriting a live NMI frame.
 - **How to implement** Give double fault, NMI and machine check distinct IST entries and disjoint protected stacks. Verify the IDT and TSS installed in the guest before interrupts. Preserve terminal handlers.
 - **Acceptance criteria** Check alignment, guard mappings and distinct stack bounds in Q35. Retest private roots and KASLR. No claim of physical machine-check testing.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-F8`
+- **Owner** Codex
+- **Started** 2026-12-20
+- **Evidence** c79a474+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-F8` · Passed independent unsafe-boundary review. TSS/IDT and three guarded stacks verified, nested software INT 2 then INT 18 on private root (`out/evidence/USER-F8/20261220T010238Z-27744-173e4551`). Physical machine checks untested. `cargo xtask test-boot --arch x86_64 --case USER-E6` passed both placements (20261220T010249Z-24588-76ef6ca9, 20261220T010258Z-24588-4e1b479e). `cargo xtask test-boot --arch x86_64 --case USER-F3` passed all three profiles (20261220T010306Z-55940-57d9cb4f, 20261220T010313Z-55940-f7fd4c71, 20261220T010320Z-55940-b07bc4dc). Guest Clippy and `cargo xtask ci` passed (`out/evidence/CI/20261220T010310Z/job.json`). · `out/evidence/review/USER-F8.txt`
+
+<a id="user-f9"></a>
+#### USER-F9 · Reserve combined reply and receive
+
+**Priority** P0 · **Status** In progress · **Depends on** [USER-F1](#user-f1)
+
+- **Description** Reserve IpcReplyRecv at 81 without activating IPC.
+- **How to implement** Extend the inert registry and document register proposals for IPC-B1 separately from the current v0 wire format.
+- **Acceptance criteria** Preserve all earlier numbers. No handler or grant. Return Unsupported for 81 until explicit negotiation and review.
+- **Check** `cargo xtask test-host --case USER-F9`
+- **Owner** Codex
+- **Started** 2026-12-20
 
 <a id="ipc"></a>
 ## Epic IPC · Scheduling, IPC and service recovery
@@ -1370,7 +1389,7 @@ Blocking and preemption preserve process state and service availability. **Work 
 
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-A2](#ipc-a2)
 
-- **Description** Support deadlines without polling.
+- **Description** Support deadlines without polling. Specify clock-page freshness and a bounded fallback. Review revocable direct counter access for trusted audio only, including migration and restoration of TSD. Keep the default denial. Include VM signals alongside messages, IRQs, timers and client exit in the wait design.
 - **Additional acceptance** Coalesce repeated notifications. Wait with a deadline, recheck authoritative state on every wake and recover after a lost signal.
 - **How to implement** Implement ClockRead, read-only sequence-counter time page, timer queue and EventCreate, EventSignal, EventWait. Serialize registration and signal consumption.
 - **Acceptance criteria** Expired waits return once. Signal-before-wait is preserved. Reader retries on a torn time-page sample.
@@ -1387,6 +1406,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-A3](#ipc-a3)
 
 - **Description** Deliver small control messages with trustworthy sender identity.
+- **Additional acceptance** Resolve the [register proposal](docs/decisions/abi-v0.md#m3-proposal-pending-abi-review) before implementation. Cover R8/R9 badge and reply, a register deadline without a page, bounded snapshots of only used descriptor bytes in a negotiated format, and IpcReplyRecv (81). Test timeout after reply commit, no duplicate delivery, error clearing and the original v0 decoder.
 - **Additional acceptance** Benchmark with realistic delayed work as well as immediate replies. Alternate run order, measure both warm and cold runs and report tail latency.
 - **Additional acceptance** Support one wait for messages and IRQ notifications. Test simultaneous delivery without losing either event and bounded cross-address-space copies.
 - **How to implement** Bind endpoint creation, call, receive and reply to rights. Copy four words and a kernel badge. Bind a one-shot reply ID to the specific caller and transaction.
@@ -1420,10 +1440,20 @@ A server can answer one client without borrowing unrelated authority. **Work are
 
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-B3](#ipc-b3)
 
-- **Description** Prevent a slow callee from starving a foreground caller.
+- **Description** Prevent a slow callee from starving a foreground caller. Reserve bounded server time for completion or cancellation on donor exhaustion. Charge and rate-limit cleanup and prove unrelated callers progress.
 - **How to implement** Donate priority on blocking calls, charge the donor budget and cap traversal depth. Detect cycles and undo donations on every terminal path.
 - **Acceptance criteria** A three-task inversion fixture meets its bound. Cyclic calls return an error and timeout restores priorities.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B4`
+
+<a id="ipc-b5"></a>
+#### IPC-B5 · Measure and validate direct server handoff
+
+**Priority** P1 · **Status** Backlog · **Depends on** [IPC-B4](#ipc-b4)
+
+- **Description** Measure and validate direct server handoff.
+- **How to implement** Compare the reference scheduler with a direct switch after IPC-B4. Check rights, priority, affinity, cancellation, donation, quotas and revocation. Fall back on ambiguity. Compare predictor costs by vendor and domain. Require independent security review and equivalent kernel entry defenses before reducing IBPB.
+- **Acceptance criteria** Differential traces match. Report percentiles and alternating test order. TCG validates behavior only. Under 2,000 cycles on a 5900X is an unverified warm call/reply target. Record CPU, microcode, enabled protections and measured costs separately.
+- **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B5`
 
 <a id="ipc-c"></a>
 ### IPC-C · Story · Share a buffer and withdraw it
@@ -1445,7 +1475,7 @@ A client can revoke a running server’s data access and reconnect after a crash
 
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-C1](#ipc-c1)
 
-- **Description** Move bulk data without extending the syscall payload.
+- **Description** Move bulk data without extending the syscall payload. Batch completions and signal only sleeping peers. Recheck after arming to avoid lost wakes. Test batches of 1 and 64, packet sizes, wake counts and tail latency.
 - **How to implement** Use one producer and consumer, sequence numbers, release/acquire publication, credits and checked copied descriptors. Sleep on bounded waits when full.
 - **Acceptance criteria** Wraparound preserves order and unread data. Invalid peer indices cannot cause an out-of-range access.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C2`
@@ -1474,7 +1504,7 @@ A client can revoke a running server’s data access and reconnect after a crash
 <a id="ipc-c5"></a>
 #### IPC-C5 · Prove two-process recovery
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B4](#ipc-b4), [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4), [RIG-A5](#rig-a5), [IPC-C6](#ipc-c6), [QA-A1](#qa-a1)
+**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B5](#ipc-b5), [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4), [RIG-A5](#rig-a5), [IPC-C6](#ipc-c6), [QA-A1](#qa-a1)
 
 - **Description** Close M3 with the plan’s opening demonstration.
 - **How to implement** Transfer a read-only VMO, verify denied write and disk access, revoke while waiting, kill the server and reconnect. Check budgets and emit [QZ:IPC].
@@ -1897,12 +1927,22 @@ Each CPU owns initialization state before sharing the scheduler. **Work area** `
 - **Acceptance criteria** One, two and four CPUs report unique IDs. A missing acknowledgement times out without reusing its bootstrap memory.
 - **Check** `cargo xtask test-boot --arch x86_64 --case SMP-A2`
 
+<a id="smp-a5"></a>
+#### SMP-A5 · Qualify PCID and tagged translation invalidation
+
+**Priority** P1 · **Status** Backlog · **Depends on** [SMP-A2](#smp-a2)
+
+- **Description** Qualify PCID and tagged translation invalidation.
+- **How to implement** Model per-CPU tags, reuse generations, KPTI pairs, migration and feature fallback. Keep flushing until SMP-A3 remote invalidation and revocation tests pass.
+- **Acceptance criteria** Compare PCID enabled and disabled. A recycled tag cannot see old mappings. Require remote acknowledgement before reuse and retain the full-flush fallback.
+- **Check** `cargo xtask test-host --case SMP-A5`
+
 <a id="smp-a3"></a>
 #### SMP-A3 · Shoot down stale mappings
 
-**Priority** P0 · **Status** Backlog · **Depends on** [SMP-A2](#smp-a2)
+**Priority** P0 · **Status** Backlog · **Depends on** [SMP-A5](#smp-a5)
 
-- **Description** Delay physical reuse until remote access ends.
+- **Description** Delay physical reuse until remote access ends. Extend USER-F7 to delay revocation completion, slot release and unpin until all relevant CPU acknowledgements arrive.
 - **How to implement** Track CPUs per address space and invalidation generations. Send IPIs on unmap and protect. Serialize migration with acknowledgement collection.
 - **Acceptance criteria** A running peer faults after revoke. Delayed acknowledgement prevents frame reuse and a lost CPU triggers containment.
 - **Check** `cargo xtask test-boot --arch x86_64 --case SMP-A3`
@@ -1912,7 +1952,7 @@ Each CPU owns initialization state before sharing the scheduler. **Work area** `
 
 **Priority** P0 · **Status** Backlog · **Depends on** [SMP-A3](#smp-a3)
 
-- **Description** Keep foreground and recovery work runnable. Test fair sharing between ordinary tasks and account for different core capacities. Replace coarse locking in measured stages at SMP bring-up.
+- **Description** Keep foreground and recovery work runnable. Evaluate EEVDF-style sharing for ordinary tasks while retaining capped fixed priorities for audio, input and UI. Test fair sharing between ordinary tasks and account for different core capacities. Replace coarse locking in measured stages at SMP bring-up.
 - **How to implement** Implement per-CPU queues, safe wake migration, bounded idle stealing and affinity. Admit capped low-latency work and charge nested IPC against the original budget.
 - **Acceptance criteria** A saturated background client cannot starve a reserved input task. No thread runs concurrently on two CPUs.
 - **Check** `cargo xtask test-boot --arch x86_64 --case SMP-A4`
@@ -4619,7 +4659,7 @@ Adopt improvements only when they preserve demonstrated isolation. **Work area**
 **Priority** P2 · **Status** Backlog · **Depends on** [QA-B3](#qa-b3)
 
 - **Description** Reduce measured call latency on hot endpoints.
-- **Additional acceptance** Collect alternating-order baselines at IPC-B1. Reassess an early optimization immediately after M3 without changing the production scheduler before validation.
+- **Additional acceptance** Requalify IPC-B5 across architectures and later scheduler changes. The first direct handoff comparison belongs immediately after IPC-B4.
 - **How to implement** Implement an optional receiver switch when runnable state, rights, affinity and budget permit. Differentially test the slow path and disable optimization on ambiguity.
 - **Acceptance criteria** Results compare latency distributions under contention. Both paths preserve reply ownership and cancellation and any regression disables the fast path.
 - **Check** `cargo xtask test-boot --arch all --case EVOLVE-A1`
@@ -4773,6 +4813,51 @@ New compute features remain optional to boot and login. **Work area** `user/driv
 - **How to implement** Prototype a documented accelerator with separate memory accounting, admission, timeout, reset and CPU fallback. Keep model scheduling policy in user space.
 - **Acceptance criteria** A background job cannot access another buffer or violate the recorded UI latency budget. An unavailable device falls back cleanly.
 - **Check** Hardware
+
+<a id="evolve-d"></a>
+### EVOLVE-D · Enabler · Isolate Linux device drivers in guests
+
+**Target** Post-v1 research. Keep guest control capability-scoped. Start with synthetic devices. Hardware qualification requires separate authorization.
+
+<a id="evolve-d1"></a>
+#### EVOLVE-D1 · Design the hypervisor boundary
+
+**Priority** P3 · **Status** Backlog · **Depends on** [QA-B3](#qa-b3), [DMA-B5](#dma-b5)
+
+- **Description** Design the hypervisor boundary.
+- **How to implement** Specify nested translation, VMO-backed guest RAM, revocation and exit validation. Review 76–80 before making any call available.
+- **Acceptance criteria** Model hostile exits, invalid ranges and memory withdrawal. No ambient host access.
+- **Check** Review
+
+<a id="evolve-d2"></a>
+#### EVOLVE-D2 · Schedule vCPUs and bridge events
+
+**Priority** P3 · **Status** Backlog · **Depends on** [EVOLVE-D1](#evolve-d1), [IPC-C2](#ipc-c2)
+
+- **Description** Schedule vCPUs and bridge events.
+- **How to implement** Schedule each vCPU as a quota-charged thread. Connect guest interrupts and Orion events in both directions. Use bounded combined waits and shared rings.
+- **Acceptance criteria** Test coalescing, cancellation, teardown, interrupt floods and exhausted guest time without starving host work.
+- **Check** Review
+
+<a id="evolve-d3"></a>
+#### EVOLVE-D3 · Prototype a Linux Wi-Fi driver VM first
+
+**Priority** P3 · **Status** Backlog · **Depends on** [EVOLVE-D2](#evolve-d2)
+
+- **Description** Prototype a Linux Wi-Fi driver VM first.
+- **How to implement** Start with a synthetic NIC. Require isolated IOMMU groups, interrupt remapping, reset and DMA fencing before any passthrough. Measure batched Wi-Fi traffic and sleeping-peer wakeups.
+- **Acceptance criteria** A crash cannot retain DMA or stall the host. Record actual throughput, latency and notifications per batch.
+- **Check** Review
+
+<a id="evolve-d4"></a>
+#### EVOLVE-D4 · Assess GPU ownership and screen confidentiality
+
+**Priority** P3 · **Status** Backlog · **Depends on** [EVOLVE-D3](#evolve-d3)
+
+- **Description** Assess GPU ownership and screen confidentiality.
+- **How to implement** Assess RTX assignment separately. Keep trusted composition and sensitive scanout outside guest control. Document reset, display ownership and fallback.
+- **Acceptance criteria** Reject assignment when screen confidentiality, DMA isolation or recovery cannot be demonstrated.
+- **Check** Review
 
 <a id="phone"></a>
 ## Epic PHONE · Move from virtual Arm to mobile devices

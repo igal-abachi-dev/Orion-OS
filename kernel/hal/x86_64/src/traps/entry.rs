@@ -1,14 +1,20 @@
 //! Sole transition from a verified user mapping to the x86 trap boundary.
-use super::*;
 use crate::traps::ring;
+use crate::{execution::Memory, mmu::user::controls};
+use core::arch::asm;
+use quartz_abi::Error;
 use quartz_core::hal::UserAccess;
+use quartz_core::{
+    hal::{Access, PAGE_BYTES as PAGE, Page, Space},
+    syscall::Platform,
+};
 
-pub(super) fn enter(vm: &process::Memory<'_>, space: Space, f: &mut ring::Frame) -> Checked<u64> {
+pub(crate) fn enter(vm: &Memory<'_>, space: Space, f: &mut ring::Frame) -> Result<u64, Error> {
     if !f.valid() {
         return Err(Error::Invalid);
     }
-    let (root, _, flags) = copy::controls();
-    if root != vm.platform().root(space)? || flags & ((1 << 9) | (1 << 18)) != 0 {
+    let (_, _, flags) = controls();
+    if !vm.platform().active(space) || flags & ((1 << 9) | (1 << 18)) != 0 {
         return Err(Error::Denied);
     }
     for (address, access) in [(f.pc, Access::ReadExecute), (f.sp - 1, Access::ReadWrite)] {

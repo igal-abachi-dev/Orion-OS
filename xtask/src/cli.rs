@@ -429,6 +429,7 @@ mod tests {
                 "quartz-boot",
                 "quartz-core",
                 "quartz-image",
+                "quartz-x86",
                 "xtask"
             ]
         );

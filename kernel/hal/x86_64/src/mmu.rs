@@ -6,7 +6,7 @@ use super::{
 };
 use core::arch::{asm, x86_64::__cpuid};
 type Result<T> = core::result::Result<T, &'static str>;
-mod user;
+pub(crate) mod user;
 pub use user::prove;
 const PAGE: u64 = 4096;
 const HUGE: u64 = 512 * PAGE;
@@ -51,7 +51,6 @@ unsafe extern "C" {
     static __ro_start: u8;
     static __rw_start: u8;
     static __stack_guard: u8;
-    static __ist_guard: u8;
     static __stack_top: u8;
 }
 pub struct Tables {
@@ -151,14 +150,14 @@ fn inspect(t: &Tables, state: &State, pc: u64, sp: u64) -> Result<()> {
     let ro = &raw const __ro_start as u64;
     let rw = &raw const __rw_start as u64;
     let guard = &raw const __stack_guard as u64;
-    let ist = &raw const __ist_guard as u64;
+    let ist = crate::traps::ist_guards();
     let end = &raw const __stack_top as u64;
     if !(k..ro).contains(&pc) || !(guard + PAGE..end).contains(&sp) {
         return Err("live pc/sp");
     }
     for va in (k..end).step_by(PAGE as usize) {
         let p = state.info.kernel.base.0 + (va - k);
-        let guard_page = va == guard || va == ist;
+        let guard_page = va == guard || ist.contains(&va);
         let expected = if guard_page {
             0
         } else if va < ro {
@@ -184,7 +183,7 @@ pub unsafe fn activate(state: &State) -> Result<Tables> {
     let ro = &raw const __ro_start as u64;
     let rw = &raw const __rw_start as u64;
     let guard = &raw const __stack_guard as u64;
-    let ist = &raw const __ist_guard as u64;
+    let ist = crate::traps::ist_guards();
     let end = &raw const __stack_top as u64;
     let phys = state.info.kernel.base.0;
     let h = state.info.direct_map.0;
@@ -206,7 +205,7 @@ pub unsafe fn activate(state: &State) -> Result<Tables> {
         limit: 1 << width,
     };
     for va in (k..end).step_by(PAGE as usize) {
-        if va == guard || va == ist {
+        if va == guard || ist.contains(&va) {
             continue;
         }
         let pa = phys + (va - k);
@@ -302,6 +301,14 @@ pub unsafe fn activate(state: &State) -> Result<Tables> {
     #[cfg(feature = "lab")]
     {
         let addr = match handoff::fault() {
+            12 => {
+                // SAFETY: Lab BSP with the IDT installed and private stack
+                // guards verified. Both software vectors terminate the run.
+                unsafe {
+                    asm!("int 2");
+                }
+                return Err("IST probe escaped");
+            }
             5 => guard,
             6 => h + phys,
             _ => return Ok(t),

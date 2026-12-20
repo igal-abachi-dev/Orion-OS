@@ -1,8 +1,22 @@
 //! Initial address space construction while the user thread is suspended.
 #![forbid(unsafe_code)]
-use super::*;
+use crate::{
+    handoff::{self, State},
+    mmu::user::User,
+    traps::entry,
+};
+use quartz_abi::{Error, Rights};
+use quartz_core::{
+    hal::{Access, PAGE_BYTES as PAGE},
+    mem::{Budget, Cost, Pool},
+    syscall::{CHILD, LAB, Platform},
+};
+type Checked<T> = core::result::Result<T, Error>;
+type Result<T> = core::result::Result<T, &'static str>;
 #[cfg(feature = "lab")]
 mod checks;
+#[cfg(feature = "lab")]
+use crate::serial;
 #[cfg(feature = "lab")]
 use checks::Evidence;
 #[cfg(not(feature = "lab"))]
@@ -19,22 +33,6 @@ use quartz_core::{
 };
 pub(super) type Memory<'a> = syscall::Memory<'a, &'a mut User>;
 type Caps<'a> = syscall::Caps<'a, &'a mut User>;
-impl syscall::Platform for &mut User {
-    fn active(&self, s: Space) -> bool {
-        self.root(s) == Ok(copy::controls().0)
-    }
-    fn switch(&self, s: Space) -> Checked<()> {
-        self.activate(s)
-    }
-    fn unmapped(&self, s: Space, a: u64) -> bool {
-        self.root(s).is_ok() && self.leaf_in(s, a).is_none()
-    }
-    fn debug(&self, _msg: &str) {
-        #[cfg(feature = "lab-log")]
-        serial::line(format_args!("[QZ:LOG] {_msg}"));
-    }
-}
-
 fn install<'a>(
     vm: &mut Memory<'a>,
     b: &'a Budget<'a>,
@@ -94,7 +92,7 @@ fn launch<'a>(
         Access::Read,
     )?;
     for guard in [STACK - STACK_BYTES - PAGE, STACK, SCRATCH] {
-        if vm.platform().leaf(guard).is_some() {
+        if !vm.platform().unmapped(LAB, guard) {
             return Err(Error::Denied);
         }
     }
@@ -234,7 +232,7 @@ impl<'a> Kernel<'a, '_> {
                     }
                     let vm = &caps.store_mut().vm;
                     vm.platform()
-                        .activate(CHILD)
+                        .switch(CHILD)
                         .and_then(|_| entry::enter(vm, CHILD, frame))
                         .and_then(|address| {
                             if frame.vector != ring::SYSCALL {
@@ -265,7 +263,7 @@ impl<'a> Kernel<'a, '_> {
                 caps.store_mut()
                     .vm
                     .platform()
-                    .activate(LAB)
+                    .switch(LAB)
                     .expect("restore parent root");
                 if let Err(e) = task.complete(caps, b, *rights, result) {
                     f.rax = e as u64;
@@ -397,8 +395,7 @@ pub(super) fn boot(user: &mut User, pool: &Pool<'static>, state: &State) -> Resu
             } else {
                 result.map_err(|_| "init load")?;
             }
-            if pool.remaining() != baseline || b.used() != Cost::default() || user.leaf(A).is_some()
-            {
+            if pool.remaining() != baseline || b.used() != Cost::default() || user.has_init_leaf() {
                 return Err("load leak");
             }
         }
