@@ -263,7 +263,6 @@ The ABI v0 is carefully specified (syscalls 0–31 live, many more reserved, cle
 - Realistic sequencing (QEMU → specific hardware → desktop/server profiles).
 - Good documentation culture (plan.md, main-blueprint.md, decision records, living backlog with evidence).
 
-### Weaknesses / risks
 It is a *good idea* for these reasons:
 
 1. The security model (capability microkernel + userspace isolation + explicit agent sandboxing) is more coherent than most current “secure OS” attempts.
