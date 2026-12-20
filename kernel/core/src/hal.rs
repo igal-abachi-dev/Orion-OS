@@ -64,6 +64,13 @@ pub trait Translation {
     ) -> Result<(), Error>;
 }
 
+/// Irreversible removal under exclusive ownership of a live translation.
+/// No allocation, retry or rollback. Return only after all relevant TLBs
+/// acknowledge invalidation. A ledger mismatch is a kernel invariant failure.
+pub trait RevokeTranslation: Translation {
+    fn invalidate_live(&mut self, space: Space, page: Page, expected: Mapping);
+}
+
 pub trait Interrupts {
     type Saved;
     fn mask(&mut self) -> Self::Saved;

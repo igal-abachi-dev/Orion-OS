@@ -1,6 +1,7 @@
 {
   "_comment": "Every workspace member must be classified here (LAB-A3). Classes: safe-leaf, audited-unsafe, host.",
   "crates": {
+    "orion-elf": "safe-leaf",
     "orion-rt": "audited-unsafe",
     "orion-init": "audited-unsafe",
     "quartz-boot": "safe-leaf",

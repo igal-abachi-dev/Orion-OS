@@ -4,8 +4,8 @@ use quartz_abi::{CapId, Kind, Rights as R};
 use quartz_core::{cap::*, mem::*};
 
 struct Empty;
-impl Invalidate for Empty {
-    fn mappings(&mut self, _: Branch) {}
+impl<H: References> Invalidate<H> for Empty {
+    fn mappings(&mut self, _: Branch, _: &mut H) {}
     fn transfers(&mut self, _: Branch) {}
     fn waits(&mut self, _: Branch) {}
 }

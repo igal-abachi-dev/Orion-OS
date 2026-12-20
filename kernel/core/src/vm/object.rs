@@ -266,6 +266,24 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         let k = self.region(g, base, bytes)?;
         self.remove(k)
     }
+    /// The syscall lease and region have identical extents. Retain the pin
+    /// until every leaf in this lease is inaccessible.
+    pub(crate) fn revoke_mapping(&mut self, g: MapGrant, base: u64, bytes: u64)
+    where
+        H: crate::hal::RevokeTranslation,
+    {
+        let k = self
+            .region(g, base, bytes)
+            .expect("lease owns a live region");
+        let r = self.regions[k].take().expect("live region");
+        for i in 0..r.bytes / PAGE {
+            self.aliases.revoke_leaf(&mut self.hal, r.space, r.page(i));
+        }
+        self.objects
+            .unpin(r.pin)
+            .map_err(|e| e.0)
+            .expect("live region owns pin");
+    }
     /// Called only after stopping all threads in this address space.
     pub fn clear_space(&mut self, space: Space) -> Result<(), Error> {
         for i in 0..M {

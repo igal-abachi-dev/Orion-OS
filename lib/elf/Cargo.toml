@@ -1,0 +1,15 @@
+[package]
+name = "orion-elf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Safe leaf: no_std, no unsafe. Classify the crate as `safe-leaf` in
+# profiles/lab/layering.json and add it to the workspace members.
+[dependencies]
+quartz-abi = { path = "../../os-abi" }
+
+[lints]
+workspace = true

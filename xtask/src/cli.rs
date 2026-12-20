@@ -422,6 +422,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "orion-elf",
                 "orion-init",
                 "orion-rt",
                 "quartz-abi",

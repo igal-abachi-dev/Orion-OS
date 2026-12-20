@@ -16,9 +16,9 @@ impl Branch {
 /// Called under the kernel lock. Resources keep their own path snapshot
 /// even if their originating slot closes. All callbacks must be idempotent
 /// and complete synchronously before the backing references are released.
-pub trait Invalidate {
+pub trait Invalidate<H: References> {
     fn transfers(&mut self, branch: Branch);
-    fn mappings(&mut self, branch: Branch);
+    fn mappings(&mut self, branch: Branch, store: &mut H);
     fn waits(&mut self, branch: Branch);
 }
 
@@ -207,7 +207,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         &mut self,
         owner: usize,
         id: CapId,
-        hooks: &mut impl Invalidate,
+        hooks: &mut impl Invalidate<H>,
     ) -> Result<usize, Error> {
         self.inspect(owner, id)?.rights.require(Rights::REVOKE)?;
         let branch = Branch(id);
@@ -221,7 +221,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             e.dead |= branch.contains(&e.cap);
         }
         hooks.transfers(branch);
-        hooks.mappings(branch);
+        hooks.mappings(branch, &mut self.store);
         hooks.waits(branch);
         let mut n = 0;
         for slot in self.slots.iter_mut().flatten() {

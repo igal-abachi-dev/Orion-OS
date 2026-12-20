@@ -1,15 +1,21 @@
 //! Initial address space construction while the user thread is suspended.
 #![forbid(unsafe_code)]
 use super::*;
+#[cfg(feature = "lab")]
 mod checks;
+#[cfg(feature = "lab")]
+use checks::Evidence;
+#[cfg(not(feature = "lab"))]
+#[derive(Default)]
+struct Evidence;
+#[cfg(not(feature = "lab"))]
+impl syscall::Observer<&mut User> for Evidence {}
 use crate::traps::ring;
 use quartz_abi::{CapId, Kind, wire::Bootstrap};
 use quartz_core::{
     cap::References,
-    elf::{self, Machine},
-    hal::Buffer,
     syscall::{self, ARCHIVE, BOOT, Inventory, SCRATCH, STACK, STACK_BYTES, TLS, TOP, load_into},
-    task::{Death, Lifecycle},
+    task::Death,
 };
 pub(super) type Memory<'a> = syscall::Memory<'a, &'a mut User>;
 type Caps<'a> = syscall::Caps<'a, &'a mut User>;
@@ -44,20 +50,31 @@ fn launch<'a>(
     pool: &'a Pool<'static>,
     b: &'a Budget<'a>,
     archive: &[u8],
-    corrupt: Option<usize>,
+    #[cfg(feature = "lab")] corrupt: Option<usize>,
 ) -> Checked<()> {
     let image = quartz_boot::archive::Archive::parse(archive)
         .map_err(|_| Error::Invalid)?
         .get("init")
         .ok_or(Error::Invalid)?;
-    let plan = elf::plan(image, Machine::X86_64)?;
+    let plan = orion_elf::plan(image, orion_elf::Machine::X86_64)?;
     let mut vm = Memory::new(pool, user);
 
     for s in plan.segments() {
         if s.address + s.bytes > BOOT {
             return Err(Error::Invalid);
         }
-        install(&mut vm, b, s.address, s.pages() * PAGE, s.data, s.access)?;
+        install(
+            &mut vm,
+            b,
+            s.address,
+            s.pages() * PAGE,
+            s.data,
+            match s.access {
+                orion_elf::Access::Read => Access::Read,
+                orion_elf::Access::ReadWrite => Access::ReadWrite,
+                orion_elf::Access::ReadExecute => Access::ReadExecute,
+            },
+        )?;
     }
     install(
         &mut vm,
@@ -87,7 +104,7 @@ fn launch<'a>(
         parent,
         state: Run::Parent,
         calls: syscall::Calls::default(),
-        child: syscall::Child::new(archive, checks::Evidence::default()),
+        child: syscall::Child::new(archive, Default::default()),
         caps: Caps::new(Inventory::new(vm)),
     };
     let caps = &mut kernel.caps;
@@ -153,7 +170,11 @@ fn launch<'a>(
         return Err(Error::Denied);
     }
     if handoff::stage() >= 5 {
-        kernel.dispatch(b, corrupt)?;
+        kernel.dispatch(
+            b,
+            #[cfg(feature = "lab")]
+            corrupt,
+        )?;
     }
     Ok(())
 }
@@ -178,10 +199,14 @@ struct Kernel<'a, 'm> {
     parent: ring::Frame,
     state: Run,
     calls: syscall::Calls,
-    child: syscall::Child<'a, 'm, &'a mut User, checks::Evidence>,
+    child: syscall::Child<'a, 'm, &'a mut User, Evidence>,
 }
 impl<'a> Kernel<'a, '_> {
-    fn dispatch(&mut self, b: &'a Budget<'a>, corrupt: Option<usize>) -> Checked<()> {
+    fn dispatch(
+        &mut self,
+        b: &'a Budget<'a>,
+        #[cfg(feature = "lab")] corrupt: Option<usize>,
+    ) -> Checked<()> {
         let Self {
             caps,
             parent: f,
@@ -189,6 +214,7 @@ impl<'a> Kernel<'a, '_> {
             calls,
             child: task,
         } = self;
+        #[cfg(feature = "lab")]
         let (mut parked, mut resumed, mut traps) = (0, 0, 0);
         let mut pass = 0;
         loop {
@@ -202,7 +228,10 @@ impl<'a> Kernel<'a, '_> {
                     Err(Error::Quota)
                 } else {
                     *remaining -= 1;
-                    traps += 1;
+                    #[cfg(feature = "lab")]
+                    {
+                        traps += 1;
+                    }
                     let vm = &caps.store_mut().vm;
                     vm.platform()
                         .activate(CHILD)
@@ -242,7 +271,10 @@ impl<'a> Kernel<'a, '_> {
                     f.rax = e as u64;
                 }
                 *state = Run::Parent;
-                resumed += 1;
+                #[cfg(feature = "lab")]
+                {
+                    resumed += 1;
+                }
                 continue;
             }
             if pass >= 192 {
@@ -252,8 +284,11 @@ impl<'a> Kernel<'a, '_> {
             if f.vector != ring::SYSCALL {
                 return Err(Error::Invalid);
             }
-            if pass > 0 && handoff::stage() >= 6 && f.rax != quartz_abi::Syscall::ThreadExit as u64
-            {
+            #[cfg(feature = "lab")]
+            let handshake = pass == 0 || handoff::stage() < 6;
+            #[cfg(not(feature = "lab"))]
+            let handshake = false;
+            if !handshake && f.rax != quartz_abi::Syscall::ThreadExit as u64 {
                 let result = calls.handle(
                     caps,
                     b,
@@ -271,113 +306,133 @@ impl<'a> Kernel<'a, '_> {
                         rights,
                         remaining: 64,
                     };
-                    parked += 1;
+                    #[cfg(feature = "lab")]
+                    {
+                        parked += 1;
+                    }
                 }
                 pass += 1;
                 continue;
             }
-            let expected = if pass == 0 {
-                quartz_abi::Syscall::ClockRead
-            } else {
-                quartz_abi::Syscall::ThreadExit
-            };
-            if f.vector != ring::SYSCALL || f.rdi != 0x33 || f.rax != expected as u64 {
-                return Err(Error::Invalid);
-            }
-            if pass > 0 {
-                if handoff::stage() >= 6 {
-                    calls.check()?;
-                    if handoff::stage() >= 7 {
-                        task.evidence.check()?;
-                        if handoff::stage() == 9 {
-                            if (parked, resumed, traps) != (12, 12, 36) {
-                                return Err(Error::Invalid);
+            #[cfg(not(feature = "lab"))]
+            return Ok(());
+            #[cfg(feature = "lab")]
+            {
+                let expected = if pass == 0 {
+                    quartz_abi::Syscall::ClockRead
+                } else {
+                    quartz_abi::Syscall::ThreadExit
+                };
+                if f.vector != ring::SYSCALL || f.rdi != 0x33 || f.rax != expected as u64 {
+                    return Err(Error::Invalid);
+                }
+                if pass > 0 {
+                    if handoff::stage() >= 6 {
+                        calls.check()?;
+                        if handoff::stage() >= 7 {
+                            task.evidence.check()?;
+                            if handoff::stage() == 9 {
+                                if (parked, resumed, traps) != (12, 12, 36) {
+                                    return Err(Error::Invalid);
+                                }
+                                serial::line(format_args!(
+                                    "[QZ:DISPATCH] parked={parked} resumed={resumed} child-traps={traps}"
+                                ));
                             }
-                            serial::line(format_args!(
-                                "[QZ:DISPATCH] parked={parked} resumed={resumed} child-traps={traps}"
-                            ));
                         }
                     }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            reply(f, Error::Denied as u64, [0; 4]);
-            if let Some(index) = corrupt {
-                let bad = f;
-                match index {
-                    0 => bad.sp = 1 << 47,
-                    1 => bad.pc = u64::MAX,
-                    2 => bad.cs = 8,
-                    3 => bad.ss = 16,
-                    _ => bad.flags |= 0x3000,
+                reply(f, Error::Denied as u64, [0; 4]);
+                if let Some(index) = corrupt {
+                    let bad = f;
+                    match index {
+                        0 => bad.sp = 1 << 47,
+                        1 => bad.pc = u64::MAX,
+                        2 => bad.cs = 8,
+                        3 => bad.ss = 16,
+                        _ => bad.flags |= 0x3000,
+                    }
+                    return match entry::enter(&caps.store_mut().vm, LAB, bad) {
+                        Err(Error::Invalid) => Err(Error::Cancelled),
+                        _ => Err(Error::Denied),
+                    };
                 }
-                return match entry::enter(&caps.store_mut().vm, LAB, bad) {
-                    Err(Error::Invalid) => Err(Error::Cancelled),
-                    _ => Err(Error::Denied),
-                };
+                pass += 1;
             }
-            pass += 1;
         }
     }
 }
+fn boot_budget(slots: u64) -> Result<Budget<'static>> {
+    Budget::new(
+        Cost {
+            pages: 96,
+            threads: 1,
+            objects: 32,
+            tables: 384,
+            slots,
+            pinned: 4,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .map_err(|_| "load budget")
+}
 pub(super) fn boot(user: &mut User, pool: &Pool<'static>, state: &State) -> Result<()> {
     let bytes = state.archive;
-    let baseline = pool.remaining();
-    let failures = if handoff::stage() >= 5 { 5 } else { 0 };
-    for case in 0..=failures + 1 {
-        let slots = if case == 0 { 1 } else { 12 };
-        let corrupt = (1..=failures).contains(&case).then(|| case - 1);
-        let b = Budget::new(
-            Cost {
-                pages: 96,
-                threads: 1,
-                objects: 32,
-                tables: 384,
-                slots,
-                pinned: 4,
-                ..Cost::default()
-            },
-            Cost::default(),
-        )
-        .map_err(|_| "load budget")?;
-        let result = launch(user, pool, &b, bytes, corrupt);
-        if slots == 1 || corrupt.is_some() {
-            // Fail at grant two or terminate a live task before returning from syscall one.
-            if result != Err(Error::Cancelled) {
-                return Err("load fault injection");
+    #[cfg(feature = "lab")]
+    {
+        let baseline = pool.remaining();
+        let failures = if handoff::stage() >= 5 { 5 } else { 0 };
+        for case in 0..=failures + 1 {
+            let slots = if case == 0 { 1 } else { 12 };
+            let corrupt = (1..=failures).contains(&case).then(|| case - 1);
+            let b = boot_budget(slots)?;
+            let result = launch(user, pool, &b, bytes, corrupt);
+            if slots == 1 || corrupt.is_some() {
+                // Fail at grant two or terminate a live task before returning from syscall one.
+                if result != Err(Error::Cancelled) {
+                    return Err("load fault injection");
+                }
+            } else {
+                result.map_err(|_| "init load")?;
             }
-        } else {
-            result.map_err(|_| "init load")?;
+            if pool.remaining() != baseline || b.used() != Cost::default() || user.leaf(A).is_some()
+            {
+                return Err("load leak");
+            }
         }
-        if pool.remaining() != baseline || b.used() != Cost::default() || user.leaf(A).is_some() {
-            return Err("load leak");
+        serial::line(format_args!(
+            "[QZ:INIT] bss stack tls bootstrap grants rollback"
+        ));
+        if handoff::stage() >= 5 {
+            serial::line(format_args!(
+                "[QZ:RING3] cpl3 syscall resumed invalid-return stopped"
+            ));
         }
+        if handoff::stage() >= 6 {
+            #[cfg(not(feature = "lab-log"))]
+            serial::line(format_args!("[QZ:LOG] disabled"));
+            serial::line(format_args!("[QZ:ABI] caps vmo invalid denied unsupported"));
+        }
+        if handoff::stage() >= 7 {
+            serial::line(format_args!(
+                "[QZ:CHILD] private-root explicit-grant started once"
+            ));
+        }
+        if handoff::stage() >= 8 {
+            serial::line(format_args!(
+                "[QZ:EXIT] normal stopped guard stale-reply reclaimed"
+            ));
+        }
+        if handoff::stage() == 9 {
+            serial::line(format_args!("[QZ:USER]"));
+        }
+        Ok(())
     }
-    serial::line(format_args!(
-        "[QZ:INIT] bss stack tls bootstrap grants rollback"
-    ));
-    if handoff::stage() >= 5 {
-        serial::line(format_args!(
-            "[QZ:RING3] cpl3 syscall resumed invalid-return stopped"
-        ));
+    #[cfg(not(feature = "lab"))]
+    {
+        let b = boot_budget(12)?;
+        launch(user, pool, &b, bytes).map_err(|_| "init load")
     }
-    if handoff::stage() >= 6 {
-        #[cfg(not(feature = "lab-log"))]
-        serial::line(format_args!("[QZ:LOG] disabled"));
-        serial::line(format_args!("[QZ:ABI] caps vmo invalid denied unsupported"));
-    }
-    if handoff::stage() >= 7 {
-        serial::line(format_args!(
-            "[QZ:CHILD] private-root explicit-grant started once"
-        ));
-    }
-    if handoff::stage() >= 8 {
-        serial::line(format_args!(
-            "[QZ:EXIT] normal stopped guard stale-reply reclaimed"
-        ));
-    }
-    if handoff::stage() == 9 {
-        serial::line(format_args!("[QZ:USER]"));
-    }
-    Ok(())
 }

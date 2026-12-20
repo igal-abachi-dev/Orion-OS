@@ -12,6 +12,32 @@ Unsupported in order. Reserved flags and invalid encodings fail with Invalid.
 Unknown operations and absent handlers return Unsupported. New incompatible
 layouts require a major version change. Never reuse a retired operation.
 
+## Reservations after VmoSeal
+
+USER-F1 reserves names and numbers only. These entries are deliberately
+absent from the callable registry. Until each implementation has a reviewed
+argument layout, authority contract and feature negotiation, an invocation
+returns Unsupported before any handler runs. No startup grants change.
+
+| Number | Reserved operation | Intended use |
+| --- | --- | --- |
+| 65 | `BudgetCreate` | Resource and scheduling policy |
+| 66 | `BudgetQuery` | Resource and scheduling policy |
+| 67 | `AddressSpaceCreate` | Resource and scheduling policy |
+| 68 | `ThreadSetPriority` | Resource and scheduling policy |
+| 69 | `CpuQuotaSet` | Resource and scheduling policy |
+| 70 | `WaitMany` | Combined bounded wait |
+| 71 | `VmoResize` | VMO lifetime |
+| 72 | `VmoDecommit` | VMO lifetime |
+| 73 | `ThreadSuspend` | Authorized debugging |
+| 74 | `ThreadReadRegisters` | Authorized debugging |
+| 75 | `IpcSend` | One-way delivery |
+| 76 | `VcpuCreate` | Virtualization |
+| 77 | `VcpuRun` | Virtualization |
+| 78 | `VcpuReadState` | Virtualization |
+| 79 | `VcpuWriteState` | Virtualization |
+| 80 | `VcpuInjectInterrupt` | Virtualization |
+
 ## Register contract
 
 x86-64 uses RAX for the operation and status. RDI, RSI, RDX, R10, R8, R9

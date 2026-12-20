@@ -1,6 +1,15 @@
 //! Restricted static ET_EXEC policy shared by the bootstrap loader and
 //! the unprivileged process manager. All program bytes borrow the input.
-use crate::hal::{Access, PAGE_BYTES as PAGE};
+#![no_std]
+#![forbid(unsafe_code)]
+// Both current static executable profiles use 4 KiB pages.
+const PAGE: u64 = 4096;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    ReadWrite,
+    ReadExecute,
+}
 use quartz_abi::Error;
 const MAX: usize = 8;
 #[derive(Clone, Copy)]

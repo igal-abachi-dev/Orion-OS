@@ -1,8 +1,5 @@
 //! Build guest programs apart from both the host and the kernel.
-use quartz_core::{
-    elf::{Machine, plan},
-    hal::Access,
-};
+use orion_elf::{Access, Machine, plan};
 use std::{fs, process::Command};
 
 pub fn init() -> Result<Vec<u8>, String> {

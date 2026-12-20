@@ -1,15 +1,19 @@
 use quartz_abi::{Error, Kind, Rights, Syscall as Op};
 use quartz_core::{cap::References, hal::*, mem::*, syscall::*, vm::Vm};
 #[derive(Default)]
-struct Fake {
+struct Fake<'a> {
+    track: Option<&'a Budget<'a>>,
+    removals: [u64; 4],
+    count: usize,
+    fail_unmap: std::cell::Cell<bool>,
     leaves: Vec<(Page, Mapping)>,
 }
-impl Frames for Fake {
+impl Frames for Fake<'_> {
     fn zero(&mut self, _: Frame) -> Result<(), Error> {
         Ok(())
     }
 }
-impl Translation for Fake {
+impl Translation for Fake<'_> {
     fn replace(
         &mut self,
         s: Space,
@@ -19,6 +23,9 @@ impl Translation for Fake {
     ) -> Result<(), Error> {
         assert_eq!(s, Space(1));
         assert_eq!(self.leaves.iter().find(|(q, _)| *q == p).map(|x| x.1), old);
+        if new.is_none() && self.fail_unmap.get() {
+            return Err(Error::Busy);
+        }
         self.leaves.retain(|x| x.0 != p);
         if let Some(m) = new {
             self.leaves.push((p, m))
@@ -26,7 +33,22 @@ impl Translation for Fake {
         Ok(())
     }
 }
-impl UserAccess for Fake {
+impl RevokeTranslation for Fake<'_> {
+    fn invalidate_live(&mut self, space: Space, page: Page, expected: Mapping) {
+        assert_eq!(space, Space(1));
+        if let Some(b) = self.track {
+            self.removals[self.count] = b.used().slots;
+            self.count += 1;
+        }
+        let i = self
+            .leaves
+            .iter()
+            .position(|v| *v == (page, expected))
+            .unwrap();
+        self.leaves.remove(i);
+    }
+}
+impl UserAccess for Fake<'_> {
     fn verify(&self, _: Space, _: Page, _: Mapping) -> Result<(), Error> {
         Err(Error::Denied)
     }
@@ -34,7 +56,7 @@ impl UserAccess for Fake {
         Err(Error::Invalid)
     }
 }
-impl Platform for Fake {
+impl Platform for Fake<'_> {
     fn active(&self, s: Space) -> bool {
         s == Space(1)
     }
@@ -223,4 +245,120 @@ fn user_d9_seal_requires_factory_and_preserves_revocation() {
     }
     assert_eq!(initial, pool.remaining());
     assert_eq!(b.used(), Cost::default());
+}
+
+#[test]
+fn user_f7_invalidate_every_leaf_before_releasing_either_authority() {
+    for by_space in [false, true] {
+        let bitmap = Box::leak(Box::new([0; 8]));
+        let pool = Pool::new(
+            Bitmap::seed(bitmap, Frame::from_address(0).unwrap(), &[(0, 256 * 4096)]).unwrap(),
+        );
+        let initial = pool.remaining();
+        let b = Budget::new(
+            Cost {
+                pages: 64,
+                objects: 32,
+                tables: 128,
+                slots: 12,
+                pinned: 8,
+                ..Cost::default()
+            },
+            Cost::default(),
+        )
+        .unwrap();
+        {
+            let fake = Fake {
+                track: Some(&b),
+                ..Fake::default()
+            };
+            let mut caps = Caps::new(Inventory::new(Vm::new(&pool, fake)));
+            let sid = caps.store_mut().space.insert(&b, Space(1)).unwrap();
+            let oid = caps
+                .store_mut()
+                .vm
+                .create(&b, Rights::MANAGE, 8192)
+                .unwrap();
+            let rights = Rights::MAP | Rights::REVOKE | Rights::DERIVE;
+            let space = caps.grant(0, &b, sid, rights).unwrap();
+            let vmo = caps.grant(0, &b, oid, rights | Rights::READ).unwrap();
+            caps.store_mut().release(sid);
+            caps.store_mut().release(oid);
+            let root = if by_space { space } else { vmo };
+            let subset = if by_space {
+                Rights::MAP
+            } else {
+                Rights::MAP | Rights::READ
+            };
+            let branch = caps
+                .derive(0, &b, root, subset | Rights::REVOKE | Rights::DERIVE, None)
+                .unwrap();
+            let a = caps.derive(0, &b, branch, subset, None).unwrap();
+            let c = caps.derive(0, &b, branch, subset, None).unwrap();
+            let sibling = caps.derive(0, &b, root, subset, None).unwrap();
+            let mut calls = Calls::default();
+            let mut child = Child::new(&[], ());
+            let args = |cap: quartz_abi::CapId, base| {
+                if by_space {
+                    [cap.raw(), vmo.raw(), base, 0, 8192, 1]
+                } else {
+                    [space.raw(), cap.raw(), base, 0, 8192, 1]
+                }
+            };
+            let revoke = [branch.raw(), 0, 0, 0, 0, 0];
+            for (cap, base) in [(a, 0x3000000), (c, 0x3010000), (sibling, 0x3020000)] {
+                assert_eq!(
+                    calls
+                        .handle(&mut caps, &b, Op::VmMap as u64, args(cap, base), &mut child)
+                        .status,
+                    0
+                );
+            }
+            caps.close(0, a).unwrap();
+            let before = b.used().slots;
+            caps.store_mut().vm.platform().fail_unmap.set(true);
+            let mut unmap = args(c, 0x3010000);
+            unmap[5] = 0;
+            assert_eq!(
+                calls
+                    .handle(&mut caps, &b, Op::VmUnmap as u64, unmap, &mut child)
+                    .status,
+                Error::Busy as u64
+            );
+            assert_eq!(caps.store_mut().vm.platform().leaves.len(), 6);
+            let r = calls.handle(&mut caps, &b, Op::CapRevoke as u64, revoke, &mut child);
+            caps.store_mut().vm.platform().fail_unmap.set(false);
+            assert_eq!(r.status, 0);
+            assert_eq!(b.used().slots, before - 1);
+            assert_eq!(caps.inspect(0, c), Err(Error::Stale));
+            assert!(caps.inspect(0, sibling).is_ok());
+            assert_eq!(
+                calls
+                    .handle(&mut caps, &b, Op::CapRevoke as u64, revoke, &mut child)
+                    .status,
+                0
+            );
+            let h = caps.store_mut().vm.platform();
+            assert_eq!(h.count, 4);
+            assert_eq!(h.removals, [before; 4]);
+            assert_eq!(
+                h.leaves.iter().map(|x| x.0.address()).collect::<Vec<_>>(),
+                [0x3020000, 0x3021000]
+            );
+            assert_eq!(
+                calls
+                    .handle(
+                        &mut caps,
+                        &b,
+                        Op::VmUnmap as u64,
+                        args(sibling, 0x3020000),
+                        &mut child
+                    )
+                    .status,
+                0
+            );
+        }
+        assert_eq!(pool.remaining(), initial);
+        assert_eq!(b.used(), Cost::default());
+    }
 }

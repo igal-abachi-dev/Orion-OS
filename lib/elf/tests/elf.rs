@@ -1,4 +1,4 @@
-use quartz_core::{elf::*, hal::Access};
+use orion_elf::*;
 fn fixture() -> Vec<u8> {
     let mut f = vec![0; 0x2008];
     f[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");

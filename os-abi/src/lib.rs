@@ -67,6 +67,29 @@ registry!(
     VmoSeal = 64
 );
 
+// Numbers only. Keep these out of Syscall and dispatch until the
+// operation, authority contract and version negotiation pass review.
+registry!(
+    ReservedSyscall,
+    Unsupported,
+    BudgetCreate = 65,
+    BudgetQuery = 66,
+    AddressSpaceCreate = 67,
+    ThreadSetPriority = 68,
+    CpuQuotaSet = 69,
+    WaitMany = 70,
+    VmoResize = 71,
+    VmoDecommit = 72,
+    ThreadSuspend = 73,
+    ThreadReadRegisters = 74,
+    IpcSend = 75,
+    VcpuCreate = 76,
+    VcpuRun = 77,
+    VcpuReadState = 78,
+    VcpuWriteState = 79,
+    VcpuInjectInterrupt = 80
+);
+
 /// No global syscall flags are assigned in v0. Operation-specific arguments
 /// are decoded by each handler. An absent handler has no side effects.
 pub fn dispatch<T>(

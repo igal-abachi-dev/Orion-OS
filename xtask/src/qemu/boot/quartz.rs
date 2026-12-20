@@ -203,7 +203,7 @@ fn check(
     variant: u8,
     previous: &mut Option<LayoutSample>,
 ) -> Result<(), String> {
-    let bare = case == "USER-D2" && variant == 9;
+    let bare = matches!(case, "USER-D2" | "USER-F3") && variant == 9;
     let negative = variant != 0 && !bare && case != "USER-E6";
     let isolation = !bare && !case.starts_with("BOOT-");
     let out = root.join("out/runs");
@@ -217,6 +217,18 @@ fn check(
             && !matches!(case, "USER-C1")
             && variant != 8,
     )?;
+    if case == "USER-F3" {
+        for needle in [
+            "[QZ:DISPATCH]",
+            "load fault injection",
+            "[QZ:CHILD]",
+            "[QZ:USER]",
+        ] {
+            if elf.windows(needle.len()).any(|w| w == needle.as_bytes()) == bare {
+                return Err(format!("wrong lab evidence profile for {needle}"));
+            }
+        }
+    }
     let build = crate::hashing::sha256_hex(&elf);
     let repeat = previous.is_some();
     // E6 compares byte-identical media. The host still creates a fresh
@@ -242,7 +254,8 @@ fn check(
             "USER-C2" => 6,
             "USER-C3" => 7,
             "USER-C4" => 8,
-            "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6" | "USER-E7" | "USER-C5" => 9,
+            "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6" | "USER-E7"
+            | "USER-C5" => 9,
             _ => return Err("unknown isolation stage".into()),
         };
         elf[off + 70] = stage;
@@ -505,11 +518,11 @@ fn check(
                 ("USER-C3", false) => "suspended-child",
                 ("USER-C3", true) => "child-no-log",
                 ("USER-C4", false) => "fault-reply",
-                ("USER-D2", _) if bare => "bare-ignores-probes",
-                ("USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5", false) => {
+                ("USER-F3" | "USER-D2", _) if bare => "bare-ignores-probes",
+                ("USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5", false) => {
                     "user-isolation"
                 }
-                ("USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5", true) => {
+                ("USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5", true) => {
                     "user-isolation-no-log"
                 }
                 ("MEM-C4", false) => "user-copy",
@@ -568,7 +581,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "USER-C2" => &[0, 8],
         "USER-C3" => &[0, 8],
         "USER-C4" => &[0],
-        "USER-D2" => &[9, 0, 8],
+        "USER-F3" | "USER-D2" => &[9, 0, 8],
         "USER-D3" | "USER-D4" | "USER-D6" | "USER-C5" => &[0, 8],
         "MEM-C4" => &[0],
         _ => &[0, 1],

@@ -27,7 +27,7 @@ pub(super) fn verify(elf: &[u8], end: u64, requests: usize) -> Result<(), String
         .get(off as usize..off.checked_add(size).ok_or(bad)? as usize)
         .ok_or(bad)?;
     let mut tags = std::collections::BTreeMap::new();
-    for row in table.chunks_exact(16) {
+    for row in table.as_chunks::<16>().0.iter() {
         let (key, val) = (word(row, 0), word(row, 8));
         if !matches!(
             key,
@@ -57,7 +57,11 @@ pub(super) fn verify(elf: &[u8], end: u64, requests: usize) -> Result<(), String
     }
     let base = word(ro, 8) + (rela - word(ro, 16));
     let mut targets = BTreeSet::new();
-    for row in elf[base as usize..(base + bytes) as usize].chunks_exact(24) {
+    for row in elf[base as usize..(base + bytes) as usize]
+        .as_chunks::<24>()
+        .0
+        .iter()
+    {
         let (dst, kind, addend) = (word(row, 0), word(row, 8), word(row, 16));
         if kind != 8
             || !dst.is_multiple_of(8)
@@ -76,8 +80,10 @@ fn user_e6_reject_text_symbol_and_foreign_addend() {
     let elf = super::kernel(&crate::repo::root()).unwrap();
     let off = word(&elf, 296) as usize;
     let rel = elf[off..]
-        .chunks_exact(16)
-        .find(|r| word(r, 0) == 7)
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .find(|&r| word(r, 0) == 7)
         .unwrap();
     let start = (word(rel, 8) - word(&elf, 136) + word(&elf, 128)) as usize;
     for (i, value) in [

@@ -135,6 +135,12 @@ impl<const N: usize> Aliases<N> {
         self.cpu[i] = Some(a);
         Ok(())
     }
+    fn revoke_leaf(&mut self, h: &mut impl crate::hal::RevokeTranslation, s: Space, p: Page) {
+        let i = self.index(s, p).expect("live region owns alias");
+        let leaf = self.cpu[i].expect("live alias");
+        h.invalidate_live(s, p, leaf.mapping);
+        self.cpu[i] = None;
+    }
     pub fn unmap(&mut self, h: &mut impl Translation, s: Space, p: Page) -> Result<(), Error> {
         let i = self.index(s, p)?;
         h.replace(s, p, self.lookup(s, p), None)?;

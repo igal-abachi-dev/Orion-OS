@@ -14,7 +14,7 @@ pub use child::{Child, Event, Observer, Start, TOP};
 type Checked<T> = Result<T, Error>;
 pub const LAB: Space = Space(1);
 pub const CHILD: Space = Space(2);
-pub trait Platform: Frames + UserAccess {
+pub trait Platform: Frames + UserAccess + crate::hal::RevokeTranslation {
     fn active(&self, space: Space) -> bool;
     fn switch(&self, space: Space) -> Checked<()>;
     fn unmapped(&self, space: Space, address: u64) -> bool;

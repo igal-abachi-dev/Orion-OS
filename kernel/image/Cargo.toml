@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 bare = []
-lab = []
+lab = ["quartz-core/lab"]
 lab-log = ["lab","quartz-core/lab-log"]
 
 [[bin]]
@@ -19,6 +19,7 @@ test = false
 bench = false
 
 [dependencies]
+orion-elf = { path = "../../lib/elf" }
 quartz-core = { path = "../core" }
 quartz-abi = { path = "../../os-abi" }
 quartz-boot = { path = "../../boot" }

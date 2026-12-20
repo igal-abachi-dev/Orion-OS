@@ -98,7 +98,7 @@ pub fn parse_policy(text: &str) -> Result<Policy, String> {
 pub fn load_workspace(
     root: &Path,
     policy: &Policy,
-) -> Result<(Vec<CrateInfo>, Vec<String>), String> {
+) -> Result<(PathBuf, Vec<CrateInfo>, Vec<String>), String> {
     let out = Command::new("cargo")
         .current_dir(root)
         .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
@@ -134,7 +134,17 @@ pub fn load_workspace(
             None => unclassified.push(name),
         }
     }
-    Ok((crates, unclassified))
+    // Cargo reports absolute paths for both the manifests and workspace
+    // even when ORION_ROOT is relative. Compare paths from the same source.
+    let workspace = PathBuf::from(
+        v["workspace_root"]
+            .as_str()
+            .ok_or("missing workspace root")?,
+    );
+    if !workspace.is_absolute() {
+        return Err("invalid workspace root".into());
+    }
+    Ok((workspace, crates, unclassified))
 }
 
 /// Replace comments, strings and char literals with spaces, keeping line structure.
@@ -420,13 +430,45 @@ pub fn check_all(crates: &[CrateInfo], policy: &Policy) -> LayerReport {
     report
 }
 
+// Check all declared workspace edges, including optional and target-only
+// dependencies. A library cannot indirectly reintroduce kernel internals.
+fn user_dependencies(root: &Path, crates: &[CrateInfo]) -> Vec<String> {
+    let mut errors = Vec::new();
+    let user = root.join("user");
+    let kernel = root.join("kernel");
+    for app in crates.iter().filter(|c| c.dir.starts_with(&user)) {
+        let mut pending = vec![app];
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(c) = pending.pop() {
+            if !visited.insert(&c.name) {
+                continue;
+            }
+            for dep in &c.deps {
+                if let Some(next) = crates.iter().find(|n| n.name == dep.name) {
+                    if next.dir.starts_with(&kernel) || next.name == "quartz-core" {
+                        errors.push(format!(
+                            "{}: forbidden kernel dependency {} via {}",
+                            app.name, next.name, c.name
+                        ));
+                    } else {
+                        pending.push(next);
+                    }
+                }
+            }
+        }
+    }
+    errors
+}
 /// Run the check for the real workspace, including unclassified members.
 pub fn check_workspace(root: &Path) -> Result<LayerReport, String> {
     let text = fs::read_to_string(root.join("profiles/lab/layering.json"))
         .map_err(|e| format!("cannot read profiles/lab/layering.json: {e}"))?;
     let policy = parse_policy(&text)?;
-    let (crates, unclassified) = load_workspace(root, &policy)?;
+    let (workspace, crates, unclassified) = load_workspace(root, &policy)?;
     let mut report = check_all(&crates, &policy);
+    report
+        .violations
+        .extend(user_dependencies(&workspace, &crates));
     for u in unclassified {
         report.violations.push(format!(
             "{u}: workspace member is not classified in profiles/lab/layering.json"
@@ -554,6 +596,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn user_f2_kernel_dependencies_are_forbidden_even_through_a_library() {
+        let root = Path::new("workspace");
+        let (_a, mut app) = fixture("renamed-app", Class::AuditedUnsafe, GOOD_LEAF, &["adapter"]);
+        app.dir = root.join("user/services/future");
+        let (_b, mut adapter) = fixture("adapter", Class::SafeLeaf, GOOD_LEAF, &["quartz-core"]);
+        let (_c, mut core) = fixture("quartz-core", Class::SafeLeaf, GOOD_LEAF, &[]);
+        core.dir = root.join("kernel/core");
+        let mut crates = vec![app, adapter.clone(), core];
+        assert_eq!(user_dependencies(root, &crates).len(), 1);
+        adapter.deps.clear();
+        crates[1] = adapter;
+        assert!(user_dependencies(root, &crates).is_empty());
+        crates[0].deps.push(Dep {
+            name: "quartz-core".into(),
+            target: Some("cfg(target_arch = \"aarch64\")".into()),
+        });
+        assert_eq!(user_dependencies(root, &crates).len(), 1);
+        let report = check_workspace(&crate::repo::root()).unwrap();
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+    }
+    #[test]
+    fn user_f2_relative_cargo_root_still_checks_real_users() {
+        let p = parse_policy(include_str!("../../profiles/lab/layering.json")).unwrap();
+        let (root, mut crates, _) = load_workspace(Path::new("."), &p).unwrap();
+        let app = crates.iter_mut().find(|c| c.name == "orion-init").unwrap();
+        app.deps.push(Dep {
+            name: "quartz-core".into(),
+            target: None,
+        });
+        assert!(
+            user_dependencies(&root, &crates)
+                .iter()
+                .any(|v| v.contains("orion-init"))
+        );
+    }
     #[test]
     fn lab_a3_dependency_direction_is_enforced() {
         let (_d1, hal) = fixture("hal", Class::AuditedUnsafe, "#![no_std]\n", &[]);

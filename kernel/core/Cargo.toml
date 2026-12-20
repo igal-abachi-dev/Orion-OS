@@ -7,7 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-lab-log = []
+lab = []
+lab-log = ["lab"]
 
 [dependencies]
 quartz-abi = { path = "../../os-abi" }

@@ -2,8 +2,8 @@ use quartz_abi::{Error, Kind, Rights as R};
 use quartz_core::{cap::*, mem::*};
 #[derive(Default)]
 struct Hooks([Vec<Resolved>; 3]);
-impl Invalidate for Hooks {
-    fn mappings(&mut self, b: Branch) {
+impl<H: References> Invalidate<H> for Hooks {
+    fn mappings(&mut self, b: Branch, _: &mut H) {
         self.0[0].retain(|c| !b.contains(c))
     }
     fn transfers(&mut self, b: Branch) {

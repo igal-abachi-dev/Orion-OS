@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 bare = []
-lab = ["orion-rt/lab"]
+lab = ["orion-rt/lab", "dep:orion-elf", "dep:quartz-boot"]
 
 [[bin]]
 name = "init"
@@ -25,8 +25,8 @@ test = false
 bench = false
 
 [dependencies]
-quartz-core = { path = "../../kernel/core" }
-quartz-boot = { path = "../../boot" }
+orion-elf = { path = "../../lib/elf", optional = true }
+quartz-boot = { path = "../../boot", optional = true }
 quartz-abi = { path = "../../os-abi" }
 orion-rt = { path = "../../lib/rt" }
 

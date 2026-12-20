@@ -2,7 +2,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 pub mod cap;
-pub mod elf;
 pub mod hal;
 pub mod mem;
 pub mod syscall;

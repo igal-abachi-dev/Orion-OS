@@ -256,6 +256,15 @@ fn setup(mut t: Tables, state: &'static State) -> Checked<(User, Pool<'static>)>
         Pool::new(bitmap),
     ))
 }
+impl quartz_core::hal::RevokeTranslation for &mut User {
+    fn invalidate_live(&mut self, space: Space, page: Page, expected: Mapping) {
+        // Nonzero old leaf selects only the allocation-free walk. BSP only,
+        // PCID disabled, no global user pages. install flushes before reuse.
+        let old = self.encode(Some(expected)).expect("owned user frame");
+        self.install(space, page.address(), old, 0)
+            .expect("live leaf under exclusive VM lock");
+    }
+}
 impl Translation for &mut User {
     fn replace(
         &mut self,

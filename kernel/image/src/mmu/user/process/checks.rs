@@ -2,6 +2,7 @@
 //! operations and real fault frames, never select a reason from the fixture.
 use super::*;
 use quartz_abi::task::{FAULT, STOPPED};
+use quartz_core::{hal::Buffer, task::Lifecycle};
 
 #[derive(Default)]
 pub(super) struct Evidence {

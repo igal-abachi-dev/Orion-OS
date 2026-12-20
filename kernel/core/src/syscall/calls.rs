@@ -10,7 +10,6 @@ struct MappingLease {
     grant: MapGrant,
     base: u64,
     bytes: u64,
-    dead: bool,
 }
 pub struct Reply {
     pub status: u64,
@@ -21,12 +20,18 @@ pub struct Calls {
     maps: [Option<MappingLease>; 8],
     #[cfg(feature = "lab-log")]
     logged: bool,
+    #[cfg(feature = "lab")]
     observed: u64,
 }
-impl Invalidate for Calls {
-    fn mappings(&mut self, branch: Branch) {
-        for lease in self.maps.iter_mut().flatten() {
-            lease.dead |= lease.authority.iter().any(|c| branch.contains(c))
+impl<H: Platform> Invalidate<Inventory<'_, H>> for Calls {
+    fn mappings(&mut self, branch: Branch, store: &mut Inventory<'_, H>) {
+        for slot in &mut self.maps {
+            if let Some(m) = *slot
+                && m.authority.iter().any(|c| branch.contains(c))
+            {
+                store.vm.revoke_mapping(m.grant, m.base, m.bytes);
+                *slot = None;
+            }
         }
     }
     // No queued transfers or waits before the IPC subsystem starts.
@@ -34,6 +39,7 @@ impl Invalidate for Calls {
     fn transfers(&mut self, _: Branch) {}
 }
 impl Calls {
+    #[cfg(feature = "lab")]
     pub fn check(&self) -> Checked<()> {
         if self.observed != 0xff || self.maps.iter().any(Option::is_some) {
             return Err(Error::Invalid);
@@ -68,17 +74,20 @@ impl Calls {
                 _ => self.execute(caps, b, tag, args),
             })
         });
-        self.observed |= match (Op::try_from(op), result) {
-            (Err(Error::Unsupported), Err(Error::Unsupported)) => 1,
-            (_, Err(Error::Invalid)) => 2,
-            (_, Err(Error::Denied)) => 4,
-            (Ok(Op::CapDerive), Ok(_)) => 8,
-            (Ok(Op::VmMap), Ok(_)) => 16,
-            (Ok(Op::VmProtect), Ok(_)) => 32,
-            (Ok(Op::VmUnmap), Ok(_)) => 64,
-            (Ok(Op::CapRevoke), Ok(_)) => 128,
-            _ => 0,
-        };
+        #[cfg(feature = "lab")]
+        {
+            self.observed |= match (Op::try_from(op), result) {
+                (Err(Error::Unsupported), Err(Error::Unsupported)) => 1,
+                (_, Err(Error::Invalid)) => 2,
+                (_, Err(Error::Denied)) => 4,
+                (Ok(Op::CapDerive), Ok(_)) => 8,
+                (Ok(Op::VmMap), Ok(_)) => 16,
+                (Ok(Op::VmProtect), Ok(_)) => 32,
+                (Ok(Op::VmUnmap), Ok(_)) => 64,
+                (Ok(Op::CapRevoke), Ok(_)) => 128,
+                _ => 0,
+            };
+        }
         outputs[0] = result.unwrap_or(0);
         Reply {
             status: result.err().map_or(0, |e| e as u64),
@@ -109,14 +118,6 @@ impl Calls {
         match op {
             Op::CapRevoke => {
                 caps.revoke(0, id, self)?;
-                for slot in &mut self.maps {
-                    if let Some(m) = *slot
-                        && m.dead
-                    {
-                        caps.store_mut().vm.unmap(m.grant, m.base, m.bytes)?;
-                        *slot = None;
-                    }
-                }
             }
             Op::CapDerive => {
                 let parent = caps.inspect(0, id)?;
@@ -192,7 +193,6 @@ impl Calls {
                         grant: g,
                         base: y,
                         bytes: n,
-                        dead: false,
                     });
                 } else {
                     if z != 0 {
@@ -203,8 +203,7 @@ impl Calls {
                         .iter_mut()
                         .find(|m| {
                             m.is_some_and(|m| {
-                                !m.dead
-                                    && m.base == y
+                                m.base == y
                                     && m.bytes == n
                                     && m.authority[1].object == object.object
                             })

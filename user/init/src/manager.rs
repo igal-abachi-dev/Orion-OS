@@ -1,11 +1,8 @@
 //! Unprivileged static loader. The kernel sees bounded mapping requests,
 //! never an ELF header for a child.
+use orion_elf::{Access, Machine, plan};
 use orion_rt::calls;
 use quartz_abi::{Error, Rights};
-use quartz_core::{
-    elf::{Machine, plan},
-    hal::Access,
-};
 pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), Error> {
     let archive = thread.archive();
     let authority = thread.boot.handles[thread.boot.count as usize - 1];
