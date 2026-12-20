@@ -200,3 +200,23 @@ the design is strong:
 
 
 
+
+
+
+• Clean Hardware Boundary (kernel/hal/x86_64): Moving mmu, traps, execution, and vectors.S out of kernel/image into kernel/hal/x86_64 gives you an exact, isolated home for future Intel VT-x (VMX) / AMD-V (SVM) and EPT/NPT nested page table code. kernel/image is now strictly a thin bootable target wrapper (main.rs + linker scripts).
+
+• Shared Safe Leaf Crates (lib/elf): Extracting ELF parsing out of kernel/core into lib/elf means both your kernel/init loader and a future user-space VMM (to load a guest Linux vmlinux ELF directly, just like Firecracker) can reuse the exact same tested parser.
+
+• Reserved ABI & Layering Enforcement (os-abi/tests/reserved.rs + profiles/lab/layering.json): Adding explicit reserved-slot ABI tests and expanding xtask/src/layering.rs ensures your future hypervisor syscalls (vcpu_create, vcpu_run, ept_map) won't break existing capability layouts or violate crate dependency rules
+
+
+
+
+• Solving Real Hardware via Driver VMs (VFIO-style Passthrough): Relying purely on emulated VirtIO solves running Linux software, not driving your X570's AQC107 NIC and AX200 Wi-Fi. Hooking your hypervisor into the VFIO-style device-assignment broker in plan.md (IOMMU device groups, DMA mappings, and MSI interrupt remapping) lets a small Linux driver VM run stock drivers cleanly while keeping them isolated from Quartz.
+
+• Preserving Quartz's Security Invariants:
+	• W^X & Aliases: Treating guest RAM as a distinct "guest" mapping class—RWX inside the guest's NPT, strictly RW (non-executable) in the host and VMM—preserves your core Aliases invariant without weakening executable sealing rules for native user space.
+	
+	• Capability Isolation for Agents: Spawning one ephemeral microVM per agent task backed by a CoW branch snapshot and net-gateway enforces least privilege, whereas exposing /var/run/docker.sock gives an agent full root control over a shared VM.
+
+• Practical Reuse (rust-vmm & orion-vm): Adapting rust-vmm crates (virtio-queue, vm-memory, linux-loader) saves months of boilerplate under a compatible BSD-3/Apache-2.0 license, and reusing the WHPX-backed orion-vm device models (nvme, e1000e) as test fixtures fits right into your existing xtask test workflow.
