@@ -1,5 +1,6 @@
 //! BSP exception and privilege transition boundary.
 pub(crate) mod entry;
+mod frame;
 pub mod ring;
 use super::{halt, serial};
 use core::arch::{asm, global_asm};

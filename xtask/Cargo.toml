@@ -22,6 +22,7 @@ serde_json = "1"
 sha2 = "0.11"
 ed25519-dalek = { version = "3", features = ["zeroize"] }
 getrandom = "0.4"
+zeroize = "1.9"
 
 [lints]
 workspace = true

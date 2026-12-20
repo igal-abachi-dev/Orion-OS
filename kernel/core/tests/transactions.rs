@@ -1,0 +1,281 @@
+//! The fake has its own live PTEs and physical bytes. Fail each fallible
+//! step in a clean child construction, then repeat against the same tables.
+use quartz_abi::{
+    Error, Kind, Rights as R, Syscall as Op,
+    task::{FAULT, SUPERVISE, TERMINATE},
+};
+use quartz_core::{
+    cap::References,
+    hal::*,
+    mem::*,
+    syscall::*,
+    task::{Death, Lifecycle},
+    vm::Vm,
+};
+use std::{cell::Cell, collections::BTreeMap};
+
+struct Machine {
+    current: Cell<Space>,
+    leaves: BTreeMap<(Space, Page), Mapping>,
+    bytes: BTreeMap<Frame, [u8; 4096]>,
+    next: Cell<usize>,
+    fail: Cell<usize>,
+}
+impl Machine {
+    fn step(&self) -> Result<(), Error> {
+        let n = self.next.get() + 1;
+        self.next.set(n);
+        if n == self.fail.get() {
+            Err(Error::Quota)
+        } else {
+            Ok(())
+        }
+    }
+}
+impl Frames for Machine {
+    fn zero(&mut self, f: Frame) -> Result<(), Error> {
+        self.step()?;
+        self.bytes.insert(f, [0; 4096]);
+        Ok(())
+    }
+}
+impl Translation for Machine {
+    fn replace(
+        &mut self,
+        s: Space,
+        p: Page,
+        old: Option<Mapping>,
+        new: Option<Mapping>,
+    ) -> Result<(), Error> {
+        assert_eq!(self.leaves.get(&(s, p)).copied(), old);
+        if new.is_some() || self.current.get() == CHILD {
+            self.step()?;
+        }
+        if let Some(m) = new {
+            self.leaves.insert((s, p), m);
+        } else {
+            self.leaves.remove(&(s, p));
+        }
+        Ok(())
+    }
+}
+impl RevokeTranslation for Machine {
+    fn invalidate_live(&mut self, s: Space, p: Page, m: Mapping) {
+        assert_eq!(self.current.get(), LAB);
+        assert_eq!(self.leaves.remove(&(s, p)), Some(m));
+    }
+}
+impl UserAccess for Machine {
+    fn verify(&self, s: Space, p: Page, m: Mapping) -> Result<(), Error> {
+        assert_eq!(self.current.get(), s);
+        assert_eq!(self.leaves.get(&(s, p)), Some(&m));
+        self.step()
+    }
+    fn transfer(&mut self, s: Space, a: u64, b: Buffer<'_>) -> Result<(), Error> {
+        self.step()?;
+        let p = Page::from_address(a)?;
+        let m = self.leaves[&(s, p)];
+        let data = self.bytes.get_mut(&m.frame).unwrap();
+        match b {
+            Buffer::FromUser(out) => out.copy_from_slice(&data[..out.len()]),
+            Buffer::ToUser(input) => {
+                assert_eq!(m.access, Access::ReadWrite);
+                data[..input.len()].copy_from_slice(input);
+            }
+        }
+        Ok(())
+    }
+}
+impl Platform for Machine {
+    fn active(&self, s: Space) -> bool {
+        self.current.get() == s
+    }
+    fn switch(&self, s: Space) -> Result<(), Error> {
+        self.current.set(s);
+        if s == CHILD {
+            self.step()?;
+        }
+        Ok(())
+    }
+    fn unmapped(&self, s: Space, a: u64) -> bool {
+        !self
+            .leaves
+            .contains_key(&(s, Page::from_address(a).unwrap()))
+    }
+    fn debug(&self, _: &str) {
+        panic!("no debug grant")
+    }
+}
+
+const ENTRY: u64 = 0x400000;
+const DESC: u64 = 0x900000;
+fn exercise(slots: u64, objects: u64, threads: u64, malformed: bool, failures: bool) {
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let initial = pool.remaining();
+    let b = Budget::new(
+        Cost {
+            slots,
+            pages: 64,
+            objects,
+            tables: 128,
+            pinned: 4,
+            threads,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    {
+        let h = Machine {
+            current: Cell::new(LAB),
+            leaves: BTreeMap::new(),
+            bytes: BTreeMap::new(),
+            next: Cell::new(0),
+            fail: Cell::new(0),
+        };
+        let mut vm = Vm::new(&pool, h);
+        let second = if malformed { ENTRY } else { ENTRY + 4096 };
+        let data: Vec<_> = [ENTRY, 4096, 0, 1, 5, second, 4096, 1, 1, 3]
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect();
+        load_into(&mut vm, &b, LAB, DESC, 4096, &data, Access::Read).unwrap();
+        let mut caps = Caps::new(Inventory::new(vm));
+        let owner = caps.store_mut().budget.insert(&b, &b).unwrap();
+        let budget = caps.grant(0, &b, owner, R::MANAGE).unwrap();
+        caps.store_mut().release(owner);
+        let manager = caps.store_mut().processes.insert(&b, true).unwrap();
+        let authority = caps.grant(0, &b, manager, R::MANAGE).unwrap();
+        caps.store_mut().release(manager);
+        let request = [
+            authority.raw(),
+            budget.raw(),
+            DESC,
+            2,
+            ENTRY,
+            R::WAIT.bits(),
+        ];
+        let mut task = Child::new(&[0xaa, 0xbb], ());
+        let baseline = (b.used(), pool.remaining());
+        let mut fail = if failures { 1 } else { 0 };
+        let process = loop {
+            let h = caps.store_mut().vm.platform();
+            h.fail.set(fail);
+            h.next.set(0);
+            let result = task.request(&mut caps, &b, Op::ProcCreate, request);
+            let h = caps.store_mut().vm.platform();
+            h.fail.set(0);
+            assert!(h.active(LAB));
+            if let Ok(handle) = result {
+                assert!(!malformed);
+                if failures {
+                    assert!(fail > 60);
+                }
+                break Some(handle);
+            }
+            assert!(task.start.is_none());
+            assert_eq!(h.leaves.len(), 1, "step {fail}");
+            assert_eq!((b.used(), pool.remaining()), baseline, "step {fail}");
+            if malformed {
+                assert_eq!(
+                    h.next.get(),
+                    2,
+                    "malformed image reached allocation or switch"
+                );
+            }
+            if !failures {
+                break None;
+            }
+            assert!(fail < 256, "no successful control");
+            fail += 1;
+        };
+        if let Some(p) = process {
+            let before = b.used();
+            let thread = task.request(
+                &mut caps,
+                &b,
+                Op::ThreadCreate,
+                [p, ENTRY, 0, SUPERVISE, 0, 0],
+            );
+            assert_eq!(thread.is_ok(), slots >= 5 && objects >= 10 && threads > 0);
+            if let Ok(t) = thread {
+                let start = [t, 0, 0, 0, 0, 0];
+                task.request(&mut caps, &b, Op::ThreadStart, start).unwrap();
+                assert!(task.start.take().is_some());
+                let death = Death::Fault {
+                    vector: 14,
+                    address: 7,
+                    error: 4,
+                };
+                task.complete(&mut caps, &b, R::MANAGE, Ok(death)).unwrap();
+                let report = task.wait(&mut caps, &b, p).unwrap();
+                assert_eq!(report[..3], [FAULT + 14, 7, 4]);
+                let at_death = b.used();
+                assert_eq!(
+                    task.complete(&mut caps, &b, R::MANAGE, Ok(death)),
+                    Err(Error::Busy)
+                );
+                assert_eq!(b.used(), at_death);
+                assert_eq!(report[3] != 0, slots >= 6 && objects >= 11);
+                if report[3] != 0 {
+                    let reply = [report[3], TERMINATE, 0, 0, 0, 0];
+                    task.request(&mut caps, &b, Op::FaultReply, reply).unwrap();
+                    assert_eq!(
+                        task.request(&mut caps, &b, Op::FaultReply, reply),
+                        Err(Error::Stale)
+                    );
+                }
+                assert_eq!(task.wait(&mut caps, &b, t), Ok([FAULT + 14, 7, 4, 0]));
+                task.close(&mut caps, &b, t).unwrap();
+            } else {
+                assert_eq!(b.used(), before);
+                assert!(task.start.is_none());
+            }
+            task.close(&mut caps, &b, p).unwrap();
+            assert_eq!((b.used(), pool.remaining()), baseline);
+            assert_eq!(caps.store_mut().vm.platform().leaves.len(), 1);
+        } else {
+            assert!(malformed || slots < 4 || objects < 9);
+        }
+        assert!(caps.lookup(0, authority, Kind::Process, R::MANAGE).is_ok());
+    }
+    assert_eq!(b.used(), Cost::default());
+    assert_eq!(pool.remaining(), initial);
+}
+#[test]
+fn user_f6_validate_before_reserving() {
+    exercise(12, 32, 1, true, false)
+}
+#[test]
+fn user_f6_inject_each_machine_step_and_retry() {
+    exercise(12, 32, 1, false, true)
+}
+#[test]
+fn user_f6_slot_object_thread_and_reply_exhaustion() {
+    for slots in 2..=6 {
+        exercise(slots, 32, 1, false, false);
+    }
+    for objects in 3..=11 {
+        exercise(12, objects, 1, false, false);
+    }
+    exercise(12, 32, 0, false, false);
+}
+#[test]
+fn user_f6_delivery_is_independent_of_reason_and_execution() {
+    let mut life = Lifecycle::default();
+    life.start(R::MANAGE).unwrap();
+    life.finish(Death::Exit(3), None).unwrap();
+    assert!(life.terminal());
+    assert_eq!(life.deliver(R::NONE), Err(Error::Denied));
+    assert!(!life.delivered());
+    assert_eq!(life.deliver(R::WAIT), Ok([3, 0, 0, 0]));
+    assert!(life.delivered());
+    assert_eq!(life.wait(R::WAIT), Ok([3, 0, 0, 0]));
+}

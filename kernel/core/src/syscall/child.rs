@@ -8,6 +8,8 @@ use quartz_abi::{
     Syscall as Op,
     task::{SUPERVISE, TERMINATE},
 };
+mod build;
+use build::{Construction, publish};
 pub enum Event {
     Consumed(CapId),
     Denied,
@@ -73,29 +75,30 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
     }
     pub fn wait(&mut self, caps: &mut Caps<'_, H>, b: &Budget<'_>, raw: u64) -> Checked<[u64; 4]> {
         let rights = self.authority(caps, raw.try_into()?, Rights::WAIT)?;
-        let report = self.life.wait(rights)?;
+        let report = self.life.deliver(rights)?;
         self.evidence.wait(caps, b, report, self.life.terminal());
         Ok(report)
     }
     fn stop(&mut self, caps: &mut Caps<'a, H>, rights: Rights) -> Checked<()> {
+        if !caps.store_mut().vm.platform().active(LAB) {
+            return Err(Error::Busy);
+        }
         let reply = self.life.pending();
         self.life.stop(rights)?;
         if let Some(id) = reply {
             caps.close(0, id)?;
         }
-        self.release(caps)
-    }
-    fn release(&mut self, caps: &mut Caps<'a, H>) -> Checked<()> {
-        // Already back on the parent root. Neither the
-        // exception stack nor any translation in this space can still be in use.
-        let vm = &mut caps.store_mut().vm;
-        if !vm.platform().active(LAB) {
-            return Err(Error::Busy);
-        }
-        vm.clear_space(CHILD)?;
-        caps.close(1, self.grant.take().ok_or(Error::Stale)?)?;
-        self.charge = None;
+        self.release(caps);
         Ok(())
+    }
+    fn release(&mut self, caps: &mut Caps<'a, H>) {
+        // All terminal transitions preflight the parent root. Discard an
+        // unconsumed dispatch frame before returning its resources.
+        self.start = None;
+        caps.store_mut().vm.retire_space(CHILD);
+        let grant = self.grant.take().expect("live child grant");
+        caps.close(1, grant).expect("exclusive bootstrap grant");
+        self.charge = None;
     }
     pub fn close(&mut self, caps: &mut Caps<'a, H>, b: &Budget<'_>, raw: u64) -> Checked<u64> {
         let id = CapId::try_from(raw)?;
@@ -128,9 +131,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
     fn issue_reply(&self, caps: &mut Caps<'a, H>, b: &'a Budget<'a>) -> Checked<CapId> {
         let proc = self.process.ok_or(Error::Stale)?;
         let token = caps.store_mut().replies.insert(b, proc)?;
-        let id = caps.grant(0, b, token, Rights::CALL);
-        caps.store_mut().release(token);
-        id
+        publish(caps, b, token, Rights::CALL)
     }
     fn reply(&mut self, caps: &mut Caps<'a, H>, id: CapId, action: u64) -> Checked<u64> {
         let reply = caps.lookup(0, id, Kind::Reply, Rights::CALL)?;
@@ -141,9 +142,12 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         if Some(target) != self.process {
             return Err(Error::Stale);
         }
+        if !caps.store_mut().vm.platform().active(LAB) {
+            return Err(Error::Busy);
+        }
         self.life.reply(id, reply.rights)?;
         caps.close(0, id)?;
-        self.release(caps)?;
+        self.release(caps);
         self.evidence.event(Event::Consumed(id));
         Ok(0)
     }
@@ -198,9 +202,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                     ..Cost::default()
                 })?;
                 let thread = caps.store_mut().threads.insert(b, proc.object)?;
-                let result = caps.grant(0, b, thread, Rights::WAIT | Rights::MANAGE);
-                caps.store_mut().release(thread);
-                let handle = result?;
+                let handle = publish(caps, b, thread, Rights::WAIT | Rights::MANAGE)?;
                 self.charge = Some(charge);
                 self.thread = Some(thread);
                 self.argument = args[2];
@@ -253,99 +255,12 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         caps.store_mut()
             .vm
             .copy(b, LAB, addr, Buffer::FromUser(snapshot))?;
-        let proc = caps.store_mut().processes.insert(b, false)?;
-        let parent = caps.grant(0, b, proc, Rights::MANAGE | Rights::WAIT);
-        caps.store_mut().release(proc);
-        let parent = parent?;
-        // Only the suspended process can receive this explicitly requested
-        // construction grant. There is no ambient access to parent slots.
-        let grant = match caps.grant(1, b, proc, Rights::WAIT) {
-            Ok(id) => id,
-            Err(e) => {
-                caps.close(0, parent)?;
-                return Err(e);
-            }
-        };
-        let vm = &mut caps.store_mut().vm;
-        let result = vm
-            .platform()
-            .switch(CHILD)
-            .and_then(|()| self.load(vm, b, snapshot, entry, grant));
-        vm.platform().switch(LAB).expect("restore parent root");
-        if let Err(e) = result {
-            vm.clear_space(CHILD)?;
-            caps.close(1, grant)?;
-            caps.close(0, parent)?;
-            return Err(e);
-        }
+        let image = build::plan(self.archive, snapshot, entry)?;
+        let (proc, parent, grant) = Construction::begin(caps)?.commit(b, &image)?;
         self.process = Some(proc);
         self.grant = Some(grant);
         self.entry = entry;
         Ok(parent.raw())
-    }
-    fn load(
-        &self,
-        vm: &mut Memory<'a, H>,
-        b: &'a Budget<'a>,
-        snapshot: &[u8],
-        entry: u64,
-        grant: CapId,
-    ) -> Checked<()> {
-        let mut executable = false;
-        for row in snapshot.as_chunks::<40>().0 {
-            let [address, len, off, n, mode] = core::array::from_fn(|i| {
-                u64::from_le_bytes(row[i * 8..i * 8 + 8].try_into().expect("word"))
-            });
-            let access = match mode {
-                1 => Access::Read,
-                3 => Access::ReadWrite,
-                5 => Access::ReadExecute,
-                _ => return Err(Error::Denied),
-            };
-            if address < PAGE
-                || !address.is_multiple_of(PAGE)
-                || n > len
-                || len == 0
-                || address.checked_add(len).ok_or(Error::Invalid)? > BOOT
-            {
-                return Err(Error::Invalid);
-            }
-            let data = self
-                .archive
-                .get(off as usize..off.checked_add(n).ok_or(Error::Invalid)? as usize)
-                .ok_or(Error::Invalid)?;
-            executable |= access == Access::ReadExecute && (address..address + n).contains(&entry);
-            load_into(
-                vm,
-                b,
-                CHILD,
-                address,
-                len.next_multiple_of(PAGE),
-                data,
-                access,
-            )?;
-        }
-        if !executable {
-            return Err(Error::Denied);
-        }
-        load_into(
-            vm,
-            b,
-            CHILD,
-            TOP - STACK_BYTES,
-            STACK_BYTES,
-            &[],
-            Access::ReadWrite,
-        )?;
-        load_into(vm, b, CHILD, TLS, PAGE, &[], Access::ReadWrite)?;
-        let mut boot = Bootstrap::new();
-        boot.count = 1;
-        boot.handles[0] = grant.raw();
-        load_into(vm, b, CHILD, BOOT, PAGE, &boot.encode()?, Access::Read)?;
-        if !vm.platform().unmapped(CHILD, STACK - PAGE) || !vm.platform().unmapped(CHILD, ARCHIVE) {
-            return Err(Error::Denied);
-        }
-        Ok(())
     }
     pub fn complete(
         &mut self,
@@ -354,6 +269,11 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         rights: Rights,
         result: Checked<Death>,
     ) -> Checked<()> {
+        rights.require(Rights::MANAGE)?;
+        if !self.life.running() || !caps.store_mut().vm.platform().active(LAB) {
+            return Err(Error::Busy);
+        }
+        self.start = None;
         let death = match result {
             Ok(death) => death,
             Err(e) => {
@@ -377,7 +297,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         };
         self.life.finish(death, reply)?;
         if self.life.terminal() {
-            self.release(caps)?;
+            self.release(caps);
         }
         Ok(())
     }

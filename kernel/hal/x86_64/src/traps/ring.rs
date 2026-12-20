@@ -5,59 +5,9 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use quartz_abi::Error;
 static POLICY: AtomicU8 = AtomicU8::new(0);
 static SELECTOR: u16 = 16;
-const CS: u64 = 0x33;
-const SS: u64 = 0x2b;
+pub use super::frame::Frame;
 pub const SYSCALL: u64 = 256;
-
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-pub struct Frame {
-    pub r15: u64,
-    pub r14: u64,
-    pub r13: u64,
-    pub r12: u64,
-    pub r11: u64,
-    pub r10: u64,
-    pub r9: u64,
-    pub r8: u64,
-    pub rbp: u64,
-    pub rdi: u64,
-    pub rsi: u64,
-    pub rdx: u64,
-    pub rcx: u64,
-    pub rbx: u64,
-    pub rax: u64,
-    pub vector: u64,
-    pub error: u64,
-    pub pc: u64,
-    pub cs: u64,
-    pub flags: u64,
-    pub sp: u64,
-    pub ss: u64,
-}
-const _: () =
-    assert!(core::mem::size_of::<Frame>() == 176 && core::mem::offset_of!(Frame, vector) == 120);
 impl Frame {
-    pub fn new(pc: u64, sp: u64, boot: u64, tls: u64) -> Self {
-        Self {
-            pc,
-            sp,
-            cs: CS,
-            ss: SS,
-            flags: 2,
-            rdi: boot,
-            rsi: tls,
-            ..Self::default()
-        }
-    }
-    pub(crate) fn valid(&self) -> bool {
-        self.cs == CS
-            && self.ss == SS
-            && (4096..1 << 47).contains(&self.pc)
-            && (4096..1 << 47).contains(&self.sp)
-            && self.flags & 2 != 0
-            && self.flags & !0x8d7 == 0
-    }
     /// # Safety
     /// Only after install on masked BSP. For frames passing the structural
     /// checks, caller verifies executable PC, private user stack and active
@@ -100,8 +50,11 @@ pub unsafe fn install() -> Result<(), Error> {
     } else {
         0
     };
-    let leaf = (__cpuid(0).eax >= 7).then(|| core::arch::x86_64::__cpuid_count(7, 0).edx);
-    let mask = quartz_boot::speculation::policy(leaf);
+    let controls = quartz_boot::speculation::detect(|leaf| {
+        let r = core::arch::x86_64::__cpuid_count(leaf, 0);
+        [r.eax, r.ebx, r.ecx, r.edx]
+    });
+    let mask = controls.mask;
     POLICY.store(mask, Ordering::Release);
     let (cr4, cr0): (u64, u64);
     // SAFETY: CPUID confirms SYSCALL. Disable user FSGSBASE, initialize the
@@ -121,6 +74,13 @@ pub unsafe fn install() -> Result<(), Error> {
     }
     if cr0 & 10 != 10 || cr4 & (umip | 516 | 1 << 16 | 1 << 8) != (umip | 516) {
         return Err(Error::Denied);
+    }
+    #[cfg(feature = "lab")]
+    if matches!(crate::handoff::fault(), 13..=15) {
+        crate::serial::line(format_args!(
+            "[QZ:VENDOR] {:?} policy={mask}",
+            controls.vendor
+        ));
     }
     #[cfg(feature = "lab")]
     if crate::handoff::fault() == 11 {

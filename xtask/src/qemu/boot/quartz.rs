@@ -173,6 +173,27 @@ fn user_c5_require_every_reason_heartbeat_and_final_marker() {
         assert!(!exact_trace(&bad, &e, "a"));
     }
 }
+fn vendor_mask(serial: &str, vendor: &str) -> Option<u8> {
+    let prefix = format!("[QZ:VENDOR] {vendor} policy=");
+    let value = serial
+        .lines()
+        .find_map(|s| s.strip_prefix(&prefix))?
+        .split_once(" build=")?
+        .0;
+    match value.as_bytes() {
+        [n @ b'0'..=b'3'] => Some(n - b'0'),
+        _ => None,
+    }
+}
+#[test]
+fn user_f10_vendor_mask_is_exact() {
+    let line = "[QZ:VENDOR] Amd policy=1 build=foo run=test";
+    assert_eq!(vendor_mask(line, "Amd"), Some(1));
+    assert_eq!(vendor_mask(line, "Intel"), None);
+    for bad in ["4", "01", "1 extra", "-1"] {
+        assert_eq!(vendor_mask(&line.replace('1', bad), "Amd"), None);
+    }
+}
 fn cpu_sample(serial: &str) -> Option<(u8, u64)> {
     let fields = serial
         .lines()
@@ -204,7 +225,7 @@ fn check(
     previous: &mut Option<LayoutSample>,
 ) -> Result<(), String> {
     let bare = matches!(case, "USER-D2" | "USER-F3" | "USER-F4") && variant == 9;
-    let negative = variant != 0 && !bare && case != "USER-E6";
+    let negative = variant != 0 && !bare && !matches!(case, "USER-E6" | "USER-F10");
     let isolation = !bare && !case.starts_with("BOOT-");
     let out = root.join("out/runs");
     let run = RunRoot::create(&out, case)?;
@@ -255,7 +276,7 @@ fn check(
             "USER-C3" => 7,
             "USER-C4" => 8,
             "USER-F4" | "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6"
-            | "USER-E7" | "USER-C5" => 9,
+            | "USER-F10" | "USER-E7" | "USER-C5" => 9,
             _ => return Err("unknown isolation stage".into()),
         };
         elf[off + 70] = stage;
@@ -294,6 +315,10 @@ fn check(
                 "[QZ:COPY] cross-page bounds permissions busy released ac-clear fixup cross-root"
                     .into(),
             );
+        }
+        if case == "USER-F10" {
+            let vendor = if variant == 15 { "Intel" } else { "Amd" };
+            e.markers.push(format!("[QZ:VENDOR] {vendor} policy="));
         }
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
@@ -420,7 +445,14 @@ fn check(
         )
     };
     let guard = HashGuard::new(&drive.path).map_err(|e| e.to_string())?;
+    use crate::qemu::argv::X86Model;
     let plan = Plan {
+        x86_model: match variant {
+            13 => X86Model::Milan,
+            14 => X86Model::Turin,
+            15 => X86Model::GraniteRapids,
+            _ => X86Model::Max,
+        },
         root,
         out: &out,
         case,
@@ -429,6 +461,7 @@ fn check(
     };
     println!("{} {} negative={negative}", case, run.run_id());
     let mut sample = None;
+    let mut observed_vendor = None;
     let result = launch(&plan, tools, &run, Some(drive)).and_then(|rep| {
         if bare || case == "BOOT-C6" || isolation {
             let serial = std::fs::read_to_string(&rep.serial_log)
@@ -455,6 +488,12 @@ fn check(
                     tag: tag.into(),
                 });
             }
+            if case == "USER-F10" {
+                let vendor = if variant == 15 { "Intel" } else { "Amd" };
+                let mask = vendor_mask(&serial, vendor)
+                    .ok_or_else(|| BootError::GuestEvent("missing CPU policy".into()))?;
+                observed_vendor = Some((vendor, mask));
+            }
             if case == "USER-E7" {
                 sample = Some(
                     cpu_sample(&serial)
@@ -479,6 +518,9 @@ fn check(
         && ok
     {
         detail.push_str(&format!(" pair={} layout-tag={}", sample.stamp, sample.tag));
+    }
+    if let Some((vendor, mask)) = observed_vendor {
+        detail.push_str(&format!(" vendor={vendor} policy={mask}"));
     }
     if let Some((policy, ticks)) = sample {
         detail.push_str(&format!(" policy={policy} ticks64={ticks}"));
@@ -512,6 +554,7 @@ fn check(
         assertions: vec![Assertion {
             name: match (case, negative) {
                 ("USER-F8", _) => "nested-ist",
+                ("USER-F10", _) => plan.x86_model.name(),
                 ("USER-E7", _) => "cpu-domain-controls",
                 ("USER-E6", _) if !repeat => "kernel-layout-baseline",
                 ("USER-E6", _) => "distinct-kernel-layout",
@@ -583,6 +626,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
     let variants: &[u8] = match case {
         "USER-E6" => &[10, 10],
         "USER-F8" => &[12],
+        "USER-F10" => &[13, 14, 15],
         "USER-E7" => &[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],

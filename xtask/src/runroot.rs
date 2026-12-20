@@ -26,7 +26,7 @@ const DEVICE_NAMES: &[&str] = &[
 /// Standard subdirectories created in every run.
 pub const SUBDIRS: &[&str] = &["vars", "disks", "logs", "evidence", "scratch"];
 
-fn is_reparse(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

@@ -1,25 +1,24 @@
 //! RIG-B1: ephemeral lab signing identities.
 //!
-//! A root identity certifies a signing identity. Private keys live only in a private
-//! temporary directory that is removed on drop; only public keys and fingerprints are
-//! ever exported. A domain-separation prefix means a lab signature can never verify
-//! as anything else, and the label must say `lab-`.
-
+//! Keys stay in process memory. The per-run workspace is always empty.
+//! Export only public material and fingerprints with explicit lab labels.
 use crate::hashing::{hex, sha256_hex};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::json;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 /// Prefix mixed into every lab signature.
 pub const DOMAIN: &[u8] = b"ORION-LAB-ONLY-v1\0";
 
-fn seed() -> [u8; 32] {
-    let mut s = [0u8; 32];
-    s.copy_from_slice(&crate::util::random_bytes(32));
-    s
+struct Workspace(PathBuf);
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
 }
-
 fn certified(signing_pub: &[u8; 32]) -> Vec<u8> {
     let mut m = DOMAIN.to_vec();
     m.extend_from_slice(b"cert\0");
@@ -37,7 +36,7 @@ fn signed_message(data: &[u8]) -> Vec<u8> {
 /// Lab root and signing identities with their private directory.
 pub struct Keyring {
     label: String,
-    private_dir: PathBuf,
+    private_dir: Workspace,
     root: SigningKey,
     signing: SigningKey,
     cert: [u8; 64],
@@ -57,7 +56,8 @@ pub struct PublicBundle {
 impl Keyring {
     /// Generate fresh identities. `label` must begin with `lab-`.
     pub fn generate(label: &str) -> Result<Keyring, String> {
-        if !label.starts_with("lab-")
+        if label.len() <= 4
+            || !label.starts_with("lab-")
             || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         {
             return Err(format!(
@@ -67,11 +67,22 @@ impl Keyring {
         let private_dir =
             std::env::temp_dir().join(format!("orion-lab-keys-{}", crate::util::random_hex(8)));
         fs::create_dir(&private_dir).map_err(|e| e.to_string())?;
-        let (root_seed, sign_seed) = (seed(), seed());
-        let root = SigningKey::from_bytes(&root_seed);
-        let signing = SigningKey::from_bytes(&sign_seed);
-        fs::write(private_dir.join("root.key"), hex(&root_seed)).map_err(|e| e.to_string())?;
-        fs::write(private_dir.join("signing.key"), hex(&sign_seed)).map_err(|e| e.to_string())?;
+        Self::initialize(label, Workspace(private_dir), |seed| {
+            getrandom::fill(seed).map_err(|e| e.to_string())
+        })
+    }
+    fn initialize(
+        label: &str,
+        private_dir: Workspace,
+        mut fill: impl FnMut(&mut [u8; 32]) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let mut fresh = || {
+            let mut bytes = Zeroizing::new([0; 32]);
+            fill(&mut bytes)?;
+            Ok::<_, String>(SigningKey::from_bytes(&bytes))
+        };
+        let root = fresh()?;
+        let signing = fresh()?;
         let cert = root
             .sign(&certified(signing.verifying_key().as_bytes()))
             .to_bytes();
@@ -98,69 +109,102 @@ impl Keyring {
         }
     }
 
-    /// Where private keys live (outside the repository and every artifact tree).
+    /// Unique lab workspace. No seed is ever written here.
     pub fn private_dir(&self) -> &Path {
-        &self.private_dir
+        &self.private_dir.0
     }
 
     /// Write `root.pub`, `signing.pub`, `signing.cert` and `fingerprints.json` into `dir`.
     pub fn export_public(&self, dir: &Path) -> Result<(), String> {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+        for part in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            if !matches!(
+                part.components().next_back(),
+                Some(std::path::Component::Normal(_))
+            ) {
+                continue;
+            }
+            if let Err(e) = fs::create_dir(part)
+                && e.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(e.to_string());
+            }
+            let meta = fs::symlink_metadata(part).map_err(|e| e.to_string())?;
+            if !meta.is_dir() || crate::runroot::is_reparse(&meta) {
+                return Err("invalid export directory".into());
+            }
+        }
+        let write = |name: &str, data: String| {
+            fs::File::create_new(dir.join(name))
+                .and_then(|mut f| f.write_all(data.as_bytes()))
+                .map_err(|e| e.to_string())
+        };
         let p = self.public();
-        fs::write(dir.join("root.pub"), hex(&p.root_pub)).map_err(|e| e.to_string())?;
-        fs::write(dir.join("signing.pub"), hex(&p.signing_pub)).map_err(|e| e.to_string())?;
-        fs::write(dir.join("signing.cert"), hex(&p.cert)).map_err(|e| e.to_string())?;
+        write("root.pub", hex(&p.root_pub))?;
+        write("signing.pub", hex(&p.signing_pub))?;
+        write("signing.cert", hex(&p.cert))?;
         let fp = json!({
             "label": self.label,
             "purpose": "ORION LAB TEST KEYS. Never trusted outside a disposable lab run.",
             "root_sha256": sha256_hex(&p.root_pub),
             "signing_sha256": sha256_hex(&p.signing_pub),
         });
-        crate::util::write_json(&dir.join("fingerprints.json"), &fp).map_err(|e| e.to_string())?;
-        self.assert_no_private_material(dir)
+        write("fingerprints.json", format!("{fp:#}\n"))?;
+        self.assert_no_private_material(&dir)
     }
-
-    /// Fail if anything under `dir` contains this keyring's private keys in any common encoding.
-    pub fn assert_no_private_material(&self, dir: &Path) -> Result<(), String> {
-        let needles: Vec<Vec<u8>> = [&self.root, &self.signing]
-            .iter()
-            .flat_map(|k| {
-                let raw = k.to_bytes();
-                vec![raw.to_vec(), hex(&raw).into_bytes(), b64(&raw).into_bytes()]
-            })
-            .collect();
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(d) = stack.pop() {
-            for e in fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                    continue;
-                }
-                let bytes = fs::read(&p).map_err(|e| e.to_string())?;
-                let text = String::from_utf8_lossy(&bytes);
-                if text.contains("PRIVATE KEY")
-                    || needles
-                        .iter()
-                        .any(|n| bytes.windows(n.len()).any(|w| w == n.as_slice()))
+    fn needles(&self) -> Zeroizing<Vec<Vec<u8>>> {
+        let mut result = Zeroizing::new(Vec::new());
+        for k in [&self.root, &self.signing] {
+            let raw = Zeroizing::new(k.to_bytes());
+            result.extend([
+                raw.to_vec(),
+                hex(&raw[..]).into_bytes(),
                 {
-                    return Err(format!("{} contains private key material", p.display()));
+                    let mut upper = hex(&raw[..]);
+                    upper.make_ascii_uppercase();
+                    upper.into_bytes()
+                },
+                b64(&raw[..]).into_bytes(),
+            ]);
+        }
+        result
+    }
+    /// Reject unreadable paths, links, special files, PEM and seed material.
+    pub fn assert_no_private_material(&self, dir: &Path) -> Result<(), String> {
+        let needles = self.needles();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(p) = stack.pop() {
+            let meta = fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+            if crate::runroot::is_reparse(&meta) {
+                return Err("redirected export".into());
+            }
+            if meta.is_dir() {
+                for e in fs::read_dir(&p).map_err(|e| e.to_string())? {
+                    stack.push(e.map_err(|e| e.to_string())?.path());
                 }
+            } else if meta.is_file() {
+                let bytes = Zeroizing::new(fs::read(&p).map_err(|e| e.to_string())?);
+                check_bytes(&bytes, &needles)?;
+            } else {
+                return Err("special file in export".into());
             }
         }
         Ok(())
     }
 }
-
-impl Drop for Keyring {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.private_dir);
+fn check_bytes(bytes: &[u8], needles: &[Vec<u8>]) -> Result<(), String> {
+    if bytes.windows(11).any(|w| w == b"PRIVATE KEY")
+        || needles
+            .iter()
+            .any(|n| bytes.windows(n.len()).any(|w| w == n.as_slice()))
+    {
+        return Err("export contains private key material".into());
     }
+    Ok(())
 }
-
 fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
         let n = (c[0] as u32) << 16
             | (*c.get(1).unwrap_or(&0) as u32) << 8
@@ -263,7 +307,8 @@ mod tests {
         {
             let k = Keyring::generate("lab-export").unwrap();
             private = k.private_dir().to_path_buf();
-            assert!(private.join("root.key").is_file());
+            assert!(private.is_dir());
+            assert_eq!(fs::read_dir(&private).unwrap().count(), 0);
             k.export_public(out.path()).unwrap();
             let names: Vec<String> = fs::read_dir(out.path())
                 .unwrap()
@@ -275,12 +320,16 @@ mod tests {
                     && !names.iter().any(|n| n.ends_with(".key")),
                 "{names:?}"
             );
-            // The guard catches a deliberately leaked key in every encoding.
-            fs::write(
-                out.path().join("leak.txt"),
-                fs::read_to_string(private.join("signing.key")).unwrap(),
-            )
-            .unwrap();
+            // Never put an actual key in a test artifact.
+            let needles = k.needles();
+            for key in [&k.root, &k.signing] {
+                let raw = Zeroizing::new(key.to_bytes());
+                assert!(check_bytes(&raw[..], &needles).is_err());
+                for text in [Zeroizing::new(hex(&raw[..])), Zeroizing::new(b64(&raw[..]))] {
+                    assert!(check_bytes(text.as_bytes(), &needles).is_err());
+                }
+            }
+            fs::write(out.path().join("leak.txt"), "synthetic PRIVATE KEY marker").unwrap();
             assert!(
                 k.assert_no_private_material(out.path())
                     .unwrap_err()
@@ -291,6 +340,39 @@ mod tests {
             !private.exists(),
             "private directory must be removed on drop"
         );
+    }
+
+    #[test]
+    fn rig_b1_failed_second_seed_also_cleans_up() {
+        let tmp = crate::tmp::TempDir::new("trust-failure");
+        let p = tmp.path().join("empty");
+        fs::create_dir(&p).unwrap();
+        let mut calls = 0;
+        let result = Keyring::initialize("lab-interrupted", Workspace(p.clone()), |_| {
+            calls += 1;
+            if calls == 2 {
+                Err("synthetic".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_err() && !p.exists());
+    }
+    #[test]
+    fn rig_b1_no_key_files_even_while_live() {
+        let k = Keyring::generate("lab-memory").unwrap();
+        assert_eq!(fs::read_dir(k.private_dir()).unwrap().count(), 0);
+        assert!(Keyring::generate("lab-").is_err());
+    }
+
+    #[test]
+    fn rig_b1_existing_export_targets_are_never_overwritten() {
+        let dir = crate::tmp::TempDir::new("trust-existing");
+        let path = dir.path().join("root.pub");
+        fs::write(&path, b"other").unwrap();
+        let keys = Keyring::generate("lab-new").unwrap();
+        assert!(keys.export_public(dir.path()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"other");
     }
 
     #[test]

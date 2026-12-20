@@ -275,6 +275,24 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         let k = self
             .region(g, base, bytes)
             .expect("lease owns a live region");
+        self.retire(k);
+    }
+    /// Called after the space is quiescent. Teardown and rollback must not
+    /// leave partially detached regions on a recoverable unmap failure.
+    pub(crate) fn retire_space(&mut self, space: Space)
+    where
+        H: crate::hal::RevokeTranslation,
+    {
+        for k in 0..M {
+            if self.regions[k].as_ref().is_some_and(|r| r.space == space) {
+                self.retire(k);
+            }
+        }
+    }
+    fn retire(&mut self, k: usize)
+    where
+        H: crate::hal::RevokeTranslation,
+    {
         let r = self.regions[k].take().expect("live region");
         for i in 0..r.bytes / PAGE {
             self.aliases.revoke_leaf(&mut self.hal, r.space, r.page(i));

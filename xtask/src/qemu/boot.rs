@@ -134,6 +134,8 @@ impl std::fmt::Display for BootError {
 
 /// Parameters of one firmware boot.
 pub struct Plan<'a> {
+    /// Explicit synthetic processor for vendor-specific tests.
+    pub x86_model: super::argv::X86Model,
     /// Repository root.
     pub root: &'a Path,
     /// Where run directories go.
@@ -182,6 +184,7 @@ fn launch(
     if plan.case == "USER-D4" {
         spec.memory_mib = 2048;
     }
+    spec.x86_model = plan.x86_model;
     spec.drives.extend(drive);
     let argv = build_argv(&spec);
     validate_argv(&argv).map_err(BootError::Setup)?;
@@ -385,6 +388,7 @@ pub fn lab_c5_with(root: &Path, arch_name: &str, env: crate::doctor::inputs::Env
         root,
         out: &out,
         case: "LAB-C5",
+        x86_model: Default::default(),
         arch,
         expectation: expectation_for(arch),
     };

@@ -65,6 +65,8 @@ pub struct NetSpec {
 /// Everything needed to launch one VM.
 #[derive(Clone, Debug)]
 pub struct LaunchSpec {
+    /// Versioned x86 CPU fixture. The baseline always uses max.
+    pub x86_model: X86Model,
     /// Architecture.
     pub arch: Arch,
     /// Read-only firmware code image.
@@ -85,6 +87,25 @@ pub struct LaunchSpec {
     pub tpm_socket: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub enum X86Model {
+    #[default]
+    Max,
+    Milan,
+    Turin,
+    GraniteRapids,
+}
+impl X86Model {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Max => "max",
+            // The stock AMD fixtures omit the Q35 timer prerequisite.
+            Self::Milan => "EPYC-Milan-v4,x2apic=on",
+            Self::Turin => "EPYC-Turin-v2,x2apic=on",
+            Self::GraniteRapids => "GraniteRapids-v7",
+        }
+    }
+}
 impl LaunchSpec {
     /// The plan's baseline: TCG, one CPU, 1 GiB, no display or network.
     pub fn baseline(arch: Arch, code: PathBuf, vars: PathBuf, serial_log: PathBuf) -> LaunchSpec {
@@ -95,6 +116,7 @@ impl LaunchSpec {
             serial_log,
             memory_mib: 1024,
             cpus: 1,
+            x86_model: X86Model::Max,
             drives: vec![],
             net: None,
             tpm_socket: None,
@@ -119,7 +141,7 @@ fn push(a: &mut Vec<OsString>, items: &[&str]) {
 pub fn build_argv(spec: &LaunchSpec) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![];
     match spec.arch {
-        Arch::X86_64 => push(&mut a, &["-machine", "q35", "-cpu", "max"]),
+        Arch::X86_64 => push(&mut a, &["-machine", "q35", "-cpu", spec.x86_model.name()]),
         Arch::Aarch64 => push(
             &mut a,
             &["-machine", "virt,gic-version=3", "-cpu", "cortex-a72"],

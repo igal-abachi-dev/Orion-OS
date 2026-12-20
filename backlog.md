@@ -51,7 +51,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [RIG · Reusable integration fixtures](#rig) | M0–M5 | [RIG-A](#rig-a) · [RIG-B](#rig-b) | 8 |
 | [BOOT · From UEFI to Quartz on Q35](#boot) | M1 | [BOOT-A](#boot-a) · [BOOT-B](#boot-b) · [BOOT-C](#boot-c) | 13 |
 | [MEM · Address spaces and the object ABI](#mem) | M2 | [MEM-A](#mem-a) · [MEM-B](#mem-b) · [MEM-C](#mem-c) | 10 |
-| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) · [USER-F](#user-f) | 11 + 26 |
+| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) · [USER-F](#user-f) | 11 + 27 |
 | [IPC · Scheduling, IPC and service recovery](#ipc) | M3 | [IPC-A](#ipc-a) · [IPC-B](#ipc-b) · [IPC-C](#ipc-c) | 14 |
 | [BUS · Supervised drivers and virtual devices](#bus) | M4 | [BUS-A](#bus-a) · [BUS-B](#bus-b) · [BUS-C](#bus-c) | 10 |
 | [CON · An interactive RAM workstation](#con) | M4 | [CON-A](#con-a) · [CON-B](#con-b) · [CON-C](#con-c) | 9 |
@@ -454,12 +454,13 @@ Development keys and firmware state can never be mistaken for shipping credentia
 <a id="rig-b1"></a>
 #### RIG-B1 · Generate isolated signing identities
 
-**Priority** P0 · **Status** In review · **Depends on** [LAB-B2](#lab-b2)
+**Priority** P0 · **Status** In progress · **Depends on** [LAB-B2](#lab-b2)
 
 - **Description** Test the boot chain without personal keys.
 - **How to implement** Create ephemeral test signing and root identities in a private temporary directory. Export only public inputs and fingerprints. Enforce explicit lab labels and cleanup.
 - **Acceptance criteria** Two runs use independent keys. Replacing the trusted public key fails verification and the artifact tree contains no private material.
 - **Check** `cargo xtask test-host --case RIG-B1`
+- **Reopened 2026-12-20** Independent review found persisted seed files and cleanup gaps on failed initialization. Codex to keep secret values in memory and harden export checks.
 - **Owner** Claude Code session (for review by the repository owner)
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case RIG-B1` (5 tests): independent Ed25519 root and signing identities per run, `lab-` labels enforced, domain-separated signatures, replaced trusted key fails, export scan finds no private material, private directory removed on drop.
@@ -998,11 +999,11 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 <a id="pre-m3"></a>
 ### M2 → M3 handoff · 2026-12-20
 
-**Resumed at [USER-F4](#user-f4).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
+**Resumed at [USER-E1](#user-e1).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
 
-- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E6–E7 and F1–F3 and F7–F8 are reviewed. M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
-- **Next** F4 x86 HAL extraction, then F5–F6, E1–E5 and final E8.
-- **Suggested order** F1–F3 → F7–F8 → F4–F6 → E1–E5 → E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Keep M3 paused even after E8.
+- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E6–E7, F1–F10 are reviewed (21/27). M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
+- **Next** USER-E1 frame-backed user tables, E2 storage, E3 lineage, E4 process ABI, E5 CPU quotas, final E8. Keep M3 paused.
+- **Suggested order** E1–E5 → E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Keep M3 paused even after E8.
 - **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap/table arena. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
 
 <a id="feedback-audit"></a>
@@ -1019,7 +1020,7 @@ The following map records the implementation requests and follow-up suggestions 
 | Scale memory, capabilities and accounting | [D5](#user-d5) aligned 2 MiB leaves, all usable regions, scratch writes, sized bitmaps and range charges. [E1](#user-e1)–[E5](#user-e5) cover the remaining fixed tables, storage ceilings, lineage, empty-process lifecycle and spent CPU quotas. |
 | Kernel structure and service boundaries | [D6](#user-d6) one dispatch loop. [D7](#user-d7) portable dispatch and fake-machine tests. [F2](#user-f2)–[F6](#user-f6) cover shared ELF, observers, x86 HAL, fault injection and transaction rollback. [BUS-A1](#bus-a1) and [BUS-A2](#bus-a2) own generated protocols, retry rules, vertical slices and supervision by trust and restart boundary. |
 | ABI evolution | [F1](#user-f1) reserves 65–80 and [F9](#user-f9) reserves IpcReplyRecv at 81. Track resource calls with [E2](#user-e2), [E4](#user-e4), [E5](#user-e5) and [IPC-A2](#ipc-a2), combined waits with [IPC-A3](#ipc-a3), VMO resize and decommit with [SMP-B1](#smp-b1), debugger authority with [OPS-A3](#ops-a3). One-way messages and virtual CPUs remain later proposals. Review a vDSO and extensible length/version negotiation at [QA-B2](#qa-b2). No reservation is an implemented call. |
-| CPU follow-up | [SMP-A1](#smp-a1) owns the KPTI and predictor qualification gate, [IPC-A1](#ipc-a1) XSAVE and [ARM-A3](#arm-a3) page geometry including a separate x86 LA57 evaluation. Current x86 user addresses remain below 2^47. |
+| CPU follow-up | [F10](#user-f10) adds AMD enumeration and dual-vendor emulation. [SMP-A1](#smp-a1) owns the KPTI and predictor qualification gate, [IPC-A1](#ipc-a1) XSAVE and [ARM-A3](#arm-a3) page geometry including a separate x86 LA57 evaluation. Current x86 user addresses remain below 2^47. |
 | Execution and CPU protection | [D8](#user-d8) checked release arithmetic, [D9](#user-d9) separate code authority and permanent sealing. [E6](#user-e6) KASLR covers the kernel only. [E7](#user-e7) feature selection and emulated fallback only. Before SMP qualify advertised IBPB and MD_CLEAR paths, SMT and return prediction on capable hosts. FP stays blocked through [IPC-A1](#ipc-a1). Review CET earlier with that state design and retain [EVOLVE-A2](#evolve-a2) for full qualification. |
 | Authorization, zero-day response and recovery | Explicit per-app file grants [GUI-C3](#gui-c3), separate capture/device/network permission [DESK-B2](#desk-b2) and [NET-B3](#net-b3), offline vault [KEY-C3](#key-c3), agent snapshots and reviewed publish [AGT-B3](#agt-b3), recovery [FS-C4](#fs-c4), rapid signed fix [SET-C2](#set-c2). Evaluate hypervisor-backed separation as research. Dedicated malware detection is post-v1. |
 
@@ -1152,12 +1153,15 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-e1"></a>
 #### USER-E1 · Allocate user page tables from the frame pool
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D5](#user-d5)
+**Priority** P0 · **Status** Ready · **Depends on** [USER-D5](#user-d5)
 
 - **Description** Allocate user page tables from the frame pool.
 - **How to implement** Keep a bounded early boot arena. Allocate and zero subsequent tables from owned frames, debit actual growth and release empty tables after invalidation.
 - **Acceptance criteria** Exercise more than 640 tables, holes and quota rollback. Reclaim all child tables without crossing into the emergency reserve.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E1`
+- **Preparation** Registered the boot case. Expected red (unknown isolation stage). Resume after the requested M0–M2 verification.
+- **Owner** Codex
+- **Started** 2026-12-20
 
 <a id="user-e2"></a>
 #### USER-E2 · Grow budgeted object and handle storage
@@ -1230,7 +1234,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-e8"></a>
 #### USER-E8 · Revalidate the pre-M3 baseline
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9)
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9), [USER-F10](#user-f10)
 
 - **Description** Revalidate the pre-M3 baseline.
 - **How to implement** Audit unsafe inventory, ABI changes and independent reviews. Run formatting, locked Clippy, layering, local CI and all affected boot cases.
@@ -1297,22 +1301,28 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-f5"></a>
 #### USER-F5 · Test each isolation guard independently
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D9](#user-d9), [USER-E7](#user-e7)
+**Priority** P0 · **Status** Done · **Depends on** [USER-D9](#user-d9), [USER-E7](#user-e7)
 
 - **Description** Test each isolation guard independently.
 - **How to implement** Extend QA-A1 with safe host models and isolated test-only mutations of W^X, budgets, generations, copy validation and user entry. Never enable mutations in deployable binaries.
 - **Acceptance criteria** Each deliberately omitted guard fails its own targeted test even when a second guard masks it. Save replay seeds and run clean controls.
 - **Check** `cargo xtask test-host --case USER-F5`
+- **Owner** Codex
+- **Started** 2026-12-20
+- **Evidence** b0407bf+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-F5` · Passed independent review. Six clean controls and twelve isolated omissions (both W^X directions, quota, generation, copy permissions and verification, PC/SP, CS/SS and flags). Each omission failed only its own assertion. `out/runs/USER-F5/20261220T070847Z-53696-46a91af1/guards.txt` (seed 62721), repeated with ORION_TEST_SEED=991 (20261220T070858Z-23044-5f795e6f). `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles (20261220T070737Z-55620-5f4177d1, 20261220T070751Z-55620-daf34852), target Clippy and `cargo xtask ci` passed (`out/evidence/CI/20261220T070942Z/job.json`). · `out/evidence/review/USER-F5.txt`
 
 <a id="user-f6"></a>
 #### USER-F6 · Consolidate rollback and lifecycle transitions
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7)
+**Priority** P0 · **Status** Done · **Depends on** [USER-D7](#user-d7)
 
 - **Description** Consolidate rollback and lifecycle transitions.
 - **How to implement** Separate live execution, reported death and notification delivery. Validate a request before mutation and share commit and rollback paths for staged process resources.
 - **Acceptance criteria** Inject failure after each reservation. No leaked references, frames, running child or lost termination report. Preserve stale-reply handling.
 - **Check** `cargo xtask test-host --case USER-F6`
+- **Owner** Codex
+- **Started** 2026-12-20
+- **Evidence** b0407bf+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-F6` · Passed independent review. Independent transaction review passed. Four host tests cover preflight overlap rejection, per-step failure and retry, post-switch failure, slot/object/thread/reply exhaustion and repeatable delivery. All four `cargo test --locked -p quartz-core --target-dir target/host-tests --test task` controls passed. `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles (20261220T071312Z-34728-07904653, 20261220T071322Z-34728-6c107f09). `cargo xtask ci` passed (`out/evidence/CI/20261220T071453Z/job.json`). An impossible failure restoring the parent root still halts. · `out/evidence/review/USER-F6.txt`
 
 <a id="user-f7"></a>
 #### USER-F7 · Finish revocation before releasing slot references
@@ -1343,7 +1353,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-f9"></a>
 #### USER-F9 · Reserve combined reply and receive
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-F1](#user-f1)
+**Priority** P0 · **Status** Done · **Depends on** [USER-F1](#user-f1)
 
 - **Description** Reserve IpcReplyRecv at 81 without activating IPC.
 - **How to implement** Extend the inert registry and document register proposals for IPC-B1 separately from the current v0 wire format.
@@ -1351,6 +1361,20 @@ The following map records the implementation requests and follow-up suggestions 
 - **Check** `cargo xtask test-host --case USER-F9`
 - **Owner** Codex
 - **Started** 2026-12-20
+- **Evidence** b0407bf+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-F9` · Passed independent review. Slot 81 is reserved only. `cargo xtask test-host --case USER-F1` and `cargo xtask test-host --case MEM-A1` passed, prior numbers unchanged. `cargo xtask ci` passed (`out/evidence/CI/20261220T010939Z/job.json`). Receive registers and deadline are proposals for IPC-B1. · `out/evidence/review/USER-F9.txt`
+
+<a id="user-f10"></a>
+#### USER-F10 · Detect AMD and Intel speculation controls
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-E7](#user-e7), [USER-F4](#user-f4)
+
+- **Description** Cover AMD extended IBPB enumeration and preserve the existing architectural feature path without vendor or model assumptions about optional instructions.
+- **How to implement** Check vendor and CPUID bounds before consuming AMD 8000_0008 EBX bit 12. Keep the existing transition barriers and MD_CLEAR policy. Exercise both vendors on synthetic CPUs and qualify real hardware separately.
+- **Acceptance criteria** Test absent, truncated, mixed, Intel and AMD leaves including AMD-only IBPB. Boot modern AMD and Intel Q35 models through all isolation checks. TCG cannot certify physical mitigation or latency.
+- **Check** `cargo xtask test-boot --arch x86_64 --case USER-F10`
+- **Owner** Codex
+- **Started** 2026-12-20
+- **Evidence** b0407bf+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-F10` · Independent review passed. Q35 TCG EPYC-Milan-v4 and EPYC-Turin-v2 with explicit x2apic=on plus GraniteRapids-v7 each reached all 13 outcomes, mask 0 (`out/evidence/USER-F10/` 20261220T071905Z-55816-3a0b2ab2, 20261220T071913Z-55816-67706745, 20261220T071923Z-55816-8522ddd1). Stock Milan lacks the required x2APIC and halted. `cargo test --locked --target-dir target/host-tests -p quartz-boot --lib user_f10_` passed 2 tests including AMD-only IBPB. `cargo test --locked -p xtask --lib --target-dir target/host-tests user_f10_`, target Clippy, `cargo xtask test-boot --arch x86_64 --case USER-E7` (20261220T071931Z-54464-9721f0ad) and `cargo xtask ci` (`out/evidence/CI/20261220T071953Z/job.json`) passed. Physical protection and timing remain open at SMP-A1 and PC-B2. · `out/evidence/review/USER-F10.txt`
 
 <a id="ipc"></a>
 ## Epic IPC · Scheduling, IPC and service recovery
@@ -1360,7 +1384,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="ipc-a"></a>
 ### IPC-A · Enabler · Schedule bounded work
 
-Blocking and preemption preserve process state and service availability. **Work area** `kernel/core/src/sched/`, `kernel/hal/x86_64/`
+Blocking and preemption preserve process state and service availability. Before IPC-A1, review the CPU transition policy, register assignments, timer freshness and accounting rules below. Keep one reference scheduler and a shared set of failure tests for every optimization. **Work area** `kernel/core/src/sched/`, `kernel/hal/x86_64/`
 
 <a id="ipc-a1"></a>
 #### IPC-A1 · Save complete thread state
@@ -1368,7 +1392,7 @@ Blocking and preemption preserve process state and service availability. **Work 
 **Priority** P0 · **Status** Backlog · **Depends on** [USER-C5](#user-c5), [USER-E8](#user-e8)
 
 - **Description** Avoid cross-task register and vector leakage.
-- **Additional acceptance** For x86 use CPUID-sized, aligned XSAVE storage and validated XCR0 masks. Budget AVX-512 and AMX state before enabling them or keep those features disabled. Review CET shadow stacks and extended state with loader/toolchain compatibility before enabling either. Exercise missing-feature fallback.
+- **Additional acceptance** Require AMD and Intel fixtures, per-CPU feature compatibility on migration, and x87/SSE/AVX zeroing and restore before enabling user or guest SIMD. For x86 use CPUID-sized, aligned XSAVE storage and validated XCR0 masks. Budget AVX-512 and AMX state before enabling them or keep those features disabled. Review CET shadow stacks and extended state with loader/toolchain compatibility before enabling either. Exercise missing-feature fallback.
 - **How to implement** Add per-thread integer, TLS and FP/vector storage with validated CPU masks. Save before switching address spaces and restore or initialize every enabled register class.
 - **Acceptance criteria** Two alternating tasks preserve distinct patterns across thousands of interrupts. A new task sees no previous values.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-A1`
@@ -1380,7 +1404,7 @@ Blocking and preemption preserve process state and service availability. **Work 
 
 - **Description** Keep runnable tasks progressing.
 - **Additional acceptance** Charge elapsed CPU time against refilling limits and constrain priority changes by capability. Preserve an extension point for fair sharing and heterogeneous CPUs.
-- **How to implement** Implement ready, running, blocked and dying transitions with fixed-priority FIFO queues, round robin within a band and an idle path. Charge each slice.
+- **How to implement** Implement ready, running, blocked and dying transitions with fixed-priority FIFO queues, round robin within a band and an idle path. Charge each slice. Reserve fixed-priority bands for admitted input, audio and display work. Cap each reservation and guarantee ordinary work a bounded opportunity to run. Make accounting hooks common to preemption, blocking, voluntary yield and direct handoff.
 - **Acceptance criteria** A spinning peer cannot freeze equal-priority workers. A blocked thread consumes no slices and a stopped one never requeues.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-A2`
 
@@ -1392,7 +1416,7 @@ Blocking and preemption preserve process state and service availability. **Work 
 - **Description** Support deadlines without polling. Specify clock-page freshness and a bounded fallback. Review revocable direct counter access for trusted audio only, including migration and restoration of TSD. Keep the default denial. Include VM signals alongside messages, IRQs, timers and client exit in the wait design.
 - **Additional acceptance** Coalesce repeated notifications. Wait with a deadline, recheck authoritative state on every wake and recover after a lost signal.
 - **How to implement** Implement ClockRead, read-only sequence-counter time page, timer queue and EventCreate, EventSignal, EventWait. Serialize registration and signal consumption.
-- **Acceptance criteria** Expired waits return once. Signal-before-wait is preserved. Reader retries on a torn time-page sample.
+- **Acceptance criteria** Expired waits return once. Signal-before-wait is preserved. Reader retries on a torn time-page sample. State a maximum publication interval, bound retries and use ClockRead for fresh time or stalled updates. If approved, a non-delegable counter grant may clear TSD only for its holder. Test alternating trusted and untrusted threads, revocation before the next return to user mode, CPU migration, discontinuity after suspend and denial of RDTSC and RDTSCP to other tasks.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-A3`
 
 <a id="ipc-b"></a>
@@ -1410,7 +1434,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 - **Additional acceptance** Benchmark with realistic delayed work as well as immediate replies. Alternate run order, measure both warm and cold runs and report tail latency.
 - **Additional acceptance** Support one wait for messages and IRQ notifications. Test simultaneous delivery without losing either event and bounded cross-address-space copies.
 - **How to implement** Bind endpoint creation, call, receive and reply to rights. Copy four words and a kernel badge. Bind a one-shot reply ID to the specific caller and transaction.
-- **Acceptance criteria** Ping-pong preserves payload and sender. A forged badge, wrong recipient or duplicate reply fails.
+- **Acceptance criteria** Round-trip four distinct nonzero payloads with a distinct badge in R8 and one-use handle in R9. Check all six outputs across preemption, retry, failure and the runtime veneer. No IPC page access on the short path. A forged badge, wrong recipient or duplicate reply fails. Verify two kernel entries per steady-state call and combined reply/receive, excluding setup and interrupts.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B1`
 
 <a id="ipc-b2"></a>
@@ -1440,7 +1464,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-B3](#ipc-b3)
 
-- **Description** Prevent a slow callee from starving a foreground caller. Reserve bounded server time for completion or cancellation on donor exhaustion. Charge and rate-limit cleanup and prove unrelated callers progress.
+- **Description** Prevent a slow callee from starving a foreground caller. Reserve bounded server time for completion or cancellation on donor exhaustion. Debit a separately replenished, non-lendable server reserve. Admit no new work from that reserve. Exhaust a malicious caller mid-chain, including at commit, verify one terminal result and bound disruption to a second client. Test reserve depletion and recovery without unbounded overdraft.
 - **How to implement** Donate priority on blocking calls, charge the donor budget and cap traversal depth. Detect cycles and undo donations on every terminal path.
 - **Acceptance criteria** A three-task inversion fixture meets its bound. Cyclic calls return an error and timeout restores priorities.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B4`
@@ -1448,11 +1472,11 @@ A server can answer one client without borrowing unrelated authority. **Work are
 <a id="ipc-b5"></a>
 #### IPC-B5 · Measure and validate direct server handoff
 
-**Priority** P1 · **Status** Backlog · **Depends on** [IPC-B4](#ipc-b4)
+**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B4](#ipc-b4)
 
 - **Description** Measure and validate direct server handoff.
-- **How to implement** Compare the reference scheduler with a direct switch after IPC-B4. Check rights, priority, affinity, cancellation, donation, quotas and revocation. Fall back on ambiguity. Compare predictor costs by vendor and domain. Require independent security review and equivalent kernel entry defenses before reducing IBPB.
-- **Acceptance criteria** Differential traces match. Report percentiles and alternating test order. TCG validates behavior only. Under 2,000 cycles on a 5900X is an unverified warm call/reply target. Record CPU, microcode, enabled protections and measured costs separately.
+- **How to implement** Compare the reference scheduler with a direct switch after IPC-B4. Check rights, priority, affinity, cancellation, donation, quotas and revocation. Fall back on ambiguity. Compare current barriers with a candidate that issues IBPB at changes of mutually untrusted protection domains. Preserve kernel-entry protection independently. Require vendor-specific review of eIBRS, BHI, return prediction, SMT and microcode before reducing IBPB. Retain conservative fallback on unknown features. Benchmark same-domain, cross-domain, interrupted and nested calls with identical rights checks.
+- **Acceptance criteria** Differential traces match. Simulate expired quotas, higher priority ready tasks, cancellation and endpoint revocation at each handoff boundary. Record p50/p95/p99, switch count, barrier count, payload length, clock source, warm-up and alternating test order. TCG validates behavior only. Under 2,000 cycles on a 5900X is an unverified warm call/reply target. Record CPU, microcode, enabled protections and measured costs separately.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B5`
 
 <a id="ipc-c"></a>
@@ -1952,7 +1976,7 @@ Each CPU owns initialization state before sharing the scheduler. **Work area** `
 
 **Priority** P0 · **Status** Backlog · **Depends on** [SMP-A3](#smp-a3)
 
-- **Description** Keep foreground and recovery work runnable. Evaluate EEVDF-style sharing for ordinary tasks while retaining capped fixed priorities for audio, input and UI. Test fair sharing between ordinary tasks and account for different core capacities. Replace coarse locking in measured stages at SMP bring-up.
+- **Description** Keep foreground and recovery work runnable. Use EEVDF-style eligibility and earliest virtual deadline selection for ordinary tasks while retaining admitted, capped fixed priorities for audio, input and UI. Test weighted shares, sleep/wake lag, fork and yield gaming, bounded starvation, migration and conservation of service across capacity classes. Test fair sharing between ordinary tasks and account for different core capacities. Replace coarse locking in measured stages at SMP bring-up.
 - **How to implement** Implement per-CPU queues, safe wake migration, bounded idle stealing and affinity. Admit capped low-latency work and charge nested IPC against the original budget.
 - **Acceptance criteria** A saturated background client cannot starve a reserved input task. No thread runs concurrently on two CPUs.
 - **Check** `cargo xtask test-boot --arch x86_64 --case SMP-A4`
@@ -3360,6 +3384,7 @@ The operator sees exactly what initialized and what remains disabled. **Work are
 **Priority** P0 · **Status** Backlog · **Depends on** [PC-B1](#pc-b1), [DMA-B5](#dma-b5)
 
 - **Description** Replace report assumptions with runtime evidence.
+- **Additional acceptance** Qualify current AMD and Intel systems separately with the same isolation suite. Check each core and microcode revision, including hybrid cores and resume. Verify x2APIC or qualify a separate xAPIC adapter. Test IBPB, MD_CLEAR, XSAVE, paging and DMA features against actual enumeration. Never infer support for a 5900X or later CPU from an emulated model.
 - **How to implement** Run 1, 2, 4 and all available logical CPUs. Exercise high RAM, IPIs and clock drift. Correlate IVRS groups, reset boundaries and interrupt protection with discovered PCI functions.
 - **Acceptance criteria** Report actual CPU counts, high-page checks and assignable groups. Ambiguous groups remain quarantined and no driver relies on an affinity flag.
 - **Check** Hardware
@@ -4825,7 +4850,7 @@ New compute features remain optional to boot and login. **Work area** `user/driv
 **Priority** P3 · **Status** Backlog · **Depends on** [QA-B3](#qa-b3), [DMA-B5](#dma-b5)
 
 - **Description** Design the hypervisor boundary.
-- **How to implement** Specify nested translation, VMO-backed guest RAM, revocation and exit validation. Review 76–80 before making any call available.
+- **How to implement** Start with AMD SVM and nested paging. Track Intel VMX and EPT as a separate backend with the same isolation tests. Check firmware enablement and guest exposure at runtime. Specify nested translation, VMO-backed guest RAM, revocation and exit validation. Review 76–80 before making any call available.
 - **Acceptance criteria** Model hostile exits, invalid ranges and memory withdrawal. No ambient host access.
 - **Check** Review
 
@@ -4835,7 +4860,7 @@ New compute features remain optional to boot and login. **Work area** `user/driv
 **Priority** P3 · **Status** Backlog · **Depends on** [EVOLVE-D1](#evolve-d1), [IPC-C2](#ipc-c2)
 
 - **Description** Schedule vCPUs and bridge events.
-- **How to implement** Schedule each vCPU as a quota-charged thread. Connect guest interrupts and Orion events in both directions. Use bounded combined waits and shared rings.
+- **How to implement** Schedule each vCPU as a quota-charged thread. Preserve all guest and host extended register state across exits using IPC-A1. Connect guest interrupts and Orion events in both directions. Use bounded combined waits and shared rings.
 - **Acceptance criteria** Test coalescing, cancellation, teardown, interrupt floods and exhausted guest time without starving host work.
 - **Check** Review
 
