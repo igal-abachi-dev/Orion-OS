@@ -8,7 +8,8 @@ fn seed() -> u64 {
 }
 #[test]
 fn user_f5_wx() {
-    let mut aliases = Aliases::<2>::new();
+    let payer=Budget::new(Cost{tables:8,pinned:1,..Cost::default()},Cost::default()).unwrap();
+ let mut aliases = Aliases::<2>::new();
     let mut h = Mock::default();
     let page = |va| Page::from_address(va).unwrap();
     let mapping = |access| Mapping {
@@ -17,20 +18,20 @@ fn user_f5_wx() {
         user: true,
     };
     aliases
-        .map(&mut h, S, page(A), mapping(Access::ReadWrite))
+        .map(&payer,&mut h, S, page(A), mapping(Access::ReadWrite))
         .unwrap();
     assert_eq!(
-        aliases.map(&mut h, S, page(A + 4096), mapping(Access::ReadExecute)),
+        aliases.map(&payer,&mut h, S, page(A + 4096), mapping(Access::ReadExecute)),
         Err(Error::Denied),
         "guard:wx"
     );
     assert_eq!(h.leaves.len(), 1);
     aliases.unmap(&mut h, S, page(A)).unwrap();
     aliases
-        .map(&mut h, S, page(A), mapping(Access::ReadExecute))
+        .map(&payer,&mut h, S, page(A), mapping(Access::ReadExecute))
         .unwrap();
     assert_eq!(
-        aliases.map(&mut h, S, page(A + 4096), mapping(Access::ReadWrite)),
+        aliases.map(&payer,&mut h, S, page(A + 4096), mapping(Access::ReadWrite)),
         Err(Error::Denied),
         "guard:wx"
     );
@@ -61,7 +62,8 @@ fn user_f5_generation() {
     .unwrap();
     let mut slab = Slab::<_, 1>::new(Kind::Event);
     let id = slab.insert(&b, ()).unwrap();
-    let mut caps = CSpaces::<_, 1, 1>::new(slab);
+    let directory=Budget::new(Cost{tables:1,..Cost::default()},Cost::default()).unwrap();
+    let mut caps = CSpaces::<_, 1, 1>::with_directory(slab,&directory,1).unwrap();
     let old = caps.grant(0, &b, id, R::WAIT).unwrap();
     caps.close(0, old).unwrap();
     let live = caps.grant(0, &b, id, R::WAIT).unwrap();

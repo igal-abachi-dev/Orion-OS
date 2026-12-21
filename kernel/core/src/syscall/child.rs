@@ -41,6 +41,7 @@ pub struct Child<'a, 'm, H: Platform, E> {
     argument: u64,
     pub start: Option<Start>,
     supervised: bool,
+    reserved_reply: Option<CapId>,
     charge: Option<Charge<'a>>,
     life: Lifecycle,
     pub evidence: E,
@@ -57,6 +58,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
             argument: 0,
             start: None,
             supervised: false,
+            reserved_reply: None,
             charge: None,
             life: Lifecycle::default(),
             evidence,
@@ -98,10 +100,16 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         caps.store_mut().vm.retire_space(CHILD);
         let grant = self.grant.take().expect("live child grant");
         caps.close(1, grant).expect("exclusive bootstrap grant");
+        if let Some(id) = self.reserved_reply.take() {
+            caps.close(0, id).expect("exclusive reserved reply");
+        }
         self.charge = None;
     }
     pub fn close(&mut self, caps: &mut Caps<'a, H>, b: &Budget<'_>, raw: u64) -> Checked<u64> {
         let id = CapId::try_from(raw)?;
+        if self.reserved_reply == Some(id) {
+            return Err(Error::Stale);
+        }
         if self.life.pending() == Some(id) {
             // Abandoning the one-use supervisor handle defaults to termination.
             self.stop(caps, Rights::MANAGE)?;
@@ -218,6 +226,19 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                     self.evidence.event(Event::Repeat);
                     return Err(e);
                 }
+                // Reserve before dispatch, while the supervisor is still
+                // being admitted. Only TaskWait can deliver this token.
+                if self.supervised {
+                    self.reserved_reply = match self.issue_reply(caps, b) {
+                        Ok(token) => Some(token),
+                        // Preserve the v0 fallback to immediate teardown.
+                        Err(Error::Quota) => None,
+                        Err(e) => {
+                            self.life = Lifecycle::default();
+                            return Err(e);
+                        }
+                    };
+                }
                 self.start = Some(Start {
                     entry: self.entry,
                     argument: self.argument,
@@ -265,7 +286,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
     pub fn complete(
         &mut self,
         caps: &mut Caps<'a, H>,
-        b: &'a Budget<'a>,
+        _b: &'a Budget<'a>,
         rights: Rights,
         result: Checked<Death>,
     ) -> Checked<()> {
@@ -281,17 +302,8 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                 return Err(e);
             }
         };
-        // A full supervisor CSpace or exhausted budget must not leave a child
-        // waiting forever for an undeliverable reply.
-        let reply = if self.supervised && matches!(death, Death::Fault { .. }) {
-            match self.issue_reply(caps, b) {
-                Ok(id) => Some(id),
-                Err(Error::Quota) => None,
-                Err(e) => {
-                    self.stop(caps, rights)?;
-                    return Err(e);
-                }
-            }
+        let reply = if matches!(death, Death::Fault { .. }) {
+            self.reserved_reply.take()
         } else {
             None
         };

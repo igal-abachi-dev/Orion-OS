@@ -109,7 +109,23 @@ impl Platform for Machine {
 
 const ENTRY: u64 = 0x400000;
 const DESC: u64 = 0x900000;
+enum Finish {
+    Fault,
+    Exit,
+    Stop,
+    DispatchError,
+}
 fn exercise(slots: u64, objects: u64, threads: u64, malformed: bool, failures: bool) {
+    exercise_finish(slots, objects, threads, malformed, failures, Finish::Fault);
+}
+fn exercise_finish(
+    slots: u64,
+    objects: u64,
+    threads: u64,
+    malformed: bool,
+    failures: bool,
+    finish: Finish,
+) {
     let pool = Pool::new(
         Bitmap::seed(
             Box::leak(Box::new([0; 8])),
@@ -147,7 +163,15 @@ fn exercise(slots: u64, objects: u64, threads: u64, malformed: bool, failures: b
             .flat_map(u64::to_le_bytes)
             .collect();
         load_into(&mut vm, &b, LAB, DESC, 4096, &data, Access::Read).unwrap();
-        let mut caps = Caps::new(Inventory::new(vm));
+        let directory = Budget::new(
+            Cost {
+                tables: 1,
+                ..Cost::default()
+            },
+            Cost::default(),
+        )
+        .unwrap();
+        let mut caps = Caps::with_directory(Inventory::new(vm), &directory, 1).unwrap();
         let owner = caps.store_mut().budget.insert(&b, &b).unwrap();
         let budget = caps.grant(0, &b, owner, R::MANAGE).unwrap();
         caps.store_mut().release(owner);
@@ -209,30 +233,60 @@ fn exercise(slots: u64, objects: u64, threads: u64, malformed: bool, failures: b
                 let start = [t, 0, 0, 0, 0, 0];
                 task.request(&mut caps, &b, Op::ThreadStart, start).unwrap();
                 assert!(task.start.take().is_some());
-                let death = Death::Fault {
-                    vector: 14,
-                    address: 7,
-                    error: 4,
-                };
-                task.complete(&mut caps, &b, R::MANAGE, Ok(death)).unwrap();
-                let report = task.wait(&mut caps, &b, p).unwrap();
-                assert_eq!(report[..3], [FAULT + 14, 7, 4]);
-                let at_death = b.used();
-                assert_eq!(
-                    task.complete(&mut caps, &b, R::MANAGE, Ok(death)),
-                    Err(Error::Busy)
-                );
-                assert_eq!(b.used(), at_death);
-                assert_eq!(report[3] != 0, slots >= 6 && objects >= 11);
-                if report[3] != 0 {
-                    let reply = [report[3], TERMINATE, 0, 0, 0, 0];
-                    task.request(&mut caps, &b, Op::FaultReply, reply).unwrap();
-                    assert_eq!(
-                        task.request(&mut caps, &b, Op::FaultReply, reply),
-                        Err(Error::Stale)
-                    );
+                // Exhaust all remaining metadata headroom after admission.
+                // Delivery must need no fresh reply slab or handle page.
+                let pressure = b
+                    .charge(Cost {
+                        tables: 128 - b.used().tables,
+                        ..Cost::default()
+                    })
+                    .unwrap();
+                let admitted = b.used();
+                match finish {
+                    Finish::Exit => {
+                        task.complete(&mut caps, &b, R::MANAGE, Ok(Death::Exit(12)))
+                            .unwrap();
+                        assert_eq!(task.wait(&mut caps, &b, p), Ok([12, 0, 0, 0]));
+                    }
+                    Finish::Stop => {
+                        task.request(&mut caps, &b, Op::TaskStop, [p, 0, 0, 0, 0, 0])
+                            .unwrap();
+                    }
+                    Finish::DispatchError => {
+                        assert_eq!(
+                            task.complete(&mut caps, &b, R::MANAGE, Err(Error::Cancelled)),
+                            Err(Error::Cancelled)
+                        );
+                    }
+                    Finish::Fault => {
+                        let death = Death::Fault {
+                            vector: 14,
+                            address: 7,
+                            error: 4,
+                        };
+                        task.complete(&mut caps, &b, R::MANAGE, Ok(death)).unwrap();
+                        let report = task.wait(&mut caps, &b, p).unwrap();
+                        assert_eq!(report[..3], [FAULT + 14, 7, 4]);
+                        let at_death = b.used();
+                        assert_eq!(
+                            task.complete(&mut caps, &b, R::MANAGE, Ok(death)),
+                            Err(Error::Busy)
+                        );
+                        assert_eq!(b.used(), at_death);
+                        assert_eq!(report[3] != 0, slots >= 6 && objects >= 11);
+                        if report[3] != 0 {
+                            assert_eq!(b.used(), admitted);
+                            let reply = [report[3], TERMINATE, 0, 0, 0, 0];
+                            task.request(&mut caps, &b, Op::FaultReply, reply).unwrap();
+                            assert_eq!(
+                                task.request(&mut caps, &b, Op::FaultReply, reply),
+                                Err(Error::Stale)
+                            );
+                        }
+                        assert_eq!(task.wait(&mut caps, &b, t), Ok([FAULT + 14, 7, 4, 0]));
+                    }
                 }
-                assert_eq!(task.wait(&mut caps, &b, t), Ok([FAULT + 14, 7, 4, 0]));
+                drop(pressure);
                 task.close(&mut caps, &b, t).unwrap();
             } else {
                 assert_eq!(b.used(), before);
@@ -248,6 +302,16 @@ fn exercise(slots: u64, objects: u64, threads: u64, malformed: bool, failures: b
     }
     assert_eq!(b.used(), Cost::default());
     assert_eq!(pool.remaining(), initial);
+}
+#[test]
+fn user_e9_unused_supervision_reclaimed() {
+    for finish in [Finish::Exit, Finish::Stop, Finish::DispatchError] {
+        exercise_finish(6, 11, 1, false, false, finish);
+    }
+}
+#[test]
+fn user_e9_fault_with_no_spare_storage() {
+    exercise(6, 11, 1, false, false);
 }
 #[test]
 fn user_f6_validate_before_reserving() {

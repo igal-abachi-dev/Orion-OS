@@ -1,0 +1,23 @@
+# Dynamic storage in Quartz
+
+Quartz core remains safe and no_std. It links alloc for variable-length kernel metadata. It has no general-purpose application heap. The x86 adapter owns a 4 MiB supervisor-only arena, rounds each allocation to whole 4 KiB pages and can satisfy at most 64 consecutive pages within one bitmap word. Arena exhaustion and fragmentation can reject an otherwise affordable request. Allocation limits on another HAL require separate review.
+
+## Allowed growth
+
+Every production buffer starts empty. The single mem::reserve helper checks size arithmetic and alignment, takes a debit including the rounded metadata cost, then calls try_reserve_exact once. The owning record holds the debit. A failed reservation releases it. Capacity requests and all insertions run under exclusive kernel access. A paid block never supplies free slots to a different budget.
+
+| Buffer | Payer and bound | Reclamation |
+| --- | --- | --- |
+| CSpace directory | Supervisor, preallocated to the page count passed at creation. Each new page descriptor must fit that limit. | Destroying the directory releases generation tombstones. |
+| Capability rows | Handle owner, one page containing both entries and lineage nodes. Initialize exactly WIDTH rows. | Release on the final node. Closed issuers remain charged while an ancestor can revoke derived resources. |
+| Object, mapping and alias rows | Object or mapping budget, one fallibly allocated link containing a fixed block, rounded to pages. Each link receives exactly one push. | Trim empty blocks after commit or rollback. Drop iteratively. Keep slots while a failed unmap might require restoration. |
+| DMA write aliases | Lease budget pays the row block plus one pin per registration, even for duplicate frames. | Only the paying owner may end a registration after fencing. Device authority and actual fencing are later driver gates. |
+| VMO frame numbers | VMO owner pays for all data pages and the rounded vector of frame numbers. Fill at most the reserved count before zeroing. | On failure or final close return every acquired frame and release both costs. |
+
+No Box or general collection growth is authorized. Trace push writes into a fixed ring. Empty Vec construction on teardown does not allocate. The host-only user-copy fake uses standard test storage.
+
+## Steady-state requirements
+
+Trap handling, capability lookup, copy validation and copying, trace emission, revocation and teardown must not grow heap storage. Destruction can return pages. Explicit resource creation, derivation and mapping may allocate under the rules above. Keep future timer, scheduler and IPC fast paths allocation-free by reserving persistent structures at creation or admission. Include failure and cleanup tests for each new payer.
+
+USER-E9 checks rounding, overflow, DMA exhaustion, cleanup and the source inventory. The inventory is a review alarm for common allocation syntax. It cannot prove that an arbitrary new Rust expression or dependency is allocation-free. Review all changes to the helper, reservations, initialization loops, allocator or unsafe boundary independently.

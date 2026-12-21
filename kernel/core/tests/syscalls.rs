@@ -27,7 +27,20 @@ fn user_e2_real_inventory_grows_across_holes_and_mappings() {
     .unwrap();
     let before = pool.remaining();
     {
-        let mut c = Caps::new(Inventory::new(Vm::new(&pool, Fake::default())));
+        let directory = Budget::new(
+            Cost {
+                tables: 1,
+                ..Cost::default()
+            },
+            Cost::default(),
+        )
+        .unwrap();
+        let mut c = Caps::with_directory(
+            Inventory::new(Vm::new(&pool, Fake::default())),
+            &directory,
+            1,
+        )
+        .unwrap();
         let mut processes = Vec::new();
         for i in 0..32 {
             let store = c.store_mut();
@@ -72,6 +85,7 @@ struct Fake<'a> {
     count: usize,
     fail_unmap: std::cell::Cell<bool>,
     leaves: Vec<(Page, Mapping)>,
+    second: Option<Vec<(Page, Mapping)>>,
 }
 impl Frames for Fake<'_> {
     fn zero(&mut self, _: Frame) -> Result<(), Error> {
@@ -86,14 +100,18 @@ impl Translation for Fake<'_> {
         old: Option<Mapping>,
         new: Option<Mapping>,
     ) -> Result<(), Error> {
-        assert_eq!(s, Space(1));
-        assert_eq!(self.leaves.iter().find(|(q, _)| *q == p).map(|x| x.1), old);
+        let leaves = match s {
+            Space(1) => &mut self.leaves,
+            Space(2) => self.second.as_mut().expect("second space configured"),
+            _ => panic!("foreign space"),
+        };
+        assert_eq!(leaves.iter().find(|(q, _)| *q == p).map(|x| x.1), old);
         if new.is_none() && self.fail_unmap.get() {
             return Err(Error::Busy);
         }
-        self.leaves.retain(|x| x.0 != p);
+        leaves.retain(|x| x.0 != p);
         if let Some(m) = new {
-            self.leaves.push((p, m))
+            leaves.push((p, m))
         }
         Ok(())
     }
@@ -120,6 +138,85 @@ impl UserAccess for Fake<'_> {
     fn transfer(&mut self, _: Space, _: u64, _: Buffer<'_>) -> Result<(), Error> {
         Err(Error::Invalid)
     }
+}
+
+#[test]
+fn user_e2_same_vmo_and_address_different_space_revoke() {
+    let memory = Box::leak(Box::new([0; 2]));
+    let pool = Pool::new(
+        Bitmap::seed(memory, Frame::from_address(0).unwrap(), &[(0, 64 * 4096)]).unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            pages: 1,
+            objects: 3,
+            slots: 5,
+            tables: 32,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let machine = Fake {
+        second: Some(Vec::new()),
+        ..Default::default()
+    };
+    let directory = Budget::new(
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut caps =
+        Caps::with_directory(Inventory::new(Vm::new(&pool, machine)), &directory, 1).unwrap();
+    let mut handles = Vec::new();
+    for sid in [Space(1), Space(2)] {
+        let id = caps.store_mut().space.insert(&b, sid).unwrap();
+        let root = caps
+            .grant(0, &b, id, Rights::MAP | Rights::DERIVE | Rights::REVOKE)
+            .unwrap();
+        let leaf = caps.derive(0, &b, root, Rights::MAP, None).unwrap();
+        handles.push((root, leaf));
+    }
+    let id = caps
+        .store_mut()
+        .vm
+        .create(&b, Rights::MANAGE, 4096)
+        .unwrap();
+    let v = caps.grant(0, &b, id, Rights::MAP | Rights::READ).unwrap();
+    let mut calls = Calls::default();
+    let mut task = Child::new(&[], ());
+    let mut request = |op: Op, index: usize| {
+        let (root, leaf) = handles[index];
+        let args = if op == Op::CapRevoke {
+            [root.raw(), 0, 0, 0, 0, 0]
+        } else {
+            [
+                leaf.raw(),
+                v.raw(),
+                0x300_0000,
+                0,
+                4096,
+                u64::from(op == Op::VmMap),
+            ]
+        };
+        assert_eq!(
+            calls
+                .handle(&mut caps, &b, op as u64, args, &mut task)
+                .status,
+            0
+        );
+    };
+    request(Op::VmMap, 0);
+    request(Op::VmMap, 1);
+    request(Op::VmUnmap, 1);
+    request(Op::CapRevoke, 1);
+    request(Op::CapRevoke, 0);
+    let vm = &caps.store_mut().vm;
+    assert!(vm.platform().leaves.is_empty() && vm.platform().second.as_ref().unwrap().is_empty());
+    assert_eq!(vm.metadata_pages(), 0);
 }
 impl Platform for Fake<'_> {
     fn active(&self, s: Space) -> bool {
@@ -155,7 +252,20 @@ fn user_d7_seeded_syscalls_preserve_authority_and_accounting() {
     .unwrap();
     let initial = pool.remaining();
     {
-        let mut caps = Caps::new(Inventory::new(Vm::new(&pool, Fake::default())));
+        let directory = Budget::new(
+            Cost {
+                tables: 1,
+                ..Cost::default()
+            },
+            Cost::default(),
+        )
+        .unwrap();
+        let mut caps = Caps::with_directory(
+            Inventory::new(Vm::new(&pool, Fake::default())),
+            &directory,
+            1,
+        )
+        .unwrap();
         let bid = caps.store_mut().budget.insert(&b, &b).unwrap();
         let sid = caps.store_mut().space.insert(&b, Space(1)).unwrap();
         let budget = caps.grant(0, &b, bid, Rights::MANAGE).unwrap();
@@ -246,7 +356,20 @@ fn user_d9_seal_requires_factory_and_preserves_revocation() {
     .unwrap();
     let initial = pool.remaining();
     {
-        let mut caps = Caps::new(Inventory::new(Vm::new(&pool, Fake::default())));
+        let directory = Budget::new(
+            Cost {
+                tables: 1,
+                ..Cost::default()
+            },
+            Cost::default(),
+        )
+        .unwrap();
+        let mut caps = Caps::with_directory(
+            Inventory::new(Vm::new(&pool, Fake::default())),
+            &directory,
+            1,
+        )
+        .unwrap();
         let bid = caps.store_mut().budget.insert(&b, &b).unwrap();
         let sid = caps.store_mut().space.insert(&b, Space(1)).unwrap();
         let budget = caps.grant(0, &b, bid, Rights::MANAGE).unwrap();
@@ -337,7 +460,16 @@ fn user_f7_invalidate_every_leaf_before_releasing_either_authority() {
                 track: Some(&b),
                 ..Fake::default()
             };
-            let mut caps = Caps::new(Inventory::new(Vm::new(&pool, fake)));
+            let directory = Budget::new(
+                Cost {
+                    tables: 1,
+                    ..Cost::default()
+                },
+                Cost::default(),
+            )
+            .unwrap();
+            let mut caps =
+                Caps::with_directory(Inventory::new(Vm::new(&pool, fake)), &directory, 1).unwrap();
             let sid = caps.store_mut().space.insert(&b, Space(1)).unwrap();
             let oid = caps
                 .store_mut()

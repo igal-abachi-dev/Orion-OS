@@ -15,7 +15,7 @@ This is the working issue register for [Orion OS and Quartz](plan.md). The [main
 | M0 | [LAB-C5](#lab-c5) | A clean lab starts and stops both firmware profiles, with reproducible host checks. |
 | M1 | [BOOT-C6](#boot-c6) | Q35 validates handoff, traps, timer and display before `[QZ:BOOT]`. |
 | M2 | [USER-C5](#user-c5) | A child faults and the parent survives to `[QZ:USER]`. |
-| M2 → M3 | [Hardening handoff](#pre-m3) · [USER-E8](#user-e8) | Additional local work before scheduling. Stop before M3 until explicitly resumed. |
+| M2 → M3 | [Hardening handoff](#pre-m3) · [USER-E8](#user-e8) | Additional local work before scheduling. Proceed into M3 after USER-E8 passes, as authorized 2026-12-21. |
 | M3 | [IPC-C5](#ipc-c5) | A revoked read-only mapping disappears and a service reconnects before `[QZ:IPC]`. |
 | M4 | [CON-C4](#con-c4) | A typed console keeps working when a virtual driver stalls. |
 | M5 | [FS-C4](#fs-c4) | A synced project survives cold boot, conflict and torn-root recovery. |
@@ -51,7 +51,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [RIG · Reusable integration fixtures](#rig) | M0–M5 | [RIG-A](#rig-a) · [RIG-B](#rig-b) | 8 |
 | [BOOT · From UEFI to Quartz on Q35](#boot) | M1 | [BOOT-A](#boot-a) · [BOOT-B](#boot-b) · [BOOT-C](#boot-c) | 13 |
 | [MEM · Address spaces and the object ABI](#mem) | M2 | [MEM-A](#mem-a) · [MEM-B](#mem-b) · [MEM-C](#mem-c) | 10 |
-| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) · [USER-F](#user-f) | 11 + 28 |
+| [USER · Start and isolate the first processes](#user) | M2 | [USER-A](#user-a) · [USER-B](#user-b) · [USER-C](#user-c) · [USER-D](#user-d) · [USER-E](#user-e) · [USER-F](#user-f) | 11 + 29 |
 | [IPC · Scheduling, IPC and service recovery](#ipc) | M3 | [IPC-A](#ipc-a) · [IPC-B](#ipc-b) · [IPC-C](#ipc-c) | 14 |
 | [BUS · Supervised drivers and virtual devices](#bus) | M4 | [BUS-A](#bus-a) · [BUS-B](#bus-b) · [BUS-C](#bus-c) | 10 |
 | [CON · An interactive RAM workstation](#con) | M4 | [CON-A](#con-a) · [CON-B](#con-b) · [CON-C](#con-c) | 9 |
@@ -61,10 +61,10 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [ARM · AArch64 parity through protected I/O](#arm) | M1–M6 | [ARM-A](#arm-a) · [ARM-B](#arm-b) · [ARM-C](#arm-c) | 9 |
 | [GUI · A usable graphical session](#gui) | M7 | [GUI-A](#gui-a) · [GUI-B](#gui-b) · [GUI-C](#gui-c) | 13 |
 | [TRUST · Authenticated boot and system images](#trust) | M8 | [TRUST-A](#trust-a) · [TRUST-B](#trust-b) | 7 |
-| [KEY · Identity, randomness and protected data](#key) | M7–M8 | [KEY-A](#key-a) · [KEY-B](#key-b) · [KEY-C](#key-c) | 8 |
+| [KEY · Identity, randomness and protected data](#key) | M7–M8 | [KEY-A](#key-a) · [KEY-B](#key-b) · [KEY-C](#key-c) | 10 |
 | [SET · Install, update and recover offline](#set) | M8 | [SET-A](#set-a) · [SET-B](#set-b) · [SET-C](#set-c) | 11 |
 | [NET · Scoped sockets and trustworthy transport](#net) | M9 | [NET-A](#net-a) · [NET-B](#net-b) · [NET-C](#net-c) | 10 |
-| [APP · Native packages and sandboxed apps](#app) | M10 | [APP-A](#app-a) · [APP-B](#app-b) | 8 |
+| [APP · Native packages and sandboxed apps](#app) | M10 | [APP-A](#app-a) · [APP-B](#app-b) | 9 |
 | [API · Native streaming SDK and provider adapters](#api) | M10 | [API-A](#api-a) · [API-B](#api-b) | 8 |
 | [AGT · Reviewed actions from Files, shell and Assistant](#agt) | M10 | [AGT-A](#agt-a) · [AGT-B](#agt-b) | 11 |
 | [LINK · Codex, Claude and browser companions](#link) | M10 | [LINK-A](#link-a) · [LINK-B](#link-b) · [LINK-C](#link-c) | 12 |
@@ -866,6 +866,7 @@ A handle grants only the rights recorded in its caller’s table. **Work area** 
 - **Description** Track who can delegate or revoke a resource.
 - **How to implement** Require DERIVE, intersect rights with parent and valid object mask, bound depth and keep assigned badges immutable. Implement CapDerive with fallible insertion.
 - **Acceptance criteria** Random derivations never add authority. An attempt to change an assigned badge or exceed depth fails without allocating.
+- **Evolution** [USER-E3](#user-e3) replaces the original eight-level bound with charged storage limits. The regression now fills all 16 fixture slots and rejects the next derivation.
 - **Check** `cargo xtask test-host --case USER-A2`
 - **Owner** Codex
 - **Started** 2026-12-18
@@ -1010,15 +1011,18 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | Shared RIG fixtures | A1–A5 and B1 | B2 secure firmware and B3 TPM return 5. Both require host tools and integration work before TRUST. Neither gates M3. |
 | M1 BOOT | 13/13 | None in original scope |
 | M2 | MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
-| Hardening | D1–D9, E1, E6–E7, F1–F10, OPS-A1 and OPS-A4 | E2–E5, F11 and E8 |
+| Hardening | D1–D9, E1–E3, E6–E7, E9, F1–F10, OPS-A1 and OPS-A4 | E4–E5, F11 and E8 |
 | M3 | IPC 0/14, OPS-A5 0/1 | IPC-A1–A3 scheduling and time, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
-**Resumed at [USER-E2](#user-e2).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
+**Paused 2026-12-21 at [USER-E4](#user-e4).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
 
-- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E1, E6–E7, F1–F10, OPS-A1 and OPS-A4 are reviewed (24/30 including OPS-A1, OPS-A4 and F11 in scope). M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
-- **Next** USER-E2 storage, E3 lineage, E4 process ABI, E5 CPU quotas, F11 panic audit, final E8. Keep M3 paused.
-- **Suggested order** E2–E5 → F11 → E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Keep M3 paused even after E8.
+- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E1–E3, E6–E7, E9, F1–F10, OPS-A1 and OPS-A4 are reviewed (27/31 including OPS-A1, OPS-A4 and F11 in scope). M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
+- **Next** Resume USER-E4 at the registered red boot check. Then E5 CPU quotas, F11 panic audit and E8 revalidation. After E8 passes, continue through M3. Stop before M4.
+- **Suggested order** E4–E5 → F11 → E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Start IPC-A1 after E8. Complete IPC-A1–A3, B1–B5 and C1–C4 in dependency order. Include OPS-A5 after A3 and IPC-C6 before the IPC-C5 recovery gate.
+- **Checkpoint** Local working tree on 035450c, including untracked sources and docs. Preserve all of it. E3 and E9 passed independent re-review and local verification. E9 added one hardening card to the former 30. The heap inventory is a regression alarm, not a formal proof. No production Box use. The x86 guest metadata arena remains 4 MiB with a 64-page per-allocation ceiling.
+- **Restart detail** USER-E4 is Ready with its case in `tests/cases.json` and dispatch in `xtask/src/extra.rs`. Its named command currently fails with `unknown isolation stage`. No process ABI extension is implemented or assigned. Review v0 and reserved 67 in `docs/decisions/abi-v0.md` before defining a versioned suspended-process and VMO loading contract. Add host rollback and compatibility checks plus a real synthetic VMO child in QEMU. Preserve existing USER-C5 scenarios. No M3 or M4 code started.
+- **Later backlog** [Crypto services](docs/decisions/crypto-services.md) are design only. KEY-A3, KEY-B1, KEY-C4, NET-C1 and APP-A5 cover M7–M10. No new crypto dependencies.
 - **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap arena. E1 moved lower-level user tables into the frame pool on the BSP. Both bootstrap roots remain reserved. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
 
 <a id="feedback-audit"></a>
@@ -1187,39 +1191,46 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-e2"></a>
 #### USER-E2 · Grow budgeted object and handle storage
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-E1](#user-e1)
+**Priority** P0 · **Status** Done · **Depends on** [USER-E1](#user-e1)
 
 - **Description** Grow budgeted object and handle storage.
 - **Additional acceptance** Distinguish guaranteed reservations from maximum usage. Define pressure thresholds and notification behavior with OPS-B3. Keep fault and recovery reserves available.
 - **How to implement** Use charged slab pages for processes, CSpaces, VMOs, mappings and threads. Remove the two-process, 12-slot and 64 KiB object ceilings from policy.
 - **Acceptance criteria** Grow across slabs and test larger VMOs and fragmented RAM. Exhaust each budget, roll back and reuse slots safely.
 - **Accounting** Attribute each allocation to its budget and kind. Track live counts, payload bytes, slab overhead and peaks. Count shared frames once. Check denial, rollback and zero residuals. Review BudgetCreate and BudgetQuery authority before activation.
-- **Checkpoint** New selector is red while growing storage is incomplete. Nested limits, pressure hysteresis and typed accounting are in progress. Two pressure and rollback tests passed. Resumed after OPS-A4.
+- **Checkpoint** 035450c includes nested guarantees and maximums, pressure hysteresis, typed accounting, growable tables and VMO backing. On Windows 11, Rust 1.100.0, `cargo xtask test-host --case USER-E2` passed 7 tests, USER-F6 passed 4 and `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles (`out/evidence/USER-C5/` 20261220T214332Z-20928-72e23a21, 20261220T214344Z-20928-658b9337). The reserve callback and mixed handle payer regressions failed before their fixes. Independent re-review followed the metadata and mapping corrections below.
 - **Check** `cargo xtask test-host --case USER-E2`
 - **Owner** Codex
 - **Started** 2026-12-20
+- **Evidence** 035450c+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-E2` · Independent reviews passed after fixes for reserve reentry, per-payer handles, charged, reclaimable mapping and slab storage, and exact-space revocation. Windows host passed 11 tests including 1,024 objects, 128 handles, a fragmented 512 KiB VMO and 128 mappings. `cargo xtask test-host --case USER-F5` and USER-F6, `cargo xtask layering`, target and workspace Clippy and `cargo xtask ci` passed (`out/evidence/CI/20261221T050315Z/job.json`). `cargo xtask test-boot --arch x86_64 --case USER-C5` passed (`out/evidence/USER-C5/20261221T050302Z-57700-3e0ccf00/`, `20261221T050310Z-57700-5e94e39b/`), as did USER-E1, USER-F3 and OPS-A4. Current x86 metadata heap is 4 MiB, up to 256 KiB per allocation. The live dispatcher reserves one directory page and grants 128 slots. Dynamic storage does not imply concurrent children. Two boot roots remain. BudgetCreate and BudgetQuery remain reserved. · `out/evidence/review/USER-E2.txt`
 
 <a id="user-e3"></a>
 #### USER-E3 · Separate revocation identity from handle slots
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-E2](#user-e2)
+**Priority** P0 · **Status** Done · **Depends on** [USER-E2](#user-e2)
 
 - **Description** Separate revocation identity from handle slots.
 - **How to implement** Use unique non-recycled lineage IDs and an indexed derivation tree. Fail closed on ID exhaustion and remove the eight-level limit.
 - **Acceptance criteria** Revoke a deep subtree across processes with equal local handles. Preserve siblings, reject stale reuse and visit only affected descendants.
 - **Check** `cargo xtask test-host --case USER-E3`
+- **Owner** Codex
+- **Started** 2026-12-21
+- **Evidence** 035450c+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-E3` · 4 tests passed after red missing APIs. Two reviewers signed off after combining rows into one billed allocation. Equal local IDs, 128 links, 128 closed-path cycles, root promotion, stale snapshots and permanent exhaustion covered. `cargo xtask test-host --case <ID>` passed USER-A1–A3, QA-A1, USER-E2, USER-F5 and USER-F7. Locked workspace Clippy passed with existing host manifest warnings. `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles under out/evidence/USER-C5/20261221T051308Z-56292-b3076b76 and 20261221T051321Z-56292-2b5489be. `cargo xtask ci` passed `out/evidence/CI/20261221T051414Z/job.json`. · `out/evidence/review/USER-E3.txt`
 
 <a id="user-e4"></a>
 #### USER-E4 · Decouple process creation from the archive
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D9](#user-d9)
+**Priority** P0 · **Status** Ready · **Depends on** [USER-D9](#user-d9)
 
 - **Description** Decouple process creation from the archive.
 - **Additional acceptance** Name or type startup grants. Validate major version, negotiated features and bounded lengths. Preserve strict v0 parsing and test incompatible records.
 - **How to implement** Specify an explicit versioned ABI for empty suspended process creation, authorized mapping of supplied VMOs and typed startup grants. Keep ELF parsing in user space. Review registry, wire lengths and compatibility first.
 - **Acceptance criteria** Launch a child from a synthetic non-archive VMO. Deny ambient grants, invalid stacks, overlapping mappings and double start. Prove partial construction fully unwinds.
 - **Supervision** Bind each suspended process to its authorized budget subtree before start. Prevent escape during teardown. Preserve this identity through IPC-C4. Review AddressSpaceCreate with the process ABI.
+- **Checkpoint** Registered test first. On 035450c+dirty Windows 11 the boot selector failed as expected at unknown isolation stage. Resume after USER-E9.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E4`
+- **Owner** Codex
+- **Started** 2026-12-21
 
 <a id="user-e5"></a>
 #### USER-E5 · Account for consumed CPU time
@@ -1257,14 +1268,27 @@ The following map records the implementation requests and follow-up suggestions 
 - **Started** 2026-12-19
 - **Evidence** f904dbd+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-E7` · Independent boundary review passed. Q35 TSD and PCE readback, RDTSC #GP and all 13 child outcomes passed in out/evidence/USER-E7/20261219T163600Z-14744-a5d4fdd9. Fallback mask 0, 93,388 gross guest ticks for 64 pairs. `cargo test --locked -p quartz-boot --target-dir target/host-tests --lib user_e7_` exercised supported and unsupported policy selection. IBPB and MD_CLEAR hardware behavior remains unverified. `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles (20261219T163624Z-52492-70983474 and 20261219T163636Z-52492-931f2a7d). After PIE verifier lint fixes, `cargo xtask ci` passed out/evidence/CI/20261220T004745Z/job.json. · `out/evidence/review/USER-E7.txt`
 
+<a id="user-e9"></a>
+#### USER-E9 · Require a payer for all dynamic core storage
+
+**Priority** P0 · **Status** Done · **Depends on** [USER-E3](#user-e3)
+
+- **Description** Audit every production allocation in quartz-core before adding new kernel paths.
+- **How to implement** Use a single fallible, precharged reservation path for variable metadata. Keep the steady-state trap, lookup, copy and revocation paths free of growth. Remove unbilled constructors and charge CPU and DMA alias bookkeeping.
+- **Acceptance criteria** Exercise exhausted budgets, independent payers, rollback, page rounding and release. Document the allocation inventory and test it against code drift. Require review for new allocation sites.
+- **Check** `cargo xtask test-host --case USER-E9`
+- **Owner** Codex
+- **Started** 2026-12-21
+- **Evidence** 035450c+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-E9` · 5 tests passed. Two independent reviewers signed off after moving supervised reply allocation to ThreadStart. The zero-headroom fault regression failed before the fix and passed afterward. Checked rounding, overflow, inventory, cleanup, DMA and CPU payer isolation. `cargo test --locked -p quartz-core --target-dir target/host-tests` and `cargo xtask test-host --case <ID>` passed USER-F6, USER-E3, USER-E2, MEM-C1, QA-A1 and USER-F5. `cargo clippy --workspace --all-targets --locked --target-dir target/host-tests --message-format short -- -D warnings` passed with existing host manifest warnings. `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles under out/evidence/USER-C5/20261221T052106Z-58588-d03100b5 and 20261221T052117Z-58588-849f3ac6. `cargo xtask ci` passed `out/evidence/CI/20261221T052204Z/job.json`. See [allocation inventory and limits](docs/decisions/core-storage.md). · `out/evidence/review/USER-E9.txt`
+
 <a id="user-e8"></a>
 #### USER-E8 · Revalidate the pre-M3 baseline
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9), [USER-F10](#user-f10), [USER-F11](#user-f11), [OPS-A1](#ops-a1), [OPS-A4](#ops-a4)
+**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E9](#user-e9), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9), [USER-F10](#user-f10), [USER-F11](#user-f11), [OPS-A1](#ops-a1), [OPS-A4](#ops-a4)
 
 - **Description** Revalidate the pre-M3 baseline.
 - **How to implement** Audit unsafe inventory, ABI changes and independent reviews. Run formatting, locked Clippy, layering, local CI and all affected boot cases.
-- **Acceptance criteria** Reproduce isolation, resource recovery and bare versus lab separation. Record fresh evidence and stop before IPC-A1 pending user instruction.
+- **Acceptance criteria** Reproduce isolation, resource recovery and bare versus lab separation. Record fresh evidence before IPC-A1. The user authorized M3 on 2026-12-21.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E8`
 
 <a id="user-f"></a>
@@ -2543,6 +2567,16 @@ Secret-dependent features refuse to run before prerequisites are healthy. **Work
 - **Acceptance criteria** Deadlines survive a clock correction. Invalid RTC, rollback or missing confidence disables protected network and update actions.
 - **Check** `cargo xtask test-boot --arch x86_64 --case KEY-A2`
 
+<a id="key-a3"></a>
+#### KEY-A3 · Qualify a small user-space crypto library
+
+**Priority** P0 · **Status** Backlog · **Depends on** [KEY-A1](#key-a1), [MEM-A2](#mem-a2)
+
+- **Description** Implement the [crypto service design](docs/decisions/crypto-services.md) in safe Rust under `lib/crypto`. Keep key custody outside Quartz.
+- **How to implement** Pin and review providers for hashing, authenticated encryption, public verification and private auth helpers. Use fixed versioned profiles, canonical key import, bounded allocations, the random service and explicit secret cleanup.
+- **Acceptance criteria** Both target builds and independent vectors pass. Reject inconsistent key parameters, bad tags, malformed records and unavailable entropy. Verify no partial plaintext, secret logs or production test seeds. Document audit scope and require independent sign-off.
+- **Check** `cargo xtask test-host --case KEY-A3`
+
 <a id="key-b"></a>
 ### KEY-B · Story · Provision a local account
 
@@ -2551,9 +2585,10 @@ An owner can sign in offline and recover after losing a password. **Work area** 
 <a id="key-b1"></a>
 #### KEY-B1 · Define password records
 
-**Priority** P0 · **Status** Backlog · **Depends on** [KEY-A1](#key-a1)
+**Priority** P0 · **Status** Backlog · **Depends on** [KEY-A1](#key-a1), [KEY-A3](#key-a3)
 
 - **Description** Make guessing expensive and verification bounded.
+- **Policy** Apply the [NIST enrollment and OWASP storage guidance](docs/decisions/crypto-services.md#login-and-at-rest-data). Test the local blocklist, length boundaries, concurrent attempt ceilings and independence of the verifier and home-key wrapping secret.
 - **How to implement** Use a reviewed Argon2id library with random salts, versioned parameters and memory ceilings. Calibrate a profile and wipe temporary buffers.
 - **Acceptance criteria** Reference vectors pass. Equal passwords yield different records and oversized parameters cannot exhaust the verifier.
 - **Check** `cargo xtask test-host --case KEY-B1`
@@ -2612,6 +2647,16 @@ Offline storage never contains reusable plaintext keys. **Work area** `user/vaul
 - **How to implement** Start a networkless process with encrypted records, rotate and revoke by key generation. Allow fixed signing purposes and short-lived provider-bound credential leases only.
 - **Acceptance criteria** A signing client gets a signature without private bytes. An ordinary agent cannot read a key, a rotated lease fails and the vault cannot open a socket.
 - **Check** `cargo xtask test-boot --arch x86_64 --case KEY-C3`
+
+<a id="key-c4"></a>
+#### KEY-C4 · Delegate scoped operations on non-exportable keys
+
+**Priority** P0 · **Status** Backlog · **Depends on** [KEY-C3](#key-c3), [BUS-A1](#bus-a1)
+
+- **Description** Add private vault bindings for app-scoped key creation, seal, open, sign and public export.
+- **How to implement** Bind rights to application, session, purpose and generation. Freeze inputs before consent and recheck authority before publication. Enforce nonce uniqueness across restore and concurrent use. Follow the [application contract](docs/decisions/crypto-services.md#application-contract).
+- **Acceptance criteria** Synthetic clients cannot cross scopes, reuse revoked grants or access home, recovery or release keys. Test lock, logout, crash, rollback, replay, tamper and cancellation without leaking plaintext or overwriting existing output.
+- **Check** `cargo xtask test-boot --arch x86_64 --case KEY-C4`
 
 <a id="set"></a>
 ## Epic SET · Install, update and recover offline
@@ -2841,6 +2886,7 @@ Clients can distinguish a real service from an untrusted endpoint. **Work area**
 **Priority** P0 · **Status** Backlog · **Depends on** [NET-B3](#net-b3), [KEY-A2](#key-a2), [KEY-A1](#key-a1), [RIG-B1](#rig-b1)
 
 - **Description** Drive TLS records over the socket endpoint.
+- **Post-quantum trial** Exercise a reviewed rustls X25519MLKEM768 integration against a synthetic peer on both targets. Check resource limits, entropy failure, interoperability and rejection of fallback when hybrid is required. Record unsupported targets explicitly.
 - **How to implement** Cross-build the unbuffered API and reviewed crypto provider. Supply validated time, entropy and signed roots. Bound input buffers and honor partial writes and cancellation.
 - **Acceptance criteria** A local test chain negotiates the configured protocol. Unknown CA, bad hostname, expiry or unset time fails before sending application data.
 - **Check** `cargo xtask test-boot --arch x86_64 --case NET-C1`
@@ -2916,6 +2962,16 @@ Users can install signed software without silently expanding access. **Work area
 - **Acceptance criteria** The sample reads only a picked file. Production refuses its development signature and an incompatible runtime reports the needed ABI.
 - **Check** Build
 
+<a id="app-a5"></a>
+#### APP-A5 · Expose the app crypto SDK and test post-quantum profiles
+
+**Priority** P1 · **Status** Backlog · **Depends on** [APP-A3](#app-a3), [KEY-C4](#key-c4)
+
+- **Description** Provide typed local verify and granted seal, open and sign operations under the [provider gates](docs/decisions/crypto-services.md#post-quantum-transition-and-provider-gates).
+- **How to implement** Use generated vault bindings. Test ML-DSA signatures and ML-KEM key establishment within a reviewed protocol with independent synthetic fixtures. Keep unqualified providers lab-only.
+- **Acceptance criteria** Both profiles handle known vectors and deny wrong purpose, malformed encodings, silent downgrade, stale grants and cross-app requests. Validate safe file publication under cancellation and interrupted writes.
+- **Check** `cargo xtask test-boot --arch all --case APP-A5`
+
 <a id="app-b"></a>
 ### APP-B · Story · Execute a constrained Wasm tool
 
@@ -2954,7 +3010,7 @@ Untrusted tools cannot escape the authority and resources granted for a run. **W
 <a id="app-b4"></a>
 #### APP-B4 · Verify package portability
 
-**Priority** P1 · **Status** Backlog · **Depends on** [ARM-C3](#arm-c3), [APP-A4](#app-a4), [APP-B3](#app-b3), [PAR-A1](#par-a1)
+**Priority** P1 · **Status** Backlog · **Depends on** [ARM-C3](#arm-c3), [APP-A4](#app-a4), [APP-A5](#app-a5), [APP-B3](#app-b3), [PAR-A1](#par-a1)
 
 - **Description** Run the same Wasm bytes across the two emulator profiles.
 - **How to implement** Build a small portable guest in the SDK, package once and run the same input, resource limits and negative cases on each compatible guest image.

@@ -32,6 +32,54 @@ impl Translation for Model {
     }
 }
 const BASE: u64 = 0x400000;
+
+#[test]
+fn user_e2_growth_refusal_and_last_leaf_return_metadata() {
+    let mut words = [0; 4];
+    let pool = Pool::new(
+        Bitmap::seed(
+            &mut words,
+            Frame::from_address(0).unwrap(),
+            &[(0, 128 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            objects: 1,
+            pages: 96,
+            tables: 16,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut vm = Vm::<_, 1, 96, 128>::new(&pool, Model::default());
+    let id = vm.create(&b, R::MANAGE, 96 * 4096).unwrap();
+    let before = b.used();
+    let full = b.charge(b.available()).unwrap();
+    assert_eq!(
+        vm.map(grant(id), BASE, 0, 4096, Access::Read),
+        Err(Error::Quota)
+    );
+    assert_eq!(b.usage(Allocation::Mapping).peak_live, 0);
+    drop(full);
+    assert_eq!(vm.metadata_pages(), 0);
+    vm.map(grant(id), BASE, 0, 4096, Access::Read).unwrap();
+    let one = b.used();
+    let first = vm.metadata_pages();
+    assert_eq!(one.tables - before.tables, first + 3);
+    let other = BASE + 4096;
+    vm.map(grant(id), other, 4096, 95 * 4096, Access::Read)
+        .unwrap();
+    assert!(vm.metadata_pages() > first);
+    vm.unmap(grant(id), other, 95 * 4096).unwrap();
+    assert_eq!(vm.metadata_pages(), first);
+    assert_eq!(b.used(), one);
+    vm.unmap(grant(id), BASE, 4096).unwrap();
+    assert_eq!(vm.metadata_pages(), 0);
+    assert_eq!(b.used(), before);
+}
 fn grant(id: ObjectId) -> MapGrant {
     MapGrant::new(Space(1), R::MAP, id, R::MAP | R::READ | R::WRITE).unwrap()
 }

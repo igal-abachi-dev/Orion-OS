@@ -1,47 +1,32 @@
 //! ABI v0. Only the kernel chooses the caller index and budget.
 #![forbid(unsafe_code)]
 use super::*;
-use crate::cap::{Branch, Invalidate, Resolved};
+use crate::cap::{Branch, Invalidate};
 use quartz_abi::{Syscall as Op, dispatch};
 
-#[derive(Clone, Copy)]
-struct MappingLease {
-    authority: [Resolved; 2],
-    grant: MapGrant,
-    base: u64,
-    bytes: u64,
-}
 pub struct Reply {
     pub status: u64,
     pub words: [u64; 4],
 }
 #[derive(Default)]
 pub struct Calls {
-    maps: alloc::vec::Vec<Option<MappingLease>>,
     #[cfg(feature = "lab-log")]
     logged: bool,
     #[cfg(feature = "lab")]
     observed: u64,
 }
 impl<H: Platform> Invalidate<Inventory<'_, H>> for Calls {
-    fn mappings(&mut self, branch: Branch, store: &mut Inventory<'_, H>) {
-        for slot in &mut self.maps {
-            if let Some(m) = *slot
-                && m.authority.iter().any(|c| branch.contains(c))
-            {
-                store.vm.revoke_mapping(m.grant, m.base, m.bytes);
-                *slot = None;
-            }
-        }
+    fn mappings(&mut self, branch: Branch<'_>, store: &mut Inventory<'_, H>) {
+        store.vm.revoke_branch(branch);
     }
     // No queued transfers or waits before the IPC subsystem starts.
-    fn waits(&mut self, _: Branch) {}
-    fn transfers(&mut self, _: Branch) {}
+    fn waits(&mut self, _: Branch<'_>) {}
+    fn transfers(&mut self, _: Branch<'_>) {}
 }
 impl Calls {
     #[cfg(feature = "lab")]
-    pub fn check(&self) -> Checked<()> {
-        if self.observed != 0xff || self.maps.iter().any(Option::is_some) {
+    pub fn check<H: Platform>(&self, vm: &Memory<'_, H>) -> Checked<()> {
+        if self.observed != 0xff || vm.has_user_regions() {
             return Err(Error::Invalid);
         }
         #[cfg(feature = "lab-log")]
@@ -182,35 +167,16 @@ impl Calls {
                 }
                 let vm = &mut caps.store_mut().vm;
                 if op == Op::VmMap {
-                    let slot = crate::mem::vacant(&mut self.maps, usize::MAX)?;
-                    vm.map(g, y, z, n, access()?)?;
-                    self.maps[slot] = Some(MappingLease {
-                        authority: [space, object],
-                        grant: g,
-                        base: y,
-                        bytes: n,
-                    });
+                    vm.map_with_authority(g, y, z, n, access()?, Some([space, object]))?;
                 } else {
                     if z != 0 {
                         return Err(Error::Invalid);
                     }
-                    let slot = self
-                        .maps
-                        .iter_mut()
-                        .find(|m| {
-                            m.is_some_and(|m| {
-                                m.grant.space() == s
-                                    && m.base == y
-                                    && m.bytes == n
-                                    && m.authority[1].object == object.object
-                            })
-                        })
-                        .ok_or(Error::Stale)?;
+                    vm.user_region(g, y, n)?;
                     if op == Op::VmProtect {
                         vm.protect(g, y, n, access()?)?
                     } else {
                         vm.unmap(g, y, n)?;
-                        *slot = None;
                     }
                 }
             }

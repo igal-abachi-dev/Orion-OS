@@ -54,8 +54,8 @@ impl Cost {
 }
 
 mod accounting;
+pub(crate) use accounting::Label;
 pub use accounting::{Allocation, Usage};
-pub(crate) use accounting::{Label, MappingCharge};
 
 /// Under the kernel lock each parent holds max(guarantee, actual) per
 /// resource. Debit ancestors first so refusal never changes a descendant.
@@ -201,14 +201,17 @@ impl<'b> Pool<'b> {
         let storage = count
             .checked_mul(size_of::<Frame>() as u64)
             .ok_or(Error::Quota)?;
-        let charge = b.charge(Cost {
-            pages: count,
-            tables: storage.div_ceil(4096),
-            ..Cost::default()
-        })?;
+        let (frames, charge) = super::reserve(
+            b,
+            usize::try_from(count).map_err(|_| Error::Quota)?,
+            Cost {
+                pages: count,
+                ..Cost::default()
+            },
+        )?;
         let mut pages = Backing {
             pool: self,
-            frames: Vec::new(),
+            frames,
             _charge: charge,
             _usage: b.label(
                 Allocation::Data,
@@ -216,10 +219,6 @@ impl<'b> Pool<'b> {
                 storage,
             )?,
         };
-        pages
-            .frames
-            .try_reserve_exact(usize::try_from(count).map_err(|_| Error::Quota)?)
-            .map_err(|_| Error::Quota)?;
         for _ in 0..count {
             let frame = self.bitmap.borrow_mut().allocate()?;
             pages.frames.push(frame);
@@ -228,6 +227,7 @@ impl<'b> Pool<'b> {
         for &frame in &pages.frames {
             hal.zero(frame)?;
         }
+        pages._usage.publish();
         Ok(pages)
     }
 }
@@ -298,6 +298,7 @@ impl<'a, 'b> TableFrames<'a, 'b> {
         self.count += 1;
         // Transfer the debit to the membership bit until explicit release.
         charge.cost = Cost::default();
+        label.publish();
         core::mem::forget(label);
         Ok(frame)
     }
@@ -384,6 +385,7 @@ impl<'b> Pool<'b> {
                 return Err(e);
             }
         }
+        label.publish();
         Ok(Pages {
             pool: self,
             frames,

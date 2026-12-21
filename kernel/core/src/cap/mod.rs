@@ -3,24 +3,17 @@
 use crate::mem::{Allocation, Budget, Charge, Cost, Label, ObjectId, Slab};
 use alloc::vec::Vec;
 use quartz_abi::{CapId, Error, Kind, Rights};
-pub const MAX_DEPTH: usize = 8;
+mod tree;
+pub use tree::Branch;
+use tree::{Key, Node};
 
-/// A retained path is a copy of immutable slot-generation identities.
-/// Closing or recycling an intermediate slot cannot sever the path.
-#[derive(Clone, Copy)]
-pub struct Branch(CapId);
-impl Branch {
-    pub fn contains(self, cap: &Resolved) -> bool {
-        cap.ancestors.contains(&Some(self.0))
-    }
-}
 /// Called under the kernel lock. Resources keep their own path snapshot
 /// even if their originating slot closes. All callbacks must be idempotent
 /// and complete synchronously before the backing references are released.
 pub trait Invalidate<H: References> {
-    fn transfers(&mut self, branch: Branch);
-    fn mappings(&mut self, branch: Branch, store: &mut H);
-    fn waits(&mut self, branch: Branch);
+    fn transfers(&mut self, branch: Branch<'_>);
+    fn mappings(&mut self, branch: Branch<'_>, store: &mut H);
+    fn waits(&mut self, branch: Branch<'_>);
 }
 
 /// One strong reference per live slot. Kernel object stores must keep the
@@ -42,17 +35,23 @@ pub struct Resolved {
     pub object: ObjectId,
     pub rights: Rights,
     pub badge: Option<u64>,
-    ancestors: [Option<CapId>; MAX_DEPTH],
+    key: Key,
+    issuer: Key,
 }
 struct Entry<'a> {
     cap: Resolved,
-    dead: bool,
     _charge: Charge<'a>,
     _usage: Label<'a>,
 }
 // Keep only generation tombstones when a handle page is empty. They
 // survive until the CSpace is destroyed, including permanently retired slots.
-const WIDTH: usize = 4096 / core::mem::size_of::<Option<Entry<'static>>>();
+// One allocation per billed page. Slot and lineage indices are independent
+// so a closed issuer can retain its node while its slot is reused.
+struct Row<'a> {
+    entry: Option<Entry<'a>>,
+    node: Node,
+}
+const WIDTH: usize = 4096 / size_of::<Row<'static>>();
 #[derive(Clone, Copy)]
 struct Slot {
     generation: u32,
@@ -61,28 +60,32 @@ struct HandlePage<'a> {
     owner: usize,
     first: usize,
     meta: [Slot; WIDTH],
-    entries: Vec<Option<Entry<'a>>>,
+    rows: Vec<Row<'a>>,
+    used: usize,
     page: Option<Charge<'a>>,
-}
-impl HandlePage<'_> {
-    fn reclaim(&mut self) {
-        if self.entries.iter().all(Option::is_none) {
-            self.entries = Vec::new();
-            self.page = None;
-        }
-    }
 }
 pub struct CSpaces<'a, H: References, const C: usize, const S: usize, const MAX: u32 = { u32::MAX }>
 {
     store: H,
     pages: Vec<HandlePage<'a>>,
+    directory_limit: usize,
+    _directory: Charge<'a>,
 }
 impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<'a, H, C, S, MAX> {
-    pub fn new(store: H) -> Self {
-        Self {
-            store,
-            pages: Vec::new(),
+    /// Reserve the supervisor's bounded generation directory up front.
+    pub fn with_directory(store: H, supervisor: &'a Budget<'_>, pages: u64) -> Result<Self, Error> {
+        let bytes = pages.checked_mul(4096).ok_or(Error::Quota)?;
+        let limit = usize::try_from(bytes).map_err(|_| Error::Quota)? / size_of::<HandlePage<'a>>();
+        if limit == 0 {
+            return Err(Error::Invalid);
         }
+        let (directory, charge) = crate::mem::reserve(supervisor, limit, Cost::default())?;
+        Ok(Self {
+            store,
+            pages: directory,
+            directory_limit: limit,
+            _directory: charge,
+        })
     }
     /// Kernel construction only. Never release references owned by slots.
     pub fn store_mut(&mut self) -> &mut H {
@@ -104,7 +107,8 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
                 object,
                 rights,
                 badge: None,
-                ancestors: [None; MAX_DEPTH],
+                key: Key::NONE,
+                issuer: Key::NONE,
             },
         )
     }
@@ -126,11 +130,24 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             }
             cap.badge = Some(value);
         }
-        *cap.ancestors
-            .iter_mut()
-            .find(|a| a.is_none())
-            .ok_or(Error::Quota)? = Some(id);
+        cap.issuer = cap.key;
         self.insert(owner, b, cap)
+    }
+    /// Trusted destination adapter only. The kernel must supply a consenting
+    /// receiver and its budget. No syscall takes a raw destination index.
+    pub fn derive_to(
+        &mut self,
+        owner: usize,
+        destination: usize,
+        b: &'a Budget<'_>,
+        id: CapId,
+        rights: Rights,
+    ) -> Result<CapId, Error> {
+        let mut cap = self.inspect(owner, id)?;
+        cap.rights.require(Rights::GRANT)?;
+        cap.rights = cap.rights.derive(cap.object.kind(), rights)?;
+        cap.issuer = cap.key;
+        self.insert(destination, b, cap)
     }
     /// The factory issues execute authority. The source VMO supplies
     /// revocation lineage. Normal derive remains strictly attenuating.
@@ -149,13 +166,15 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             Rights::MANAGE | Rights::READ | Rights::MAP | Rights::DERIVE,
         )?;
         cap.rights = Rights::READ | Rights::MAP | Rights::EXECUTE;
-        *cap.ancestors
-            .iter_mut()
-            .find(|a| a.is_none())
-            .ok_or(Error::Quota)? = Some(source);
+        cap.issuer = cap.key;
         self.insert(owner, b, cap)
     }
-    fn insert(&mut self, owner: usize, b: &'a Budget<'_>, cap: Resolved) -> Result<CapId, Error> {
+    fn insert(
+        &mut self,
+        owner: usize,
+        b: &'a Budget<'_>,
+        mut cap: Resolved,
+    ) -> Result<CapId, Error> {
         if owner >= C {
             return Err(Error::Denied);
         }
@@ -171,30 +190,27 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             .filter(|(_, p)| p.owner == owner)
         {
             next = page.first + WIDTH;
-            if page.page.as_ref().is_some_and(|payer| !payer.billed_to(b)) {
+            if page.used == WIDTH || page.page.as_ref().is_some_and(|payer| !payer.billed_to(b)) {
                 continue;
             }
             if let Some(k) = (0..WIDTH.min(S - page.first)).find(|&j| {
                 (1..=MAX).contains(&page.meta[j].generation)
-                    && page.entries.get(j).is_none_or(Option::is_none)
+                    && page.rows.get(j).is_none_or(|row| row.entry.is_none())
             }) {
                 candidate = Some((i, k));
                 break;
             }
         }
         let (i, k) = candidate.unwrap_or((self.pages.len(), 0));
-        if i == self.pages.len() && next >= S {
+        if i == self.pages.len() && (next >= S || i >= self.directory_limit) {
             return Err(Error::Quota);
         }
+        let seed = 1 + (owner % MAX as usize) as u32;
         let (index, generation) = self
             .pages
             .get(i)
-            .map_or((next, 1), |p| (p.first + k, p.meta[k].generation));
-        let raw = owner
-            .checked_mul(S)
-            .and_then(|v| v.checked_add(index))
-            .ok_or(Error::Quota)?;
-        let id = CapId::new(u32::try_from(raw).map_err(|_| Error::Quota)?, generation)?;
+            .map_or((next, seed), |p| (p.first + k, p.meta[k].generation));
+        let id = CapId::new(u32::try_from(index).map_err(|_| Error::Quota)?, generation)?;
         let charge = b.charge(Cost {
             slots: 1,
             ..Cost::default()
@@ -203,76 +219,88 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         let usage = b.label(
             Allocation::Handle,
             bytes,
-            core::mem::size_of::<Option<Entry<'a>>>() as u64 - bytes,
+            size_of::<Row<'a>>() as u64 - bytes,
         )?;
         let fresh = if self.pages.get(i).is_none_or(|p| p.page.is_none()) {
-            let debit = b.charge(Cost {
-                tables: 1,
-                ..Cost::default()
-            })?;
-            let mut entries = Vec::new();
-            entries.try_reserve_exact(WIDTH).map_err(|_| Error::Quota)?;
-            entries.resize_with(WIDTH, || None);
-            if i == self.pages.len() {
-                self.pages.try_reserve(1).map_err(|_| Error::Quota)?;
-            }
-            Some((debit, entries))
+            let (mut rows, debit) = crate::mem::reserve(b, WIDTH, Cost::default())?;
+            rows.resize_with(WIDTH, || Row {
+                entry: None,
+                node: Node::EMPTY,
+            });
+
+            Some((debit, rows))
         } else {
             None
         };
+        let node_index = if fresh.is_some() {
+            0
+        } else {
+            self.pages[i]
+                .rows
+                .iter()
+                .position(|row| row.node.free())
+                .ok_or(Error::Quota)?
+        };
+        cap.key = Key::new(i, node_index)?;
         self.store.acquire(cap.object)?;
         if i == self.pages.len() {
             self.pages.push(HandlePage {
                 owner,
                 first: next,
-                meta: [Slot { generation: 1 }; WIDTH],
-                entries: Vec::new(),
+                meta: [Slot { generation: seed }; WIDTH],
+                rows: Vec::new(),
+
+                used: 0,
                 page: None,
             });
         }
         let page = &mut self.pages[i];
-        if let Some((debit, entries)) = fresh {
+        if let Some((debit, rows)) = fresh {
             page.page = Some(debit);
-            page.entries = entries;
+            page.rows = rows;
         }
-        page.entries[k] = Some(Entry {
+        usage.publish();
+        page.rows[k].entry = Some(Entry {
             cap,
-            dead: false,
             _charge: charge,
             _usage: usage,
         });
+        tree::link(&mut self.pages, cap.key, cap.issuer, k);
         Ok(id)
     }
     fn find(&self, owner: usize, id: CapId) -> Result<(usize, usize), Error> {
         if owner >= C {
             return Err(Error::Denied);
         }
-        let idx = (id.slot() as usize)
-            .checked_sub(owner.checked_mul(S).ok_or(Error::Denied)?)
-            .filter(|&v| v < S)
-            .ok_or(Error::Denied)?;
+        let idx = id.slot() as usize;
+        if idx >= S {
+            return Err(Error::Denied);
+        }
         let i = self
             .pages
             .iter()
             .position(|p| p.owner == owner && p.first == idx / WIDTH * WIDTH)
-            .ok_or(Error::Stale)?;
+            .ok_or(Error::Denied)?;
         let page = &self.pages[i];
         let k = idx % WIDTH;
         let s = page.meta[k];
-        if s.generation != id.generation()
-            || page
-                .entries
-                .get(k)
-                .and_then(Option::as_ref)
-                .is_none_or(|entry| entry.dead)
-        {
+        let live = page
+            .rows
+            .get(k)
+            .and_then(|row| row.entry.as_ref())
+            .is_some();
+        if s.generation != id.generation() || !live {
             return Err(Error::Stale);
         }
         Ok((i, k))
     }
     pub fn inspect(&self, owner: usize, id: CapId) -> Result<Resolved, Error> {
         let (i, k) = self.find(owner, id)?;
-        Ok(self.pages[i].entries[k].as_ref().ok_or(Error::Stale)?.cap)
+        Ok(self.pages[i].rows[k]
+            .entry
+            .as_ref()
+            .ok_or(Error::Stale)?
+            .cap)
     }
     pub fn lookup(
         &self,
@@ -291,8 +319,8 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
     pub fn close(&mut self, owner: usize, id: CapId) -> Result<(), Error> {
         let (i, k) = self.find(owner, id)?;
         let page = &mut self.pages[i];
-        Self::release(&mut self.store, page, k)?;
-        page.reclaim();
+        let key = Self::release(&mut self.store, page, k);
+        tree::close(&mut self.pages, key);
         Ok(())
     }
     pub fn revoke(
@@ -301,33 +329,18 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         id: CapId,
         hooks: &mut impl Invalidate<H>,
     ) -> Result<usize, Error> {
-        self.inspect(owner, id)?.rights.require(Rights::REVOKE)?;
-        let branch = Branch(id);
-        // Invalidate the entire subtree before any cleanup can wake a waiter.
-        for e in self
-            .pages
-            .iter_mut()
-            .flat_map(|p| p.entries.iter_mut().flatten())
-        {
-            e.dead |= branch.contains(&e.cap);
-        }
+        let cap = self.inspect(owner, id)?;
+        cap.rights.require(Rights::REVOKE)?;
+        let branch = tree::mark(&mut self.pages, cap.key);
         hooks.transfers(branch);
         hooks.mappings(branch, &mut self.store);
         hooks.waits(branch);
-        let mut n = 0;
-        for page in &mut self.pages {
-            for k in 0..page.entries.len() {
-                if page.entries[k].as_ref().is_some_and(|e| e.dead) {
-                    Self::release(&mut self.store, page, k)?;
-                    n += 1;
-                }
-            }
-            page.reclaim();
-        }
-        Ok(n)
+        Ok(tree::drain(&mut self.pages, cap.key, |page, k| {
+            Self::release(&mut self.store, page, k);
+        }))
     }
-    fn release(store: &mut H, page: &mut HandlePage<'a>, k: usize) -> Result<(), Error> {
-        let entry = page.entries[k].take().ok_or(Error::Stale)?;
+    fn release(store: &mut H, page: &mut HandlePage<'a>, k: usize) -> Key {
+        let entry = page.rows[k].entry.take().expect("indexed live slot");
         let slot = &mut page.meta[k];
         slot.generation = if slot.generation == MAX {
             0
@@ -335,14 +348,18 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             slot.generation + 1
         };
         store.release(entry.cap.object);
-        Ok(())
+        entry.cap.key
     }
 }
 impl<H: References, const C: usize, const S: usize, const MAX: u32> Drop
     for CSpaces<'_, H, C, S, MAX>
 {
     fn drop(&mut self) {
-        for e in self.pages.iter().flat_map(|p| p.entries.iter().flatten()) {
+        for e in self
+            .pages
+            .iter()
+            .flat_map(|p| p.rows.iter().filter_map(|row| row.entry.as_ref()))
+        {
             self.store.release(e.cap.object)
         }
     }

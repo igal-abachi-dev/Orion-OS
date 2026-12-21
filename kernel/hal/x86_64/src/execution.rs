@@ -105,7 +105,7 @@ fn launch<'a>(
         state: Run::Parent,
         calls: syscall::Calls::default(),
         child: syscall::Child::new(archive, Default::default()),
-        caps: Caps::new(Inventory::new(vm)),
+        caps: Caps::with_directory(Inventory::new(vm), b, 1)?,
     };
     let caps = &mut kernel.caps;
     let budget = caps.store_mut().budget.insert(b, b)?;
@@ -349,7 +349,7 @@ impl<'a> Kernel<'a, '_, '_> {
                 }
                 if pass > 0 {
                     if handoff::stage() >= 6 {
-                        calls.check()?;
+                        calls.check(&caps.store_mut().vm)?;
                         if handoff::stage() >= 7 {
                             task.evidence.check()?;
                             if handoff::stage() == 9 {

@@ -2,6 +2,22 @@
  "_comment": "Case manifest (LAB-A4). IDs are backlog card IDs. cargo-test filters are substring matches on the full test path.",
  "cases": [
   {
+   "id": "USER-E9",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_e9_" }
+  },
+  {
+   "id": "USER-E4",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "user-e4" }
+  },
+  {
+   "id": "USER-E3",
+   "kind": "host",
+   "run": { "type": "cargo-test", "package": "quartz-core", "filter": "user_e3_" }
+  },
+  {
    "id": "OPS-A4",
    "kind": "boot",
    "archs": ["x86_64"],

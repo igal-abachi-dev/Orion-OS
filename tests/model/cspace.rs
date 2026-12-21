@@ -5,9 +5,9 @@ use quartz_core::{cap::*, mem::*};
 
 struct Empty;
 impl<H: References> Invalidate<H> for Empty {
-    fn mappings(&mut self, _: Branch, _: &mut H) {}
-    fn transfers(&mut self, _: Branch) {}
-    fn waits(&mut self, _: Branch) {}
+    fn mappings(&mut self, _: Branch<'_>, _: &mut H) {}
+    fn transfers(&mut self, _: Branch<'_>) {}
+    fn waits(&mut self, _: Branch<'_>) {}
 }
 const ALL: u8 = 15;
 fn rights(bits: u8) -> R {
@@ -67,7 +67,15 @@ fn run(history: &[Op], mutant: bool) -> Result<(), usize> {
     .unwrap();
     let mut store = Slab::<_, 2>::new(Kind::Event);
     let objects = [store.insert(&b, ()).unwrap(), store.insert(&b, ()).unwrap()];
-    let mut sys = CSpaces::<_, 1, 4, 3>::new(store);
+    let directory = Budget::new(
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut sys = CSpaces::<_, 1, 4, 3>::with_directory(store, &directory, 1).unwrap();
     let mut log: Vec<Record> = vec![];
     for (step, &op) in history.iter().enumerate() {
         let issue = match op {
@@ -75,13 +83,7 @@ fn run(history: &[Op], mutant: bool) -> Result<(), usize> {
             Op::Child(k, m) => {
                 let i = k % log.len();
                 let p = &log[i];
-                let mut depth = 0;
-                let mut ancestor = p.parent;
-                while let Some(j) = ancestor {
-                    depth += 1;
-                    ancestor = log[j].parent;
-                }
-                let ok = p.live && p.mask & 4 != 0 && m & !p.mask == 0 && depth < 8;
+                let ok = p.live && p.mask & 4 != 0 && m & !p.mask == 0;
                 let requested = if mutant { m | 2 } else { m };
                 Some((
                     Some(i),

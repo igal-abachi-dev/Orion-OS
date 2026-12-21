@@ -1,5 +1,4 @@
 use super::Budget;
-use super::Cost;
 use core::cell::Cell;
 use quartz_abi::{Error, Kind};
 
@@ -42,15 +41,15 @@ impl Usage {
             .overhead_bytes
             .checked_add(overhead)
             .ok_or(Error::Quota)?;
-        let total = payload_bytes
+        payload_bytes
             .checked_add(overhead_bytes)
             .ok_or(Error::Quota)?;
         Ok(Self {
             live,
-            peak_live: self.peak_live.max(live),
+            peak_live: self.peak_live,
             payload_bytes,
             overhead_bytes,
-            peak_bytes: self.peak_bytes.max(total),
+            peak_bytes: self.peak_bytes,
         })
     }
     fn remove(mut self, payload: u64, overhead: u64) -> Self {
@@ -65,6 +64,15 @@ pub(crate) struct Label<'a> {
     payload: u64,
     overhead: u64,
 }
+impl Label<'_> {
+    /// A reservation only contributes to the peak after publication.
+    pub(crate) fn publish(&self) {
+        let mut u = self.usage.get();
+        u.peak_live = u.peak_live.max(u.live);
+        u.peak_bytes = u.peak_bytes.max(u.payload_bytes + u.overhead_bytes);
+        self.usage.set(u);
+    }
+}
 impl Drop for Label<'_> {
     fn drop(&mut self) {
         self.usage
@@ -72,20 +80,6 @@ impl Drop for Label<'_> {
     }
 }
 impl Budget<'_> {
-    /// Charge each crossed metadata page once, regardless of removal order.
-    pub(crate) fn mapping(&self, bytes: u64) -> Result<MappingCharge<'_>, Error> {
-        let before = self.usage(Allocation::Mapping).payload_bytes;
-        let after = before.checked_add(bytes).ok_or(Error::Quota)?;
-        let usage = self.label(Allocation::Mapping, bytes, 0)?;
-        self.debit(Cost {
-            tables: after.div_ceil(4096) - before.div_ceil(4096),
-            ..Cost::default()
-        })?;
-        Ok(MappingCharge {
-            budget: self,
-            usage,
-        })
-    }
     pub fn usage(&self, kind: Allocation) -> Usage {
         self.stats[kind.index()].get()
     }
@@ -106,19 +100,5 @@ impl Budget<'_> {
     pub(super) fn release_table(&self) {
         let usage = &self.stats[Allocation::Table.index()];
         usage.set(usage.get().remove(4096, 0));
-    }
-}
-
-pub(crate) struct MappingCharge<'a> {
-    budget: &'a Budget<'a>,
-    usage: Label<'a>,
-}
-impl Drop for MappingCharge<'_> {
-    fn drop(&mut self) {
-        let used = self.usage.usage.get().payload_bytes;
-        self.budget.refund(Cost {
-            tables: used.div_ceil(4096) - (used - self.usage.payload).div_ceil(4096),
-            ..Cost::default()
-        });
     }
 }

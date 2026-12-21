@@ -2,7 +2,7 @@ use super::Aliases;
 mod copy;
 use crate::{
     hal::{Access, Frames, Mapping, PAGE_BYTES as PAGE, Page, Space, Translation},
-    mem::{Backing, Budget, Charge, Cost, MappingCharge, ObjectId, Pin, Pool, Slab},
+    mem::{Allocation, Backing, Budget, Charge, Cost, Label, ObjectId, Pin, Pool, Rows, Slab},
 };
 pub use copy::CopyWindow;
 use quartz_abi::{Error, Kind, Rights};
@@ -15,9 +15,6 @@ pub struct MapGrant {
     rights: Rights,
 }
 impl MapGrant {
-    pub(crate) fn space(self) -> Space {
-        self.space
-    }
     pub fn new(
         space: Space,
         space_rights: Rights,
@@ -58,7 +55,8 @@ struct Region<'a> {
     ceiling: Access,
     pin: Pin,
     _charge: Charge<'a>,
-    _storage: MappingCharge<'a>,
+    _storage: Label<'a>,
+    authority: Option<[crate::cap::Resolved; 2]>,
 }
 impl Region<'_> {
     fn page(&self, i: u64) -> Page {
@@ -70,8 +68,8 @@ impl Region<'_> {
 pub struct Vm<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize> {
     pool: &'a Pool<'b>,
     objects: Slab<'a, Object<'a, 'b, P>, O>,
-    regions: alloc::vec::Vec<Option<Region<'a>>>,
-    aliases: Aliases<M>,
+    regions: Rows<'a, Region<'a>, 6>,
+    aliases: Aliases<'a, M>,
     hal: H,
 }
 impl<'a, 'b, H: Translation + Frames, const O: usize, const P: usize, const M: usize>
@@ -82,7 +80,7 @@ impl<'a, 'b, H: Translation + Frames, const O: usize, const P: usize, const M: u
             pool,
             hal,
             objects: Slab::new(Kind::Vmo),
-            regions: alloc::vec::Vec::new(),
+            regions: Rows::new(),
             aliases: Aliases::new(),
         }
     }
@@ -151,6 +149,14 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     pub fn platform(&self) -> &H {
         &self.hal
     }
+    /// Physical metadata pages currently owned by the region and CPU alias ledgers.
+    pub fn metadata_pages(&self) -> u64 {
+        (self.regions.pages() + self.aliases.cpu.pages()) as u64
+    }
+    fn trim(&mut self) {
+        self.regions.trim();
+        self.aliases.cpu.trim();
+    }
     pub fn map(
         &mut self,
         g: MapGrant,
@@ -158,6 +164,17 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         offset: u64,
         bytes: u64,
         access: Access,
+    ) -> Result<(), Error> {
+        self.map_with_authority(g, base, offset, bytes, access, None)
+    }
+    pub(crate) fn map_with_authority(
+        &mut self,
+        g: MapGrant,
+        base: u64,
+        offset: u64,
+        bytes: u64,
+        access: Access,
+        authority: Option<[crate::cap::Resolved; 2]>,
     ) -> Result<(), Error> {
         g.allow(access)?;
         self.check_seal(g.id, access)?;
@@ -174,14 +191,22 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         }
         let storage_bytes = size_of::<Option<Region<'_>>>() as u64
             + (bytes / PAGE) * size_of::<Option<super::Alias>>() as u64;
-        let storage = obj.budget.mapping(storage_bytes)?;
-        let slot = crate::mem::vacant(&mut self.regions, M)?;
+        let storage = obj.budget.label(Allocation::Mapping, storage_bytes, 0)?;
         // Bound page-table pressure even for sparsely scattered single-page maps.
         let charge = obj.budget.charge(Cost {
             tables: self.hal.table_reservation(obj.budget, base, bytes)?,
             ..Cost::default()
         })?;
+        let slot = self.regions.vacant(obj.budget, M)?;
+        let pin = match self.objects.pin(g.id) {
+            Ok(pin) => pin,
+            Err(e) => {
+                self.trim();
+                return Err(e);
+            }
+        };
         let r = Region {
+            authority,
             space: g.space,
             id: g.id,
             base,
@@ -189,7 +214,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
             offset,
             access,
             ceiling: access,
-            pin: self.objects.pin(g.id)?,
+            pin,
             _charge: charge,
             _storage: storage,
         };
@@ -197,13 +222,15 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
             if let Err(e) = self.restore(&r, i) {
                 for j in (0..i).rev() {
                     self.aliases
-                        .unmap(&mut self.hal, g.space, r.page(j))
+                        .detach(&mut self.hal, g.space, r.page(j))
                         .expect("installed leaf");
                 }
+                self.trim();
                 self.objects.unpin(r.pin).map_err(|e| e.0)?;
                 return Err(e);
             }
         }
+        r._storage.publish();
         self.regions[slot] = Some(r);
         Ok(())
     }
@@ -220,6 +247,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
                 user: true,
             },
             r.ceiling,
+            o.budget,
         )
     }
     // v0 accepts exact mapping extents. Partial ranges must be mapped separately.
@@ -262,18 +290,40 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     }
     pub fn unmap(&mut self, g: MapGrant, base: u64, bytes: u64) -> Result<(), Error> {
         let k = self.region(g, base, bytes)?;
-        self.remove(k)
+        self.remove(k)?;
+        self.trim();
+        Ok(())
     }
-    /// The syscall lease and region have identical extents. Retain the pin
-    /// until every leaf in this lease is inaccessible.
-    pub(crate) fn revoke_mapping(&mut self, g: MapGrant, base: u64, bytes: u64)
+    // Store the authorizing handles alongside the exact address-space extent.
+    pub(crate) fn user_region(&self, g: MapGrant, base: u64, bytes: u64) -> Result<(), Error> {
+        let k = self.region(g, base, bytes)?;
+        if self.regions[k]
+            .as_ref()
+            .is_some_and(|r| r.authority.is_some())
+        {
+            Ok(())
+        } else {
+            Err(Error::Stale)
+        }
+    }
+    #[cfg(feature = "lab")]
+    pub fn has_user_regions(&self) -> bool {
+        self.regions.iter().flatten().any(|r| r.authority.is_some())
+    }
+    pub(crate) fn revoke_branch(&mut self, branch: crate::cap::Branch<'_>)
     where
         H: crate::hal::RevokeTranslation,
     {
-        let k = self
-            .region(g, base, bytes)
-            .expect("lease owns a live region");
-        self.retire(k);
+        for k in 0..self.regions.len() {
+            if self.regions[k]
+                .as_ref()
+                .and_then(|r| r.authority.as_ref())
+                .is_some_and(|caps| caps.iter().any(|c| branch.contains(c)))
+            {
+                self.retire(k);
+            }
+        }
+        self.trim();
     }
     /// Called after the space is quiescent. Teardown and rollback must not
     /// leave partially detached regions on a recoverable unmap failure.
@@ -286,6 +336,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
                 self.retire(k);
             }
         }
+        self.trim();
     }
     fn retire(&mut self, k: usize)
     where
@@ -304,15 +355,19 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     pub fn clear_space(&mut self, space: Space) -> Result<(), Error> {
         for i in 0..self.regions.len() {
             if self.regions[i].as_ref().is_some_and(|r| r.space == space) {
-                self.remove(i)?;
+                if let Err(e) = self.remove(i) {
+                    self.trim();
+                    return Err(e);
+                }
             }
         }
+        self.trim();
         Ok(())
     }
     fn remove(&mut self, k: usize) -> Result<(), Error> {
         let r = self.regions[k].take().ok_or(Error::Stale)?;
         for i in 0..r.bytes / PAGE {
-            if let Err(e) = self.aliases.unmap(&mut self.hal, r.space, r.page(i)) {
+            if let Err(e) = self.aliases.detach(&mut self.hal, r.space, r.page(i)) {
                 for j in (0..i).rev() {
                     self.restore(&r, j).expect("restore mapping");
                 }

@@ -167,4 +167,7 @@ that handle with CALL and disposition TERMINATE (0). It consumes the handle
 before releasing the suspended task. Replays fail with Stale. Closing the
 reply also terminates the child. The kernel terminates by default if no
 supervisor was requested or the reply cannot be allocated within quota.
+Reserve the reply and handle before dispatch at ThreadStart. The suspended
+supervisor receives the token only on fault. Exit, failed dispatch and stop
+release any unused reservation without allocating during fault handling.
 The parent can close both task handles after waiting to release the record.

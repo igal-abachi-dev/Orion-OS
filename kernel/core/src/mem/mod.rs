@@ -46,22 +46,57 @@ pub fn table_pages(base: u64, bytes: u64) -> Result<u64, Error> {
 }
 pub use bitmap::Bitmap;
 mod budget;
-pub(crate) use budget::{Backing, Label, MappingCharge};
-/// Reserve before publication so no allocation is needed on rollback.
-pub(crate) fn vacant<T>(
-    rows: &mut alloc::vec::Vec<Option<T>>,
-    limit: usize,
-) -> Result<usize, Error> {
-    if let Some(i) = rows.iter().position(Option::is_none) {
-        return Ok(i);
-    }
-    if rows.len() >= limit {
-        return Err(Error::Quota);
-    }
-    rows.try_reserve(1).map_err(|_| Error::Quota)?;
-    rows.push(None);
-    Ok(rows.len() - 1)
-}
+use alloc::vec::Vec;
 pub use budget::{Allocation, Budget, Charge, Cost, Pages, Pool, TableFrames, Usage};
+pub(crate) use budget::{Backing, Label};
+mod rows;
+pub(crate) use rows::Rows;
 mod slab;
 pub use slab::{ObjectId, Pin, Slab};
+/// The only heap growth site in the core. Build an empty buffer with its
+/// final capacity and a debit covering all guest allocator pages. Callers
+/// initialize no more than count items and retain the debit until drop.
+pub(crate) fn reserve<'a, T>(
+    payer: &'a Budget<'a>,
+    count: usize,
+    mut cost: Cost,
+) -> Result<(Vec<T>, Charge<'a>), Error> {
+    let bytes = size_of::<T>().checked_mul(count).ok_or(Error::Quota)?;
+    if bytes == 0 || align_of::<T>() > 4096 {
+        return Err(Error::Invalid);
+    }
+    cost.tables = cost
+        .tables
+        .checked_add(bytes.div_ceil(4096) as u64)
+        .ok_or(Error::Quota)?;
+    let charge = payer.charge(cost)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(count).map_err(|_| Error::Quota)?;
+    Ok((buf, charge))
+}
+
+#[test]
+fn user_e9_rounding_and_size_overflow() {
+    let b = Budget::new(
+        Cost {
+            tables: 2,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    for (bytes, pages) in [(1, 1), (4096, 1), (4097, 2)] {
+        let pair = reserve::<u8>(&b, bytes, Cost::default()).unwrap();
+        assert_eq!(b.used().tables, pages);
+        drop(pair);
+    }
+    assert!(matches!(
+        reserve::<u8>(&b, 8193, Cost::default()),
+        Err(Error::Quota)
+    ));
+    assert!(matches!(
+        reserve::<u64>(&b, usize::MAX, Cost::default()),
+        Err(Error::Quota)
+    ));
+    assert_eq!(b.used(), Cost::default());
+}

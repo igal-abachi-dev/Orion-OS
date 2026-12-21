@@ -1,6 +1,60 @@
 use quartz_abi::{Error, Kind, Rights};
 
 #[test]
+fn user_e2_retain_only_last_object_releases_spill_metadata() {
+    let b = Budget::new(
+        Cost {
+            tables: 128,
+            objects: 1024,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut s = Slab::<_, 1024>::new(Kind::Process);
+    let mut ids: Vec<_> = (0..1024).map(|v| s.insert(&b, v).unwrap()).collect();
+    let last = ids.pop().unwrap();
+    for id in ids {
+        s.close(id).unwrap();
+    }
+    assert_eq!(s.metadata_pages(), 1);
+    assert_eq!(b.used().tables, 1);
+    assert_eq!(s.get(last, Kind::Process), Ok(&1023));
+    let next = s.insert(&b, 1024).unwrap();
+    assert_eq!(s.get(last, Kind::Process), Ok(&1023));
+    s.close(next).unwrap();
+    s.close(last).unwrap();
+    assert_eq!(s.metadata_pages(), 0);
+    assert_eq!(b.used(), Cost::default());
+}
+
+#[test]
+fn user_e2_directory_retains_generations_and_is_charged_until_teardown() {
+    let b = Budget::new(
+        Cost {
+            tables: 3,
+            slots: 2,
+            objects: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut s = Slab::<_, 1>::new(Kind::Event);
+    let id = s.insert(&b, ()).unwrap();
+    let mut caps = CSpaces::<_, 2, 128>::with_directory(s, &b, 1).unwrap();
+    let old = caps.grant(1, &b, id, Rights::WAIT).unwrap();
+    assert_eq!(b.used().tables, 3);
+    caps.close(1, old).unwrap();
+    assert_eq!(b.used().tables, 2);
+    let fresh = caps.grant(1, &b, id, Rights::WAIT).unwrap();
+    assert_ne!(old, fresh);
+    assert!(caps.inspect(1, old).is_err());
+    drop(caps);
+    assert_eq!(b.used(), Cost::default());
+}
+
+#[test]
 fn user_e2_live_handle_page_cannot_subsidize_another_budget() {
     let a = Budget::new(
         Cost {
@@ -22,9 +76,31 @@ fn user_e2_live_handle_page_cannot_subsidize_another_budget() {
     .unwrap();
     let mut store = Slab::<_, 1>::new(Kind::Event);
     let id = store.insert(&a, ()).unwrap();
-    let mut caps = CSpaces::<_, 1, 64>::new(store);
+    let directory = Budget::new(
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut caps = CSpaces::<_, 1, 64>::with_directory(store, &directory, 1).unwrap();
     let h = caps.grant(0, &a, id, Rights::WAIT).unwrap();
     assert_eq!(caps.grant(0, &b, id, Rights::WAIT), Err(Error::Quota));
+    assert_eq!(b.usage(Allocation::Handle).peak_live, 0);
+    let poor = Budget::new(
+        Cost {
+            objects: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        Slab::<_, 4>::new(Kind::Vmo).insert(&poor, 1u64),
+        Err(Error::Quota)
+    );
+    assert_eq!(poor.usage(Allocation::Object(Kind::Vmo)).peak_live, 0);
     assert_eq!(b.used(), Cost::default());
     caps.close(0, h).unwrap();
     assert_eq!(a.used().tables, 1);
@@ -169,7 +245,15 @@ fn user_e2_object_pages_and_handles_grow_then_reclaim() {
     let usage = b.usage(Allocation::Object(Kind::Process));
     assert_eq!((usage.live, usage.payload_bytes), (128, 1024));
     assert!(usage.overhead_bytes > 0);
-    let mut cs = CSpaces::<_, 4, 128>::new(s);
+    let directory = Budget::new(
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut cs = CSpaces::<_, 4, 128>::with_directory(s, &directory, 1).unwrap();
     let handles: Vec<_> = ids
         .iter()
         .map(|&id| cs.grant(3, &b, id, Rights::WAIT).unwrap())

@@ -17,7 +17,15 @@ fn user_a1_caller_type_rights_and_reuse() {
     let b = budget(2);
     let mut objects = Slab::<_, 1>::new(Kind::Event);
     let o = objects.insert(&b, 1).unwrap();
-    let mut c = CSpaces::<_, 2, 1>::new(objects);
+    let directory = Budget::new(
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut c = CSpaces::<_, 2, 1>::with_directory(objects, &directory, 1).unwrap();
     let a = c.grant(0, &b, o, R::WAIT).unwrap();
     assert_ne!(a.raw(), 0);
     assert!(c.lookup(1, a, Kind::Event, R::WAIT).is_err());
@@ -52,7 +60,15 @@ fn user_a1_generation_exhaustion_is_permanent() {
     let b = budget(1);
     let mut objects = Slab::<_, 1>::new(Kind::Event);
     let o = objects.insert(&b, 1).unwrap();
-    let mut c = CSpaces::<_, 1, 2, 2>::new(objects);
+    let directory = Budget::new(
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut c = CSpaces::<_, 1, 2, 2>::with_directory(objects, &directory, 1).unwrap();
     for slot in 0..2 {
         for generation in 1..=2 {
             let id = c.grant(0, &b, o, R::WAIT).unwrap();
@@ -71,7 +87,15 @@ fn user_a1_failed_insert_and_teardown_do_not_leak() {
     let stale = objects.insert(&b, 1).unwrap();
     objects.close(stale).unwrap();
     let o = objects.insert(&b, 1).unwrap();
-    let mut c = CSpaces::<_, 1, 1>::new(objects);
+    let directory = Budget::new(
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut c = CSpaces::<_, 1, 1>::with_directory(objects, &directory, 1).unwrap();
     assert!(c.grant(0, &b, stale, R::WAIT).is_err());
     assert!(c.grant(0, &b, o, R::EXECUTE).is_err());
     assert_eq!(b.used().slots, 0);

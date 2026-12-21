@@ -3,13 +3,13 @@ use quartz_core::{cap::*, mem::*};
 #[derive(Default)]
 struct Hooks([Vec<Resolved>; 3]);
 impl<H: References> Invalidate<H> for Hooks {
-    fn mappings(&mut self, b: Branch, _: &mut H) {
+    fn mappings(&mut self, b: Branch<'_>, _: &mut H) {
         self.0[0].retain(|c| !b.contains(c))
     }
-    fn transfers(&mut self, b: Branch) {
+    fn transfers(&mut self, b: Branch<'_>) {
         self.0[1].retain(|c| !b.contains(c))
     }
-    fn waits(&mut self, b: Branch) {
+    fn waits(&mut self, b: Branch<'_>) {
         self.0[2].retain(|c| !b.contains(c))
     }
 }
@@ -27,7 +27,15 @@ fn user_a3_closed_intermediate_reuse_and_sibling() {
     .unwrap();
     let mut store = Slab::<_, 1>::new(Kind::Event);
     let o = store.insert(&b, ()).unwrap();
-    let mut c = CSpaces::<_, 2, 7>::new(store);
+    let directory = Budget::new(
+        Cost {
+            tables: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut c = CSpaces::<_, 2, 7>::with_directory(store, &directory, 1).unwrap();
     let rights = R::DERIVE | R::REVOKE | R::WAIT;
     let root = c.grant(0, &b, o, rights).unwrap();
     let a = c.derive(0, &b, root, rights, None).unwrap();
