@@ -141,6 +141,41 @@ user argument and the supervision flag described below.
 ThreadStart takes its thread handle and performs a cooperative handoff.
 Reuse of the same start handle returns Busy.
 
+## Versioned process construction (USER-E4)
+
+The existing v0 records, operations 16–18 and their results remain unchanged.
+67 (AddressSpaceCreate) stays reserved. This profile binds an empty private
+space to its suspended process. Independent spaces need separate lifetime
+and transfer policy. Neither extension accepts a raw space index.
+
+* 82 ProcCreateEmpty takes manager, budget, major 1, required feature mask 1
+  (typed startup), zero, zero. Require MANAGE on the root manager and its
+  authorized budget. Keep this exact budget binding until the final reap.
+  Return a process handle with WAIT and MANAGE. No thread, grants or
+  mappings exist yet. MANAGE authorizes loading only this process's private space.
+  TaskStop or closing the handle abandons construction.
+* 83 ProcLoad takes that process with MANAGE, address, byte length, zero,
+  zero, zero. Snapshot a little-endian sequence of aligned-width u64 fields.
+  The first six words are major 1, total bytes, features 1, entry PC,
+  initial stack top (0x60000000 in this profile), startup grant tag.
+  Follow with one to eight 40-byte rows of VMO handle, destination address,
+  object offset, mapped bytes, protection (1 R, 3 RW, 5 RX). Maximum 368 bytes.
+  Reject incompatible versions or features as Unsupported, malformed sizes
+  or stack as Invalid, unknown grant requests as Denied. Require disjoint
+  page-aligned ranges below the bootstrap page, a covered RX entry and
+  MAP, READ plus all requested rights. The VMO must belong to the same
+  budget and executable objects must be sealed. Keep both authorities for
+  synchronous revocation. Load commits once. Failure leaves an empty process
+  for retry or close. ThreadCreate and ThreadStart require a loaded image.
+  ThreadStart rechecks the executable entry after possible VMO revocation.
+* The v1 read-only startup page begins with five little-endian u64 words
+  (major 1, size 40, features 1, tag, handle), with zero tail. Tag zero
+  means no grant and a zero handle. Tag 1 explicitly requests WAIT on the
+  child's own process. No inherited handles or archive. The existing v0
+  parser rejects this layout. Keep the guarded private stack and TLS.
+  V1 gives the runtime a private zeroed heap page after TLS (0x802000),
+  outside all supplied VMOs. No shared IPC page is implied.
+
 ## Task completion and fault supervision
 
 ABI v0 keeps the registered operation numbers. The initial cooperative

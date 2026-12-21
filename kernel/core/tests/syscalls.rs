@@ -559,3 +559,81 @@ fn user_f7_invalidate_every_leaf_before_releasing_either_authority() {
         assert_eq!(b.used(), Cost::default());
     }
 }
+
+#[test]
+fn user_f11_untrusted_ranges_and_pressure_leave_no_resources() {
+    let ram = Box::leak(Box::new([0; 8]));
+    let pool =
+        Pool::new(Bitmap::seed(ram, Frame::from_address(0).unwrap(), &[(0, 256 * 4096)]).unwrap());
+    let b = Budget::new(
+        Cost {
+            tables: 64,
+            pages: 16,
+            objects: 8,
+            slots: 12,
+            pinned: 4,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut caps =
+        Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &b, 1).unwrap();
+    let owner = caps.store_mut().budget.insert(&b, &b).unwrap();
+    let space = caps.store_mut().space.insert(&b, LAB).unwrap();
+    let manager = caps.store_mut().processes.insert(&b, true).unwrap();
+    let [budget, space, manager] = [owner, space, manager].map(|id| {
+        let rights = if id.kind() == Kind::AddressSpace {
+            Rights::MAP
+        } else {
+            Rights::MANAGE
+        };
+        let handle = caps.grant(0, &b, id, rights).unwrap();
+        caps.store_mut().release(id);
+        handle.raw()
+    });
+    let mut calls = Calls::default();
+    let mut child = Child::new(&[], ());
+    let baseline = (b.used(), pool.remaining());
+    let mut call = |op: Op, args| calls.handle(&mut caps, &b, op as u64, args, &mut child);
+    let v = call(Op::VmoCreate, [budget, 4096, 0, 0, 0, 0]).words[0];
+    assert_ne!(v, 0);
+    let p = call(Op::ProcCreateEmpty, [manager, budget, 1, 1, 0, 0]).words[0];
+    assert_ne!(p, 0);
+    let before = (b.used(), pool.remaining());
+    for edge in [
+        0,
+        1,
+        4095,
+        4096,
+        (1 << 47) - 1,
+        1 << 47,
+        u64::MAX - 4095,
+        u64::MAX,
+    ] {
+        for (op, args) in [
+            (Op::VmMap, [space, v, edge, 0, 4096, 3]),
+            (Op::VmMap, [space, v, 0x3000000, edge, u64::MAX, 3]),
+            (Op::ProcLoad, [p, edge, 88, 0, 0, 0]),
+            (Op::ProcLoad, [p, 4096, edge, 0, 0, 0]),
+            (Op::ThreadCreate, [p, edge, 0, 0, 0, 0]),
+            (Op::VmUnmap, [space, v, edge, 0, edge, 0]),
+            (Op::VmoCreate, [budget, edge | 1, 0, 0, 0, 0]),
+        ] {
+            let reply = call(op, args);
+            assert!(Error::try_from(reply.status).is_ok());
+            assert_eq!(reply.words, [0; 4]);
+            assert_eq!((b.used(), pool.remaining()), before);
+        }
+    }
+    let pressure = b.charge(b.available()).unwrap();
+    assert_eq!(
+        call(Op::VmoCreate, [budget, 4096, 0, 0, 0, 0]).status,
+        Error::Quota as u64
+    );
+    drop(pressure);
+    for handle in [p, v] {
+        assert_eq!(call(Op::CapClose, [handle, 0, 0, 0, 0, 0]).status, 0)
+    }
+    assert_eq!((b.used(), pool.remaining()), baseline);
+}

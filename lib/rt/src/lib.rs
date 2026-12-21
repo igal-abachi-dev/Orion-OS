@@ -22,7 +22,7 @@ impl<'a> Heap<'a> {
     }
 }
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-#[repr(align(4096))]
+#[repr(C, align(4096))]
 struct Storage([u8; 4096]);
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 static mut HEAP: Storage = Storage([0; 4096]);
@@ -35,10 +35,24 @@ pub struct Thread {
     pub tls: &'static mut [u8; 4096],
     pub heap: Heap<'static>,
 }
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+fn initial_record(bytes: &[u8]) -> Result<(Bootstrap, bool), quartz_abi::Error> {
+    if bytes.first() != Some(&1) {
+        return Bootstrap::decode(bytes).map(|b| (b, false));
+    }
+    let grant = quartz_abi::launch::decode_startup(bytes)?;
+    let mut record = Bootstrap::new();
+    if let Some(id) = grant {
+        record.count = 1;
+        record.handles[0] = id.raw();
+    }
+    Ok((record, true))
+}
 impl Thread {
     /// # Safety
     /// Called once on initial entry. The loader supplies distinct aligned,
     /// immutable bootstrap and exclusive zeroed TLS pages for this thread.
+    /// V1 also supplies a private zeroed heap immediately after the TLS page.
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     unsafe fn initial(boot: u64, tls: u64) -> Self {
         if boot == 0
@@ -53,11 +67,18 @@ impl Thread {
         }
         // SAFETY: Loader contract above. Read only the single bootstrap page.
         let bytes = unsafe { core::slice::from_raw_parts(boot as *const u8, 4096) };
-        let boot = Bootstrap::decode(bytes).unwrap_or_else(|_| abort());
-        // SAFETY: One initial invocation, linker-owned BSS separate from both pages.
-        let heap = Heap::new(unsafe {
-            core::slice::from_raw_parts_mut((&raw mut HEAP.0).cast::<u8>(), 4096)
-        });
+        let (boot, typed) = initial_record(bytes).unwrap_or_else(|_| abort());
+        let storage = if typed {
+            if tls != 0x801000 {
+                abort()
+            }
+            0x802000 as *mut u8
+        } else {
+            (&raw mut HEAP).cast::<u8>()
+        };
+        // SAFETY: Entry runs once. V0 owns the private BSS. V1 uses the
+        // loader's private heap outside every supplied VMO, boot and TLS.
+        let heap = Heap::new(unsafe { core::slice::from_raw_parts_mut(storage, 4096) });
         // SAFETY: The thread has exclusive access to its complete private TLS page.
         let tls = unsafe { &mut *(tls as *mut [u8; 4096]) };
         let archive = match (boot.archive_base, boot.archive_size) {
@@ -111,7 +132,7 @@ pub fn abort() -> ! {
 pub mod calls;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[cfg(feature = "lab")]
-pub fn prove_entry(boot: &Bootstrap, manager: bool) {
+pub fn prove_entry(boot: &Bootstrap, scenario: u64) {
     use quartz_abi::{Error, Syscall};
     let (status, a, b, c, d, e, f): (u64, u64, u64, u64, u64, u64, u64);
     // SAFETY: Observe the hardware selector in Ring 3. SYSCALL clobbers
@@ -123,10 +144,10 @@ pub fn prove_entry(boot: &Bootstrap, manager: bool) {
     if status != Error::Denied as u64 || [a, b, c, d, e, f] != [0; 6] {
         abort()
     }
-    if boot.ipc_page != 0 && calls::check(boot, manager).is_err() {
+    if boot.ipc_page != 0 && calls::check(boot, scenario).is_err() {
         abort()
     }
-    if manager {
+    if scenario != 0 {
         return;
     }
     finish()
@@ -230,5 +251,21 @@ mod tests {
         assert!((b.as_ptr() as usize).is_multiple_of(8));
         b[0] = 1;
         assert_eq!(a[0], 0);
+    }
+}
+
+#[test]
+fn user_e4_runtime_recognizes_both_startup_layouts() {
+    let old = Bootstrap::new().encode().unwrap();
+    assert!(!initial_record(&old).unwrap().1);
+    for id in [None, Some(quartz_abi::CapId::new(1, 2).unwrap())] {
+        let mut bytes = [0; 4096];
+        bytes[..40].copy_from_slice(&quartz_abi::launch::startup(id));
+        let (record, typed) = initial_record(&bytes).unwrap();
+        assert!(typed);
+        assert_eq!(record.count, u64::from(id.is_some()));
+        assert_eq!(record.handles[0], id.map_or(0, quartz_abi::CapId::raw));
+        bytes[16] = 3;
+        assert!(initial_record(&bytes).is_err());
     }
 }

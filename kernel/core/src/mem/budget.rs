@@ -13,7 +13,6 @@ pub struct Cost {
     pub pinned: u64,
     pub queued: u64,
     pub threads: u64,
-    pub cpu_ns: u64,
 }
 impl Cost {
     pub fn pages(n: u64) -> Self {
@@ -25,14 +24,12 @@ impl Cost {
     fn subtract(self, n: Self) -> Result<Self, Error> {
         macro_rules! checked{($($field:ident),*)=>{Self{$($field:self.$field.checked_sub(n.$field).ok_or(Error::Quota)?),*}}}
         Ok(checked!(
-            pages, tables, objects, slots, pinned, queued, threads, cpu_ns
+            pages, tables, objects, slots, pinned, queued, threads
         ))
     }
     fn excess(self, floor: Self) -> Self {
         macro_rules! delta{($($field:ident),*)=>{Self{$($field:self.$field.saturating_sub(floor.$field)),*}}}
-        delta!(
-            pages, tables, objects, slots, pinned, queued, threads, cpu_ns
-        )
+        delta!(pages, tables, objects, slots, pinned, queued, threads)
     }
     fn pressure(self, limit: Self, high: bool) -> bool {
         let over = |used: u64, max: u64| {

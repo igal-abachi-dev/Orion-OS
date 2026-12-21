@@ -19,7 +19,7 @@ fn main(mut thread: Thread, scenario: u64) -> ! {
     }
     #[cfg(feature = "lab")]
     {
-        orion_rt::prove_entry(&thread.boot, scenario != 0);
+        orion_rt::prove_entry(&thread.boot, scenario);
 
         if manager::run(&mut thread, scenario).is_err() {
             abort()

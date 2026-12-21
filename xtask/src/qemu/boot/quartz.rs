@@ -31,11 +31,45 @@ fn boot_c6_missing_or_foreign_stage_cannot_close_gate() {
     }
 }
 
+#[test]
+fn user_f11_reject_unstamped_panic_output() {
+    let e = quartz_expectation(
+        "lab",
+        &[
+            "[QZ:ENTRY]",
+            "[QZ:PANIC] file=lib.rs line=1 reason=injected",
+        ],
+    );
+    let data = "firmware[QZ:ENTRY] build=aa run=lab\r\n[QZ:PANIC] file=lib.rs line=1 reason=injected build=aa run=lab\r\n";
+    assert!(exact_trace(data, &e, "aa"));
+    for extra in ["extra\n", "extra", "\n", "\0"] {
+        assert!(!exact_trace(
+            &data.replace("[QZ:PANIC]", &format!("{extra}[QZ:PANIC]")),
+            &e,
+            "aa"
+        ));
+        assert!(!exact_trace(&format!("{data}{extra}"), &e, "aa"));
+    }
+}
+
 fn exact_trace(data: &str, e: &Expectation, build: &str) -> bool {
     let Some(run) = e.run_id.as_deref() else {
         return false;
     };
     let suffix = format!(" build={build} run={run}");
+    if e.markers.iter().any(|m| m.starts_with("[QZ:PANIC]")) {
+        // Firmware escape sequences may precede ENTRY. From that point
+        // on, reject even unmarked output around the panic record.
+        let Some(start) = data.find("[QZ:ENTRY]") else {
+            return false;
+        };
+        if !data[start..]
+            .lines()
+            .eq(e.markers.iter().map(|m| format!("{m}{suffix}")))
+        {
+            return false;
+        }
+    }
     let mut observed = data.lines().filter_map(|s| s.find("[QZ:").map(|p| &s[p..]));
     for marker in &e.markers {
         let Some(line) = observed.next() else {
@@ -225,8 +259,14 @@ fn check(
     variant: u8,
     previous: &mut Option<LayoutSample>,
 ) -> Result<(), String> {
-    let bare = matches!(case, "USER-D2" | "USER-F3" | "USER-F4" | "OPS-A4") && variant == 9;
-    let negative = variant != 0 && !bare && !matches!(case, "USER-E6" | "USER-F10" | "USER-E1");
+    let bare = matches!(
+        case,
+        "USER-D2" | "USER-F3" | "USER-F4" | "USER-E8" | "OPS-A4" | "USER-F11"
+    ) && variant == 9;
+    let negative = variant != 0
+        && variant != 18
+        && !bare
+        && !matches!(case, "USER-E6" | "USER-F10" | "USER-E1" | "USER-E4");
     let isolation = !bare && !case.starts_with("BOOT-");
     let out = root.join("out/runs");
     let run = RunRoot::create(&out, case)?;
@@ -235,11 +275,12 @@ fn check(
         !bare,
         !bare
             && case.starts_with("USER-")
+            && case != "USER-F11"
             && case != "USER-B3"
             && !matches!(case, "USER-C1")
             && variant != 8,
     )?;
-    if matches!(case, "USER-F3" | "USER-F4") {
+    if matches!(case, "USER-F3" | "USER-F4" | "USER-E8") {
         for needle in [
             "[QZ:DISPATCH]",
             "load fault injection",
@@ -253,7 +294,7 @@ fn check(
         }
     }
     let build = crate::hashing::sha256_hex(&elf);
-    if case == "OPS-A4"
+    if matches!(case, "OPS-A4" | "USER-F11")
         && bare
         && ["injected failure", "[QZ:PANIC] file="]
             .iter()
@@ -273,9 +314,16 @@ fn check(
     elf[off + 48..off + 64].copy_from_slice(&build.as_bytes()[..16]);
     if bare {
         elf[off + 70] = 9;
-        stamp_fault(&mut elf, if case == "OPS-A4" { 17 } else { 2 });
+        stamp_fault(
+            &mut elf,
+            if matches!(case, "OPS-A4" | "USER-F11") {
+                17
+            } else {
+                2
+            },
+        );
     }
-    let (drive, expectation) = if case == "OPS-A4" && !bare {
+    let (drive, expectation) = if matches!(case, "OPS-A4" | "USER-F11") && !bare {
         stamp_fault(&mut elf, 17);
         let mut e = quartz_expectation(&stamp_id, &["[QZ:ENTRY]"]);
         e.fault = Some("[QZ:PANIC] file=lib.rs line=".into());
@@ -289,10 +337,11 @@ fn check(
             "USER-B3" => 4,
             "USER-C1" => 5,
             "USER-C2" => 6,
-            "USER-C3" => 7,
+            "USER-E8" if variant == 18 => 7,
+            "USER-C3" | "USER-E4" => 7,
             "USER-C4" => 8,
             "USER-F4" | "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6"
-            | "USER-E1" | "USER-F10" | "USER-E7" | "USER-C5" => 9,
+            | "USER-E1" | "USER-F10" | "USER-E7" | "USER-C5" | "USER-E8" => 9,
             _ => return Err("unknown isolation stage".into()),
         };
         elf[off + 70] = stage;
@@ -345,6 +394,10 @@ fn check(
         }
         if stage >= 6 && variant != 8 {
             e.markers.push("[QZ:LOG] init alive".into());
+        }
+        if variant == 18 {
+            e.markers
+                .push("[QZ:VMO-CHILD] typed wait denied exit=42 reclaimed".into());
         }
         if stage >= 9 {
             add_child_markers(&mut e);
@@ -521,7 +574,7 @@ fn check(
                 );
             }
             let mut expected = plan.expectation.clone();
-            if case == "OPS-A4" && !bare {
+            if matches!(case, "OPS-A4" | "USER-F11") && !bare {
                 let src = std::fs::read_to_string(root.join("kernel/hal/x86_64/src/lib.rs"))
                     .map_err(|e| BootError::Setup(e.to_string()))?;
                 let line = src
@@ -586,10 +639,15 @@ fn check(
         mode: Mode::Qemu,
         assertions: vec![Assertion {
             name: match (case, negative) {
+                ("USER-E8", _) if bare => "baseline-bare",
+                ("USER-E8", _) if variant == 18 => "baseline-vmo",
+                ("USER-E8", true) => "baseline-no-log",
+                ("USER-E8", false) => "baseline-isolation",
+                ("USER-E4", _) => "synthetic-vmo-child",
                 ("USER-E1", _) => "frame-backed-tables",
                 ("USER-F8", _) => "nested-ist",
-                ("OPS-A4", _) if bare => "bare-no-panic-detail",
-                ("OPS-A4", _) => "lab-panic-location",
+                ("OPS-A4" | "USER-F11", _) if bare => "bare-no-panic-detail",
+                ("OPS-A4" | "USER-F11", _) => "lab-panic-location",
                 ("USER-F10", _) => plan.x86_model.name(),
                 ("USER-E7", _) => "cpu-domain-controls",
                 ("USER-E6", _) if !repeat => "kernel-layout-baseline",
@@ -660,8 +718,10 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         return Outcome::Blocked(e);
     }
     let variants: &[u8] = match case {
-        "OPS-A4" => &[17, 9],
+        "OPS-A4" | "USER-F11" => &[17, 9],
         "USER-E6" => &[10, 10],
+        "USER-E8" => &[9, 18, 0, 8],
+        "USER-E4" => &[18],
         "USER-E1" => &[16],
         "USER-F8" => &[12],
         "USER-F10" => &[13, 14, 15],

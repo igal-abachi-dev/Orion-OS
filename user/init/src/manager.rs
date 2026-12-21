@@ -7,6 +7,13 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), Er
     let archive = thread.archive();
     let authority = thread.boot.handles[thread.boot.count as usize - 1];
     let budget = thread.boot.handles[0];
+    if scenario == 4 {
+        return synthetic(
+            authority,
+            budget,
+            thread.boot.handles[thread.boot.count as usize - 2],
+        );
+    }
     let binary = quartz_boot::archive::Archive::parse(archive)
         .map_err(|_| Error::Invalid)?
         .get("child")
@@ -140,5 +147,43 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), Er
             calls::close(p)?;
         }
     }
+    Ok(())
+}
+
+fn synthetic(authority: u64, budget: u64, code: u64) -> Result<(), Error> {
+    use quartz_abi::launch::{MAJOR, SELF_WAIT, TYPED};
+    let p = calls::empty_process(authority, budget)?;
+    const PC: u64 = 0x400000;
+    let mut row = [
+        MAJOR, 88, TYPED, PC, 0x60000000, SELF_WAIT, code, PC, 0, 4096, 5,
+    ];
+    for (i, bad, error) in [
+        (5, Rights::MANAGE.bits(), Error::Denied),
+        (4, 1, Error::Invalid),
+        (6, budget, Error::Denied),
+        (2, 3, Error::Unsupported),
+    ] {
+        let old = core::mem::replace(&mut row[i], bad);
+        if calls::load_process(p, &row) != Err(error) {
+            return Err(Error::Invalid);
+        }
+        row[i] = old;
+    }
+    let mut overlap = [0; 16];
+    overlap[..11].copy_from_slice(&row);
+    overlap[1] = 128;
+    overlap[11..].copy_from_slice(&row[6..]);
+    if calls::load_process(p, &overlap) != Err(Error::Busy) {
+        return Err(Error::Invalid);
+    }
+    calls::load_process(p, &row)?;
+    let t = calls::thread(p, PC, 0, 0)?;
+    calls::start(t)?;
+    if calls::start(t) != Err(Error::Busy) || calls::wait(p)? != [42, 0, 0, 0] {
+        return Err(Error::Invalid);
+    }
+    calls::close(t)?;
+    calls::close(p)?;
+    calls::close(code)?;
     Ok(())
 }

@@ -142,6 +142,19 @@ fn launch<'a>(
             boot.count += 1;
         }
     }
+    #[cfg(feature = "lab")]
+    if handoff::fault() == 18 {
+        // Synthetic Ring 3 program. Read the typed SELF_WAIT handle from
+        // bootstrap +32, attempt stop and device control, then exit 42.
+        let sample = [
+            0x48, 0x8b, 0x5f, 0x20, 0x48, 0x89, 0xdf, 0xb8, 27, 0, 0, 0, 0x0f, 0x05, 0x48, 0x89,
+            0xdf, 0xb8, 30, 0, 0, 0, 0x0f, 0x05, 0xbf, 42, 0, 0, 0, 0xb8, 19, 0, 0, 0, 0x0f, 0x05,
+            0x0f, 0x0b,
+        ];
+        kernel.parent.rdx = 4;
+        boot.handles[boot.count as usize] = syscall::sample_code(caps, b, &sample)?.raw();
+        boot.count += 1;
+    }
     if handoff::stage() >= 7 {
         let manager = caps.store_mut().processes.insert(b, true)?;
         boot.handles[boot.count as usize] = caps.grant(0, b, manager, Rights::MANAGE)?.raw();
@@ -352,6 +365,14 @@ impl<'a> Kernel<'a, '_, '_> {
                         calls.check(&caps.store_mut().vm)?;
                         if handoff::stage() >= 7 {
                             task.evidence.check()?;
+                            if handoff::fault() == 18 {
+                                if (parked, resumed, traps) != (1, 1, 3) {
+                                    return Err(Error::Invalid);
+                                }
+                                serial::line(format_args!(
+                                    "[QZ:VMO-CHILD] typed wait denied exit=42 reclaimed"
+                                ));
+                            }
                             if handoff::stage() == 9 {
                                 if (parked, resumed, traps) != (12, 12, 36) {
                                     return Err(Error::Invalid);

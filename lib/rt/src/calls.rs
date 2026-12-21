@@ -84,7 +84,7 @@ pub fn create(budget: u64, bytes: u64) -> Reply {
 }
 /// Fail closed on any unexpected status before signalling completion.
 #[cfg(feature = "lab")]
-pub fn check(boot: &Bootstrap, manager: bool) -> Result<(), Error> {
+pub fn check(boot: &Bootstrap, scenario: u64) -> Result<(), Error> {
     let [b, s, debug, ..] = boot.handles;
     fn expect(r: Reply, e: Error) -> Result<(), Error> {
         if r == Err(e) {
@@ -100,7 +100,7 @@ pub fn check(boot: &Bootstrap, manager: bool) -> Result<(), Error> {
     expect(log(b, b"denied"), Error::Denied)?;
     let count = boot
         .count
-        .checked_sub(u64::from(manager))
+        .checked_sub(u64::from(scenario != 0) + u64::from(scenario == 4))
         .ok_or(Error::Invalid)?;
     if count == 3 {
         expect(
@@ -109,7 +109,7 @@ pub fn check(boot: &Bootstrap, manager: bool) -> Result<(), Error> {
         )?;
         log(debug, b"init alive")?;
         expect(log(debug, b"again"), Error::Quota)?;
-    } else if count != 2 || (!manager && debug != 0) {
+    } else if count != 2 || (scenario == 0 && debug != 0) {
         return Err(Error::Denied);
     }
     let obj = create(b, 4096)?;
@@ -128,4 +128,31 @@ pub fn check(boot: &Bootstrap, manager: bool) -> Result<(), Error> {
     map(Op::VmUnmap, s, obj, 0)?;
     close(obj)?;
     Ok(())
+}
+
+pub fn empty_process(manager: u64, budget: u64) -> Reply {
+    call(
+        Op::ProcCreateEmpty as u64,
+        [
+            manager,
+            budget,
+            quartz_abi::launch::MAJOR,
+            quartz_abi::launch::TYPED,
+            0,
+            0,
+        ],
+    )
+}
+pub fn load_process(process: u64, manifest: &[u64]) -> Reply {
+    call(
+        Op::ProcLoad as u64,
+        [
+            process,
+            manifest.as_ptr() as u64,
+            core::mem::size_of_val(manifest) as u64,
+            0,
+            0,
+            0,
+        ],
+    )
 }

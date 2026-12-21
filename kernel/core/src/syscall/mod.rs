@@ -140,3 +140,35 @@ pub fn load_into<'a, H: Platform>(
     }
     Ok(())
 }
+
+/// Prepare one synthetic lab input. Only the sealed, read-execute handle
+/// is visible to the manager. Never give it the temporary write authority.
+#[cfg(feature = "lab")]
+pub fn sample_code<'a, H: Platform>(
+    caps: &mut Caps<'a, H>,
+    b: &'a Budget<'a>,
+    data: &[u8],
+) -> Checked<CapId> {
+    if data.is_empty() || data.len() > PAGE as usize {
+        return Err(Error::Invalid);
+    }
+    let vm = &mut caps.store_mut().vm;
+    let id = vm.create(b, Rights::MANAGE, PAGE)?;
+    let result = (|| {
+        let g = MapGrant::new(
+            LAB,
+            Rights::MAP,
+            id,
+            Rights::READ | Rights::WRITE | Rights::MAP,
+        )?;
+        vm.map(g, SCRATCH, 0, PAGE, Access::ReadWrite)?;
+        let copy = vm.copy(b, LAB, SCRATCH, Buffer::ToUser(data));
+        vm.unmap(g, SCRATCH, PAGE)?;
+        copy?;
+        vm.seal(id)
+    })();
+    let handle =
+        result.and_then(|_| caps.grant(0, b, id, Rights::READ | Rights::MAP | Rights::EXECUTE));
+    caps.store_mut().vm.close(id)?;
+    handle
+}

@@ -135,6 +135,7 @@ fn exercise_finish(
         .unwrap(),
     );
     let initial = pool.remaining();
+    let outsider = Budget::new(Cost::default(), Cost::default()).unwrap();
     let b = Budget::new(
         Cost {
             slots,
@@ -231,6 +232,10 @@ fn exercise_finish(
             assert_eq!(thread.is_ok(), slots >= 5 && objects >= 10 && threads > 0);
             if let Ok(t) = thread {
                 let start = [t, 0, 0, 0, 0, 0];
+                assert_eq!(
+                    task.request(&mut caps, &outsider, Op::ThreadStart, start),
+                    Err(Error::Denied)
+                );
                 task.request(&mut caps, &b, Op::ThreadStart, start).unwrap();
                 assert!(task.start.take().is_some());
                 // Exhaust all remaining metadata headroom after admission.
@@ -342,4 +347,150 @@ fn user_f6_delivery_is_independent_of_reason_and_execution() {
     assert_eq!(life.deliver(R::WAIT), Ok([3, 0, 0, 0]));
     assert!(life.delivered());
     assert_eq!(life.wait(R::WAIT), Ok([3, 0, 0, 0]));
+}
+
+#[test]
+fn user_e4_empty_process_load_rollback_and_revoke() {
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            tables: 256,
+            pages: 96,
+            objects: 32,
+            threads: 1,
+            pinned: 4,
+            slots: 32,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let other = Budget::new(Cost::default(), Cost::default()).unwrap();
+    let h = Machine {
+        current: Cell::new(LAB),
+        leaves: BTreeMap::new(),
+        bytes: BTreeMap::new(),
+        next: Cell::new(0),
+        fail: Cell::new(0),
+    };
+    let mut vm = Vm::new(&pool, h);
+    load_into(&mut vm, &b, LAB, DESC, 4096, &[], Access::ReadWrite).unwrap();
+    let mut caps = Caps::with_directory(Inventory::new(vm), &b, 1).unwrap();
+    let budget = caps.store_mut().budget.insert(&b, &b).unwrap();
+    let manager = caps.store_mut().processes.insert(&b, true).unwrap();
+    let factory = caps.store_mut().factory.insert(&b, ()).unwrap();
+    let [budget, authority, factory] = [budget, manager, factory].map(|o| {
+        let id = caps.grant(0, &b, o, R::MANAGE).unwrap();
+        caps.store_mut().release(o);
+        id.raw()
+    });
+    let mut task = Child::new(&[], ());
+    let mut calls = Calls::default();
+    let code = calls
+        .handle(
+            &mut caps,
+            &b,
+            Op::VmoCreate as u64,
+            [budget, 4096, 0, 0, 0, 0],
+            &mut task,
+        )
+        .words[0];
+    let rx = calls
+        .handle(
+            &mut caps,
+            &b,
+            Op::VmoSeal as u64,
+            [factory, code, 0, 0, 0, 0],
+            &mut task,
+        )
+        .words[0];
+    let baseline = (b.used(), pool.remaining());
+    let create = [authority, budget, 1, 1, 0, 0];
+    let p = task
+        .request(&mut caps, &b, Op::ProcCreateEmpty, create)
+        .unwrap();
+    let load = [p, DESC, 88, 0, 0, 0];
+    assert_eq!(
+        task.request(&mut caps, &other, Op::ProcLoad, load),
+        Err(Error::Denied)
+    );
+    let thread = [p, ENTRY, 0, 0, 0, 0];
+    assert!(
+        task.request(&mut caps, &b, Op::ThreadCreate, thread)
+            .is_err()
+    );
+    let empty = (b.used(), pool.remaining());
+    let image = [1, 88, 1, ENTRY, TOP, 0, rx, ENTRY, 0, 4096, 5];
+    for (i, v) in [
+        (1, 95),
+        (2, 3),
+        (3, ENTRY - 1),
+        (4, TOP - 8),
+        (5, 2),
+        (6, code),
+        (7, BOOT),
+        (8, 4096),
+        (9, u64::MAX),
+        (10, 7),
+    ] {
+        let mut row = image;
+        row[i] = v;
+        let bytes: Vec<_> = row.into_iter().flat_map(u64::to_le_bytes).collect();
+        caps.store_mut()
+            .vm
+            .copy(&b, LAB, DESC, Buffer::ToUser(&bytes))
+            .unwrap();
+        assert!(task.request(&mut caps, &b, Op::ProcLoad, load).is_err());
+        assert_eq!((b.used(), pool.remaining()), empty);
+    }
+    let bytes: Vec<_> = image.into_iter().flat_map(u64::to_le_bytes).collect();
+    caps.store_mut()
+        .vm
+        .copy(&b, LAB, DESC, Buffer::ToUser(&bytes))
+        .unwrap();
+    for i in 1..256 {
+        let h = caps.store_mut().vm.platform();
+        h.next.set(0);
+        h.fail.set(i);
+        let result = task.request(&mut caps, &b, Op::ProcLoad, load);
+        let h = caps.store_mut().vm.platform();
+        h.fail.set(0);
+        assert!(h.active(LAB));
+        if result.is_ok() {
+            assert!(i > 50);
+            break;
+        }
+        assert_eq!(h.leaves.len(), 1, "step {i}");
+        assert_eq!((b.used(), pool.remaining()), empty, "step {i}");
+    }
+    assert_eq!(
+        task.request(&mut caps, &b, Op::ProcLoad, load),
+        Err(Error::Busy)
+    );
+    let t = task
+        .request(&mut caps, &b, Op::ThreadCreate, thread)
+        .unwrap();
+    caps.revoke(0, code.try_into().unwrap(), &mut calls)
+        .unwrap();
+    assert!(caps.store_mut().vm.platform().unmapped(CHILD, ENTRY));
+    assert_eq!(
+        task.request(&mut caps, &b, Op::ThreadStart, [t, 0, 0, 0, 0, 0]),
+        Err(Error::Denied)
+    );
+    task.close(&mut caps, &b, t).unwrap();
+    task.close(&mut caps, &b, p).unwrap();
+    assert_eq!(b.used().slots + 1, baseline.0.slots);
+    assert_eq!(pool.remaining(), baseline.1);
+    let p = task
+        .request(&mut caps, &b, Op::ProcCreateEmpty, create)
+        .unwrap();
+    task.close(&mut caps, &b, p).unwrap();
+    assert_eq!(b.used().slots + 1, baseline.0.slots);
 }

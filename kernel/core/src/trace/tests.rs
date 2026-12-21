@@ -73,3 +73,14 @@ fn ops_a1_zero_capacity_and_saturation_are_nonblocking() {
     assert_eq!(d.dropped(), u64::MAX);
     assert!(d.records().next().is_none());
 }
+
+#[test]
+fn user_e4_trace_extensions_are_distinct() {
+    let mut d = Diagnostics::<0>::new(1, 0);
+    let id = d.subject();
+    for op in [Syscall::ProcCreateEmpty, Syscall::ProcLoad] {
+        d.failure(id, op as u64, Error::Invalid, 0);
+        assert_eq!(d.count(Some(op), Error::Invalid), 1);
+    }
+    assert_eq!(d.count(None, Error::Invalid), 0);
+}

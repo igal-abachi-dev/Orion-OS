@@ -15,17 +15,19 @@ pub use record::Record;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Subject(u64);
 
-// Dense indices for v0 plus VmoSeal and a single unknown bucket.
+// Dense indices for v0 plus extensions and a single unknown bucket.
 fn bucket(op: Option<Syscall>) -> usize {
     match op {
         Some(Syscall::VmoSeal) => 32,
         Some(tag) if (tag as u64) < 32 => tag as usize,
-        _ => 33,
+        Some(Syscall::ProcCreateEmpty) => 33,
+        Some(Syscall::ProcLoad) => 34,
+        _ => 35,
     }
 }
 
 pub struct Diagnostics<const N: usize> {
-    counts: [[u32; 9]; 34],
+    counts: [[u32; 9]; 36],
     next: u64,
     #[cfg(any(test, feature = "lab"))]
     build: u64,
@@ -43,7 +45,7 @@ pub struct Diagnostics<const N: usize> {
 impl<const N: usize> Diagnostics<N> {
     pub const fn new(_build: u64, _cpu: u16) -> Self {
         Self {
-            counts: [[0; 9]; 34],
+            counts: [[0; 9]; 36],
             next: 1,
             #[cfg(any(test, feature = "lab"))]
             build: _build,

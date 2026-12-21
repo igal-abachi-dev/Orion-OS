@@ -64,8 +64,11 @@ registry!(
     ClockRead = 29,
     DeviceControl = 30,
     FaultReply = 31,
-    VmoSeal = 64
+    VmoSeal = 64,
+    ProcCreateEmpty = 82,
+    ProcLoad = 83
 );
+pub mod launch;
 
 // Numbers only. Keep these out of Syscall and dispatch until the
 // operation, authority contract and version negotiation pass review.

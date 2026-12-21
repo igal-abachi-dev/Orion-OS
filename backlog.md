@@ -1011,17 +1011,17 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | Shared RIG fixtures | A1–A5 and B1 | B2 secure firmware and B3 TPM return 5. Both require host tools and integration work before TRUST. Neither gates M3. |
 | M1 BOOT | 13/13 | None in original scope |
 | M2 | MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
-| Hardening | D1–D9, E1–E3, E6–E7, E9, F1–F10, OPS-A1 and OPS-A4 | E4–E5, F11 and E8 |
+| Hardening | D1–D9, E1–E7, E9, F1–F11, OPS-A1 and OPS-A4 | E8 |
 | M3 | IPC 0/14, OPS-A5 0/1 | IPC-A1–A3 scheduling and time, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
-**Paused 2026-12-21 at [USER-E4](#user-e4).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
+**Paused 2026-12-21 at [USER-E8](#user-e8).** Preserve the local working tree and inspect git status before editing. Read AGENTS.md, the card, dependencies and linked plan before editing. Use one card at a time, register a failing selector first, obtain independent review and update evidence in place. No GitHub Actions or hardware work.
 
-- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E1–E3, E6–E7, E9, F1–F10, OPS-A1 and OPS-A4 are reviewed (27/31 including OPS-A1, OPS-A4 and F11 in scope). M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
-- **Next** Resume USER-E4 at the registered red boot check. Then E5 CPU quotas, F11 panic audit and E8 revalidation. After E8 passes, continue through M3. Stop before M4.
-- **Suggested order** E4–E5 → F11 → E8. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Start IPC-A1 after E8. Complete IPC-A1–A3, B1–B5 and C1–C4 in dependency order. Include OPS-A5 after A3 and IPC-C6 before the IPC-C5 recovery gate.
-- **Checkpoint** Local working tree on 035450c, including untracked sources and docs. Preserve all of it. E3 and E9 passed independent re-review and local verification. E9 added one hardening card to the former 30. The heap inventory is a regression alarm, not a formal proof. No production Box use. The x86 guest metadata arena remains 4 MiB with a 64-page per-allocation ceiling.
-- **Restart detail** USER-E4 is Ready with its case in `tests/cases.json` and dispatch in `xtask/src/extra.rs`. Its named command currently fails with `unknown isolation stage`. No process ABI extension is implemented or assigned. Review v0 and reserved 67 in `docs/decisions/abi-v0.md` before defining a versioned suspended-process and VMO loading contract. Add host rollback and compatibility checks plus a real synthetic VMO child in QEMU. Preserve existing USER-C5 scenarios. No M3 or M4 code started.
+- M2 original scope is Done (MEM 10/10, USER-A through C 11/11), including USER-C4/C5. QA-A1 is Done separately. USER-D1–D9, E1–E7, E9, F1–F11, OPS-A1 and OPS-A4 are reviewed (30/31 including OPS-A1, OPS-A4 and F11 in scope). M3 IPC 0/14 and M4 BUS/CON 0/19 are untouched implementations.
+- **Next** On user resume, finish USER-E8 before starting M3. The four focused E8 boots passed. Run remaining regression, ABI, safety and review checks listed on E8. No implementation work has begun on M3 or M4.
+- **Suggested order** E8 first. E8 is the revalidation checkpoint. The proposed checks on unstarted cards still need selectors. Start IPC-A1 after E8. Complete IPC-A1–A3, B1–B5 and C1–C4 in dependency order. Include OPS-A5 after A3 and IPC-C6 before the IPC-C5 recovery gate.
+- **Checkpoint** Local edits and new files on cc0b117 are uncommitted. Preserve them. E4, E5 and F11 are Done with independent reviews. E8 is In progress. E9 added one allocation card. The metadata arena remains 4 MiB with a 64-page per-allocation ceiling.
+- **Restart detail** V1 extensions 82 and 83 cover empty process and typed VMO load. Independent spaces (67) are still reserved. Recheck E4 and USER-C5 after changes.
 - **Later backlog** [Crypto services](docs/decisions/crypto-services.md) are design only. KEY-A3, KEY-B1, KEY-C4, NET-C1 and APP-A5 cover M7–M10. No new crypto dependencies.
 - **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap arena. E1 moved lower-level user tables into the frame pool on the BSP. Both bootstrap roots remain reserved. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
 
@@ -1220,7 +1220,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-e4"></a>
 #### USER-E4 · Decouple process creation from the archive
 
-**Priority** P0 · **Status** Ready · **Depends on** [USER-D9](#user-d9)
+**Priority** P0 · **Status** Done · **Depends on** [USER-D9](#user-d9)
 
 - **Description** Decouple process creation from the archive.
 - **Additional acceptance** Name or type startup grants. Validate major version, negotiated features and bounded lengths. Preserve strict v0 parsing and test incompatible records.
@@ -1231,16 +1231,20 @@ The following map records the implementation requests and follow-up suggestions 
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E4`
 - **Owner** Codex
 - **Started** 2026-12-21
+- **Evidence** cc0b117+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-E4` · ABI pre-review and independent implementation and runtime safety reviews passed. Sealed synthetic VMO child, typed startup readback, overlap and invalid stack denials, both denied child operations, exit 42, repeated start rejected and cleanup passed in `out/evidence/USER-E4/20261221T214204Z-58624-04d40653`. `cargo test --locked --target-dir target/host-tests -p quartz-abi -p quartz-core -p orion-rt user_e4_` passed 5 tests including rollback and entry revocation. USER-F6, USER-D9, OPS-A1, USER-F1 host cases and both USER-C5 boot profiles passed (214218Z-54472-b77c681f, 214225Z-54472-a470f2e7). AGENTS guest Clippy matrix, workspace Clippy and `cargo xtask ci` passed `out/evidence/CI/20261221T214341Z/job.json`. AddressSpaceCreate remains reserved. One live child on BSP. · `out/evidence/review/USER-E4.txt`
 
 <a id="user-e5"></a>
 #### USER-E5 · Account for consumed CPU time
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7)
+**Priority** P0 · **Status** Done · **Depends on** [USER-D7](#user-d7)
 
 - **Description** Account for consumed CPU time.
 - **How to implement** Define a safe replenishing quota with a fake monotonic clock. Keep CPU consumption separate from refundable page and slot leases. Wire into timer preemption only in IPC-A2.
 - **Acceptance criteria** Test 5 ms per 20 ms, boundary crossings, idle periods, exhaustion, parent limits and overflow. Closing handles cannot refund spent time.
 - **Check** `cargo xtask test-host --case USER-E5`
+- **Owner** Codex
+- **Started** 2026-12-21
+- **Evidence** cc0b117+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-E5` · 5 tests passed after a red missing scheduler. Independent review passed. Aligned monotonic windows, parental caps, atomic stale-sample rejection, 9,900 intervals against a per-tick oracle, idle, late interrupts, handle close and u64 bounds. Removed refundable cpu_ns. Timer wiring belongs to IPC-A2. MEM-B2, USER-F5, USER-E9 host selectors passed. AGENTS.md five guest profiles and locked workspace Clippy passed. `cargo check --locked --target aarch64-unknown-none-softfloat -p quartz-core --target-dir target/host-tests` passed. `cargo xtask test-boot --arch x86_64 --case USER-E4` passed `out/evidence/USER-E4/20261221T214544Z-55784-d69aea0e`. USER-C5 passed both profiles (214557Z-50064-380fafc6 and 214604Z-50064-947e14a5). · `out/evidence/review/USER-E5.txt`
 
 <a id="user-e6"></a>
 #### USER-E6 · Randomize the kernel load address
@@ -1284,12 +1288,16 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-e8"></a>
 #### USER-E8 · Revalidate the pre-M3 baseline
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E9](#user-e9), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9), [USER-F10](#user-f10), [USER-F11](#user-f11), [OPS-A1](#ops-a1), [OPS-A4](#ops-a4)
+**Priority** P0 · **Status** In progress · **Depends on** [USER-D7](#user-d7), [USER-D8](#user-d8), [USER-D9](#user-d9), [USER-E1](#user-e1), [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [USER-E9](#user-e9), [USER-E6](#user-e6), [USER-E7](#user-e7), [USER-F1](#user-f1), [USER-F2](#user-f2), [USER-F3](#user-f3), [USER-F4](#user-f4), [USER-F5](#user-f5), [USER-F6](#user-f6), [USER-F7](#user-f7), [USER-F8](#user-f8), [USER-F9](#user-f9), [USER-F10](#user-f10), [USER-F11](#user-f11), [OPS-A1](#ops-a1), [OPS-A4](#ops-a4)
 
 - **Description** Revalidate the pre-M3 baseline.
 - **How to implement** Audit unsafe inventory, ABI changes and independent reviews. Run formatting, locked Clippy, layering, local CI and all affected boot cases.
 - **Acceptance criteria** Reproduce isolation, resource recovery and bare versus lab separation. Record fresh evidence before IPC-A1. The user authorized M3 on 2026-12-21.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-E8`
+- **Evidence (partial)** cc0b117+dirty, Windows 11, Rust 1.100.0, Q35 TCG, 2026-12-21. The named check failed initially with unknown isolation stage, then passed 4/4. Under `out/evidence/USER-E8/` the runs were bare 20261221T215137Z-23964-6730f523, VMO child 20261221T215144Z-23964-e0aa4503, isolation with log 20261221T215151Z-23964-719b1f52 and without log 20261221T215158Z-23964-b55a9e20. `cargo fmt --all -- --check`, `git -c core.safecrlf=false diff --check` and `cargo xtask layering` passed. Unsafe inventory occurrences were init 0, runtime 19, image 8, x86 HAL 81. All 24 direct prerequisites are Done with local review files.
+- **Remaining at pause** Review the ABI changes and unsafe inventory against the actual diff. Revalidate locked workspace Clippy, all five AGENTS.md guest Clippy commands and `cargo xtask ci`. Run the full affected x86_64 boot sweep (MEM-C2–C4, USER-B3, USER-C1–C5, USER-D2/D3/D4/D6, USER-E1/E4/E6/E7/E8, USER-F3/F4/F8/F10/F11, OPS-A4) with fresh run IDs. Obtain independent E8 review, record final evidence, then begin IPC-A1. Pause requested by owner. No technical blocker.
+- **Owner** Codex
+- **Started** 2026-12-21
 
 <a id="user-f"></a>
 ### USER-F · Enabler · Enforce boundaries before IPC
@@ -1429,12 +1437,15 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-f11"></a>
 #### USER-F11 · Audit panic paths reachable from user requests
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [OPS-A1](#ops-a1)
+**Priority** P0 · **Status** Done · **Depends on** [USER-E2](#user-e2), [USER-E3](#user-e3), [USER-E4](#user-e4), [USER-E5](#user-e5), [OPS-A1](#ops-a1)
 
 - **Description** Keep malformed requests and resource exhaustion recoverable. Keep fail-stop behavior for violated internal invariants.
 - **How to implement** Inventory explicit panics, unwraps, assertions, indexing and checked arithmetic along syscall, rollback and return paths. Replace user-triggerable failures with typed errors. Document each remaining invariant and its enforcement. Add boundary and fault-injection tests plus a review check for new sites.
 - **Acceptance criteria** Host adversarial sequences preserve accounting and return errors or terminate only the offending task. A lab-only injected panic prints a bounded source basename and line with the build ID. Exclude host paths, arguments, raw addresses and user data. Check bare exclusion and retain independent safety review. Record any gaps in proof.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-F11`
+- **Owner** Codex
+- **Started** 2026-12-21
+- **Evidence** cc0b117+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-F11` · Two independent reviews passed. [Audit scope, explicit inventory and proof limits](docs/decisions/panic-paths.md). `cargo test --locked --target-dir target/host-tests -p quartz-core --test syscalls --test transactions --test vmo` passed 16 tests including malformed ranges, zero headroom and fault injection. `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites` passed. `cargo test --locked --target-dir target/host-tests -p xtask --lib user_f11_` failed before closing the unmarked-output gap then passed. Lab and bare QEMU passed under `out/evidence/USER-F11/` (20261221T215031Z-47476-43865197 and 20261221T215038Z-47476-3b110edd), AGENTS guest Clippy matrix, workspace Clippy, USER-E4 and both USER-C5 boot profiles also passed. · `out/evidence/review/USER-F11.txt`
 
 <a id="ipc"></a>
 ## Epic IPC · Scheduling, IPC and service recovery

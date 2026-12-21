@@ -35,6 +35,7 @@ pub const TOP: u64 = 0x6000_0000;
 pub struct Child<'a, 'm, H: Platform, E> {
     archive: &'m [u8],
     process: Option<ObjectId>,
+    bound: Option<&'a Budget<'a>>,
     thread: Option<ObjectId>,
     grant: Option<CapId>,
     entry: u64,
@@ -52,6 +53,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         Self {
             archive,
             process: None,
+            bound: None,
             thread: None,
             grant: None,
             entry: 0,
@@ -98,8 +100,9 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         // unconsumed dispatch frame before returning its resources.
         self.start = None;
         caps.store_mut().vm.retire_space(CHILD);
-        let grant = self.grant.take().expect("live child grant");
-        caps.close(1, grant).expect("exclusive bootstrap grant");
+        if let Some(grant) = self.grant.take() {
+            caps.close(1, grant).expect("exclusive bootstrap grant");
+        }
         if let Some(id) = self.reserved_reply.take() {
             caps.close(0, id).expect("exclusive reserved reply");
         }
@@ -132,6 +135,8 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
             let life = core::mem::take(&mut self.life);
             self.evidence.reaped(caps, b, &life);
             self.supervised = false;
+            self.entry = 0;
+            self.bound = None;
             self.argument = 0;
         }
         Ok(0)
@@ -167,8 +172,37 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         args: [u64; 6],
     ) -> Checked<u64> {
         let id = CapId::try_from(args[0])?;
+        if self.bound.is_some_and(|owner| !core::ptr::eq(owner, b)) {
+            return Err(Error::Denied);
+        }
         match op {
-            Op::ProcCreate => {
+            Op::ProcLoad => {
+                let proc = caps.lookup(0, id, Kind::Process, Rights::MANAGE)?;
+                if self.bound.is_none() || Some(proc.object) != self.process {
+                    return Err(Error::Denied);
+                }
+                if self.entry != 0 || self.life.terminal() {
+                    return Err(Error::Busy);
+                }
+                if args[3..] != [0; 3] || !(88..=quartz_abi::launch::MAX as u64).contains(&args[2])
+                {
+                    return Err(Error::Invalid);
+                }
+                let mut buf = [0; quartz_abi::launch::MAX];
+                let bytes = &mut buf[..args[2] as usize];
+                caps.store_mut()
+                    .vm
+                    .copy(b, LAB, args[1], Buffer::FromUser(bytes))?;
+                let image = quartz_abi::launch::Image::decode(bytes).inspect_err(|&e| {
+                    if e == Error::Denied {
+                        self.evidence.event(Event::Denied)
+                    }
+                })?;
+                self.grant = Construction::begin(caps)?.load(b, proc, &image)?;
+                self.entry = image.entry;
+                Ok(0)
+            }
+            Op::ProcCreate | Op::ProcCreateEmpty => {
                 let manager = caps.lookup(0, id, Kind::Process, Rights::MANAGE)?;
                 if !*caps
                     .store_mut()
@@ -184,7 +218,12 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                 ) {
                     return Err(Error::Denied);
                 }
-                if args[5] != Rights::WAIT.bits() {
+                if op == Op::ProcCreateEmpty {
+                    quartz_abi::launch::negotiate(args[2], args[3])?;
+                    if args[4..] != [0, 0] {
+                        return Err(Error::Invalid);
+                    }
+                } else if args[5] != Rights::WAIT.bits() {
                     self.evidence.event(Event::Denied);
                     return Err(Error::Denied);
                 }
@@ -192,11 +231,18 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                     return Err(Error::Busy);
                 }
                 self.evidence.begin(caps, b);
+                if op == Op::ProcCreateEmpty {
+                    let proc = caps.store_mut().processes.insert(b, false)?;
+                    let parent = publish(caps, b, proc, Rights::MANAGE | Rights::WAIT)?;
+                    self.process = Some(proc);
+                    self.bound = Some(b);
+                    return Ok(parent.raw());
+                }
                 self.construct(caps, b, args)
             }
             Op::ThreadCreate => {
                 let proc = caps.lookup(0, id, Kind::Process, Rights::MANAGE)?;
-                if Some(proc.object) != self.process || args[1] != self.entry {
+                if Some(proc.object) != self.process || self.entry == 0 || args[1] != self.entry {
                     return Err(Error::Denied);
                 }
                 if self.thread.is_some() || self.life.terminal() {
@@ -221,6 +267,17 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                 let thread = caps.lookup(0, id, Kind::Thread, Rights::MANAGE)?;
                 if Some(thread.object) != self.thread {
                     return Err(Error::Denied);
+                }
+                if self.bound.is_some() && !self.life.terminal() && self.life.pending().is_none() {
+                    let pc = Page::from_address(self.entry / PAGE * PAGE)?;
+                    if !caps
+                        .store_mut()
+                        .vm
+                        .lookup(CHILD, pc)
+                        .is_some_and(|m| m.user && m.access == Access::ReadExecute)
+                    {
+                        return Err(Error::Denied);
+                    }
                 }
                 if let Err(e) = self.life.start(thread.rights) {
                     self.evidence.event(Event::Repeat);
@@ -280,6 +337,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         let (proc, parent, grant) = Construction::begin(caps)?.commit(b, &image)?;
         self.process = Some(proc);
         self.grant = Some(grant);
+        self.bound = Some(b);
         self.entry = entry;
         Ok(parent.raw())
     }

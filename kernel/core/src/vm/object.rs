@@ -110,6 +110,13 @@ impl<'a, 'b, H: Translation + Frames, const O: usize, const P: usize, const M: u
 impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     Vm<'a, 'b, H, O, P, M>
 {
+    pub(crate) fn billed_to(&self, id: ObjectId, b: &Budget<'_>) -> Result<(), Error> {
+        if core::ptr::eq(self.objects.get(id, Kind::Vmo)?.budget, b) {
+            Ok(())
+        } else {
+            Err(Error::Denied)
+        }
+    }
     pub(crate) fn can_seal(&self, id: ObjectId) -> Result<(), Error> {
         let obj = self.objects.get(id, Kind::Vmo)?;
         if obj.sealed.get() {

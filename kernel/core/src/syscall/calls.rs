@@ -47,6 +47,8 @@ impl Calls {
         let result = dispatch(op, 0, |tag| {
             Some(match tag {
                 Op::ProcCreate
+                | Op::ProcCreateEmpty
+                | Op::ProcLoad
                 | Op::ThreadCreate
                 | Op::ThreadStart
                 | Op::TaskStop
