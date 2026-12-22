@@ -313,3 +313,30 @@ After seal, the object is permanently non-writable (even via earlier handles).
 check_seal enforces the invariant: sealed ⇒ no RW; unsealed ⇒ no RX.
 issue_code produces a clean READ | MAP | EXECUTE descendant under factory authority.
 The factory itself is non-delegatable and not given to init/children by default.
+
+
+repo core is zero dependency design
+zero-dependency core workspace, has immense value for security, auditability, and compile speed. 
+
+this is an unusually well-engineered microkernel foundation, and more importantly, the engineering process matches the ambition.
+Most OS projects (and especially AI-assisted OS prototypes like more-ideas/os1 and os2) jump straight to graphics, drivers, and demos while leaving memory accounting, revocation, trap edge cases, and unsafe boundaries loose. Your production tree (Orion-OS-main) did the opposite: it froze at M2, ran a serious 32-card hardening pass (USER-D*, USER-E*, USER-F*, OPS-A1/A4) to close real microkernel holes before adding a preemptive scheduler or IPC, and kept the more-ideas/ prototypes strictly quarantined as behavior baselines (gate_eligible: false).
+
+
+
+1. The assembly & fault-recovery boundary (vectors.S, ring.S, context.S, x86.ld)
+The low-level x86_64 plumbing is remarkably careful for an early-stage kernel:
+Bounded user-copy fault recovery (vectors.S): .Lkernel only recovers a #PF (vector == 14) if RIP == .Lcopy, error code <= 3, CR2 falls in [r8, r9), and CR2 equals the live cursor (rsi on read, rdi on write). It clears AC (-262145) in the saved RFLAGS before redirecting to .Lfailed. Meanwhile, qz_copy brackets rep movsb with lfence, cld, stac/clac. That prevents turning arbitrary kernel page faults into silent errors.
+Fatal IST isolation (vectors.S): Vectors 2 (NMI), 8 (#DF), and 18 (#MC) coming from CPL3 jump to .Lfatal_user rather than qz_user_trap, keeping emergency stacks disjoint (__df_guard, __nmi_guard, __mc_guard in x86.ld) and preventing a user fault from returning through the ordinary fault-reply path.
+Unified syscall/trap state (ring.S): qz_syscall constructs the exact 176-byte Frame layout on the kernel stack and returns via qz_enter (iretq), avoiding sysretq canonical-address/selector pitfalls at this stage.
+Zero-dependency core & compiler guardrails (Cargo.toml, layering.json):
+quartz-core, quartz-abi, quartz-boot, and orion-elf are safe-leaf (#![forbid(unsafe_code)]) with only sha2 allowed externally (in quartz-boot).
+[profile.release] keeps overflow-checks = true and panic = "abort".
+unsafe_op_in_unsafe_fn = "deny" and clippy::undocumented_unsafe_blocks = "deny" are enforced workspace-wide.
+
+Pre-M3 hardening solved the hardest early microkernel bugs
+The USER-E* and USER-F* cards addressed problems most hobby kernels never touch until too late:
+Non-recycled lineage IDs separate from handle slots (USER-E3) and synchronous revocation before slot reference release (USER-F7) (even if ordinary user unmap fails).
+Precharged allocation discipline (USER-E9, docs/decisions/core-storage.md): Separating steady-state trap/lookup/copy/revoke from allocation, and requiring a payer for dynamic kernel storage so user exhaustion cannot panic or DoS the kernel.
+Code authority separation (USER-D9): Splitting VmoCreate from EXECUTE via CodeFactory + one-way VmoSeal (refusing if writable CPU or DMA aliases exist).
+Mutation/omission tests (USER-F5): Deliberately disabling individual guards (W^X, quota, generation, copy checks, CS/SS/flags) to prove the test suite actually catches regressions.
+Panic-site tracking (docs/decisions/panic-sites.txt + USER-F11): Auditing fail-stop sites against an expected inventory.
