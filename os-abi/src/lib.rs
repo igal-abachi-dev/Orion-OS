@@ -27,7 +27,8 @@ registry!(
     Timeout = 6,
     Cancelled = 7,
     PeerGone = 8,
-    Unsupported = 9
+    Unsupported = 9,
+    NotReady = 16
 );
 registry!(
     Syscall,
@@ -91,7 +92,15 @@ registry!(
     VcpuReadState = 78,
     VcpuWriteState = 79,
     VcpuInjectInterrupt = 80,
-    IpcReplyRecv = 81
+    IpcReplyRecv = 81,
+    ObjectQuery = 84,
+    WaitSetCreate = 85,
+    WaitSetControl = 86,
+    ThreadYield = 87,
+    PagerCreate = 88,
+    VmoCreatePaged = 89,
+    PagerSupply = 90,
+    VmoRestrict = 91
 );
 
 /// No global syscall flags are assigned in v0. Operation-specific arguments

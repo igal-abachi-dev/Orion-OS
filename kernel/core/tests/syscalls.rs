@@ -403,6 +403,11 @@ fn user_d9_seal_requires_factory_and_preserves_revocation() {
             Error::Invalid as u64
         );
         assert_eq!(call(Op::VmMap, map(obj, 3)).status, 0);
+        assert_eq!(call(Op::VmProtect, map(obj, 5)).status, denied);
+        assert_eq!(
+            call(Op::VmProtect, map(obj, 7)).status,
+            Error::Invalid as u64
+        );
         assert_eq!(call(Op::VmoSeal, seal).status, Error::Busy as u64);
         assert_eq!(call(Op::VmProtect, map(obj, 1)).status, 0);
         let mut handles = vec![];
@@ -552,6 +557,15 @@ fn user_f7_invalidate_every_leaf_before_releasing_either_authority() {
                         &mut child
                     )
                     .status,
+                Error::Invalid as u64
+            );
+            assert_eq!(caps.store_mut().vm.platform().leaves.len(), 2);
+            let mut valid = args(sibling, 0x3020000);
+            valid[5] = 0;
+            assert_eq!(
+                calls
+                    .handle(&mut caps, &b, Op::VmUnmap as u64, valid, &mut child)
+                    .status,
                 0
             );
         }
@@ -636,4 +650,89 @@ fn user_f11_untrusted_ranges_and_pressure_leave_no_resources() {
         assert_eq!(call(Op::CapClose, [handle, 0, 0, 0, 0, 0]).status, 0)
     }
     assert_eq!((b.used(), pool.remaining()), baseline);
+}
+
+#[test]
+fn user_e10_bad_words_never_change_state() {
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            tables: 128,
+            slots: 16,
+            objects: 32,
+            pages: 64,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut caps =
+        Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &b, 1).unwrap();
+    let bid = caps.store_mut().budget.insert(&b, &b).unwrap();
+    let id = caps.grant(0, &b, bid, Rights::MANAGE).unwrap();
+    caps.store_mut().release(bid);
+    let mut child = Child::new(&[], ());
+    let mut calls = Calls::default();
+    let initial = b.used();
+    for (op, reserved) in [
+        (Op::CapClose, 62),
+        (Op::CapRevoke, 62),
+        (Op::CapDerive, 56),
+        (Op::VmoCreate, 60),
+        (Op::VmoSeal, 60),
+        (Op::VmUnmap, 40),
+        (Op::VmProtect, 8),
+        (Op::DebugLog, 56),
+        (Op::ProcLoad, 56),
+        (Op::ProcCreateEmpty, 48),
+        (Op::TaskStop, 62),
+        (Op::TaskWait, 62),
+        (Op::FaultReply, 60),
+        (Op::ThreadCreate, 48),
+        (Op::ThreadStart, 62),
+    ] {
+        for i in 0..6 {
+            if reserved & (1 << i) == 0 {
+                continue;
+            }
+            let mut args = [id.raw(), 0, 0, 0, 0, 0];
+            if op == Op::VmoCreate {
+                args[1] = 4096;
+            }
+            args[i] = u64::MAX;
+            let reply = calls.handle(&mut caps, &b, op as u64, args, &mut child);
+            assert_eq!(
+                (reply.status, reply.words),
+                (Error::Invalid as u64, [0; 4]),
+                "{op:?} {i}"
+            );
+            assert_eq!(b.used(), initial);
+            assert!(caps.inspect(0, id).is_ok());
+        }
+    }
+    for op in [Op::VmoClone as u64, u64::MAX, 84] {
+        let reply = calls.handle(&mut caps, &b, op, [1; 6], &mut child);
+        assert_eq!(
+            (reply.status, reply.words),
+            (Error::Unsupported as u64, [0; 4])
+        );
+    }
+    for op in [Op::TaskStop, Op::DeviceControl, Op::ThreadExit] {
+        for i in 1..6 {
+            let mut a = [id.raw(), 0, 0, 0, 0, 0];
+            a[i] = 1;
+            assert_eq!(child.syscall(&caps, op as u64, a), Err(Error::Invalid));
+        }
+    }
+    assert_eq!(
+        child.syscall(&caps, Op::ThreadExit as u64, [17, 0, 0, 0, 0, 0]),
+        Ok(quartz_core::task::Death::Exit(17))
+    );
 }

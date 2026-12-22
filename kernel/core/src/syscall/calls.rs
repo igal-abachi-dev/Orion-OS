@@ -4,6 +4,24 @@ use super::*;
 use crate::cap::{Branch, Invalidate};
 use quartz_abi::{Syscall as Op, dispatch};
 
+// Only validate an implemented profile. Missing operations take precedence
+// over any interpretation of user arguments.
+fn validate(tag: Op, args: &[u64; 6]) -> Checked<()> {
+    let used = match tag {
+        Op::CapClose | Op::CapRevoke | Op::TaskWait | Op::TaskStop | Op::ThreadStart => 1,
+        Op::VmoSeal | Op::VmoCreate | Op::FaultReply => 2,
+        Op::CapDerive | Op::DebugLog | Op::ProcLoad => 3,
+        Op::ProcCreateEmpty | Op::ThreadCreate => 4,
+        Op::VmProtect | Op::VmUnmap if args[3] != 0 => return Err(Error::Invalid),
+        Op::VmUnmap => 5,
+        _ => return Ok(()),
+    };
+    if args[used..].iter().any(|&word| word != 0) {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
 pub struct Reply {
     pub status: u64,
     pub words: [u64; 4],
@@ -45,6 +63,9 @@ impl Calls {
     ) -> Reply {
         let mut outputs = [0; 4];
         let result = dispatch(op, 0, |tag| {
+            if let Err(error) = validate(tag, &args) {
+                return Some(Err(error));
+            }
             Some(match tag {
                 Op::ProcCreate
                 | Op::ProcCreateEmpty

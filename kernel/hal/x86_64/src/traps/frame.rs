@@ -32,6 +32,9 @@ pub struct Frame {
 const _: () =
     assert!(core::mem::size_of::<Frame>() == 176 && core::mem::offset_of!(Frame, vector) == 120);
 impl Frame {
+    pub(crate) fn args(&self) -> [u64; 6] {
+        [self.rdi, self.rsi, self.rdx, self.r10, self.r8, self.r9]
+    }
     pub fn new(pc: u64, sp: u64, boot: u64, tls: u64) -> Self {
         Self {
             pc,

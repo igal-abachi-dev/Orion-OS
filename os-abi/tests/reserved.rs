@@ -48,3 +48,33 @@ fn user_f1_reservations_are_unique_and_inert() {
     }
     assert_eq!(Syscall::try_from(64), Ok(Syscall::VmoSeal));
 }
+
+#[test]
+fn user_e10_extensions_cannot_dispatch() {
+    for (op, n) in [
+        (ObjectQuery, 84),
+        (WaitSetCreate, 85),
+        (WaitSetControl, 86),
+        (ThreadYield, 87),
+        (PagerCreate, 88),
+        (VmoCreatePaged, 89),
+        (PagerSupply, 90),
+        (VmoRestrict, 91),
+    ] {
+        assert_eq!(op as u64, n);
+        assert_eq!(quartz_abi::ReservedSyscall::try_from(n), Ok(op));
+        assert_eq!(
+            dispatch::<()>(n, 0, |_| panic!("reserved")),
+            Err(Error::Unsupported)
+        );
+    }
+    assert_eq!(Error::try_from(16), Ok(Error::NotReady));
+    let mut bytes = [0u8; 56];
+    bytes[4] = 56;
+    assert!(quartz_abi::wire::SysResult::decode(&bytes).is_ok());
+    bytes[16] = 16;
+    assert_eq!(
+        quartz_abi::wire::SysResult::decode(&bytes).err(),
+        Some(Error::Invalid)
+    );
+}

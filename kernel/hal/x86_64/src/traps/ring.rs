@@ -40,6 +40,19 @@ unsafe fn write(msr: u32, value: u64) {
     }
 }
 /// # Safety
+/// Masked BSP, after install, with only validated CPL3 selectors and TLS.
+pub(super) unsafe fn segments([ds, es, fs, gs]: [u16; 4], tls: u64) {
+    // SAFETY: Fixed GDT, no LDT. The stubs use GS only after the kernel
+    // anchor is restored. User GS is flat and user FSGSBASE stays disabled.
+    unsafe {
+        asm!("mov ds,{0:x}","mov es,{1:x}","mov fs,{2:x}","mov gs,{3:x}",
+             in(reg)ds,in(reg)es,in(reg)fs,in(reg)gs,options(nostack));
+        write(0xc0000101, (&raw mut LOCAL.0) as u64);
+        write(0xc0000102, 0);
+        write(0xc0000100, tls);
+    }
+}
+/// # Safety
 /// BSP only, interrupts masked, GDT, TSS and IDT installed.
 pub unsafe fn install() -> Result<(), Error> {
     if __cpuid(0x80000001).edx & (1 << 11) == 0 {
@@ -61,7 +74,7 @@ pub unsafe fn install() -> Result<(), Error> {
     // paired GS bases, mask unsafe flags before any SYSCALL entry instruction.
     unsafe {
         // No FP/SIMD in the freestanding kernel. TS and MP also trap WAIT.
-        // Keep TS set across all user entries until extended state is saved.
+        // Each validated XSAVE transition temporarily clears TS.
         asm!("mov rax,cr4","and rax,-65793","or rax,516","or rax,{umip}","mov cr4,rax",
         "mov rax,cr0","or rax,10","mov cr0,rax","mov {a},cr4","mov {b},cr0",
         umip=in(reg)umip,a=out(reg)cr4,b=out(reg)cr0,out("rax")_);
@@ -74,6 +87,10 @@ pub unsafe fn install() -> Result<(), Error> {
     }
     if cr0 & 10 != 10 || cr4 & (umip | 516 | 1 << 16 | 1 << 8) != (umip | 516) {
         return Err(Error::Denied);
+    }
+    // SAFETY: Masked BSP, TS/MP confirmed above.
+    unsafe {
+        super::xstate::install()?;
     }
     #[cfg(feature = "lab")]
     if matches!(crate::handoff::fault(), 13..=15) {
@@ -110,3 +127,17 @@ unsafe extern "C" {
 // The boot CPU advertises every optional MSR and buffer clear operation.
 // The memory selector is the installed writable kernel data segment.
 global_asm!(include_str!("ring.S"),tss=sym TSS,policy=sym POLICY,selector=sym SELECTOR, lab=const cfg!(feature="lab") as u8);
+
+#[cfg(feature = "lab")]
+// SAFETY: Fixed-size, position-independent user code in read-only storage.
+// Never executed at CPL0. Only its bytes are copied into a sealed user page.
+global_asm!(include_str!("context.S"));
+#[cfg(feature = "lab")]
+pub(crate) fn probe() -> &'static [u8] {
+    // SAFETY: context.S pads the immutable probe to precisely 384 bytes.
+    unsafe extern "C" {
+        static qz_context_probe: [u8; 384];
+    }
+    // SAFETY: Immutable linked data, valid for the entire boot.
+    unsafe { &qz_context_probe }
+}

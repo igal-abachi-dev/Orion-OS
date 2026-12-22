@@ -264,6 +264,7 @@ fn check(
         "USER-D2" | "USER-F3" | "USER-F4" | "USER-E8" | "OPS-A4" | "USER-F11"
     ) && variant == 9;
     let negative = variant != 0
+        && !case.starts_with("IPC-")
         && variant != 18
         && !bare
         && !matches!(case, "USER-E6" | "USER-F10" | "USER-E1" | "USER-E4");
@@ -335,7 +336,7 @@ fn check(
             "MEM-C3" => 2,
             "MEM-C4" => 3,
             "USER-B3" => 4,
-            "USER-C1" => 5,
+            "USER-C1" | "IPC-A1" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
@@ -391,6 +392,13 @@ fn check(
         }
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
+        }
+        if case == "IPC-A1" {
+            e.markers.push(if variant == 22 {
+                "[QZ:XSTATE] trapped #NM".into()
+            } else {
+                "[QZ:XSTATE] x87 sse avx tls 4096 switches clean".into()
+            });
         }
         if stage >= 6 && variant != 8 {
             e.markers.push("[QZ:LOG] init alive".into());
@@ -521,9 +529,10 @@ fn check(
     use crate::qemu::argv::X86Model;
     let plan = Plan {
         x86_model: match variant {
-            13 => X86Model::Milan,
-            14 => X86Model::Turin,
-            15 => X86Model::GraniteRapids,
+            13 | 19 => X86Model::Milan,
+            14 | 20 => X86Model::Turin,
+            15 | 21 => X86Model::GraniteRapids,
+            22 => X86Model::NoXsave,
             _ => X86Model::Max,
         },
         root,
@@ -648,7 +657,7 @@ fn check(
                 ("USER-F8", _) => "nested-ist",
                 ("OPS-A4" | "USER-F11", _) if bare => "bare-no-panic-detail",
                 ("OPS-A4" | "USER-F11", _) => "lab-panic-location",
-                ("USER-F10", _) => plan.x86_model.name(),
+                ("USER-F10" | "IPC-A1", _) => plan.x86_model.name(),
                 ("USER-E7", _) => "cpu-domain-controls",
                 ("USER-E6", _) if !repeat => "kernel-layout-baseline",
                 ("USER-E6", _) => "distinct-kernel-layout",
@@ -725,6 +734,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "USER-E1" => &[16],
         "USER-F8" => &[12],
         "USER-F10" => &[13, 14, 15],
+        "IPC-A1" => &[19, 20, 21, 22],
         "USER-E7" => &[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],

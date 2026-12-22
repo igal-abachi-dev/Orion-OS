@@ -372,8 +372,12 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         Ok(())
     }
 
-    pub fn syscall(&mut self, caps: &Caps<'a, H>, op: u64, arg: u64) -> Result<Death, Error> {
+    pub fn syscall(&mut self, caps: &Caps<'a, H>, op: u64, args: [u64; 6]) -> Result<Death, Error> {
+        let arg = args[0];
         match Op::try_from(op) {
+            Ok(Op::ThreadExit | Op::TaskStop | Op::DeviceControl) if args[1..] != [0; 5] => {
+                Err(Error::Invalid)
+            }
             Ok(Op::ThreadExit) => Ok(Death::Exit(arg as u32)),
             Ok(Op::TaskStop) => Err(self.deny_child(caps, arg, Kind::Process)),
             Ok(Op::DeviceControl) => Err(self.deny_child(caps, arg, Kind::Device)),

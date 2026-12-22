@@ -94,6 +94,7 @@ pub enum X86Model {
     Milan,
     Turin,
     GraniteRapids,
+    NoXsave,
 }
 impl X86Model {
     pub fn name(self) -> &'static str {
@@ -103,6 +104,7 @@ impl X86Model {
             Self::Milan => "EPYC-Milan-v4,x2apic=on",
             Self::Turin => "EPYC-Turin-v2,x2apic=on",
             Self::GraniteRapids => "GraniteRapids-v7",
+            Self::NoXsave => "max,xsave=off,avx=off",
         }
     }
 }

@@ -25,7 +25,9 @@ use checks::Evidence;
 struct Evidence;
 #[cfg(not(feature = "lab"))]
 impl syscall::Observer<&mut User<'_>> for Evidence {}
-use crate::traps::ring;
+use crate::traps::{ring, xstate};
+#[cfg(feature = "lab")]
+mod contexts;
 use quartz_abi::{CapId, Kind, wire::Bootstrap};
 use quartz_core::{
     cap::References,
@@ -147,9 +149,10 @@ fn launch<'a>(
         // Synthetic Ring 3 program. Read the typed SELF_WAIT handle from
         // bootstrap +32, attempt stop and device control, then exit 42.
         let sample = [
-            0x48, 0x8b, 0x5f, 0x20, 0x48, 0x89, 0xdf, 0xb8, 27, 0, 0, 0, 0x0f, 0x05, 0x48, 0x89,
-            0xdf, 0xb8, 30, 0, 0, 0, 0x0f, 0x05, 0xbf, 42, 0, 0, 0, 0xb8, 19, 0, 0, 0, 0x0f, 0x05,
-            0x0f, 0x0b,
+            // Clear TLS and argument before the single-word TaskStop.
+            0x31, 0xf6, 0x31, 0xd2, 0x48, 0x8b, 0x5f, 0x20, 0x48, 0x89, 0xdf, 0xb8, 27, 0, 0, 0,
+            0x0f, 0x05, 0x48, 0x89, 0xdf, 0xb8, 30, 0, 0, 0, 0x0f, 0x05, 0xbf, 42, 0, 0, 0, 0xb8,
+            19, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
         ];
         kernel.parent.rdx = 4;
         boot.handles[boot.count as usize] = syscall::sample_code(caps, b, &sample)?.raw();
@@ -234,6 +237,13 @@ impl<'a> Kernel<'a, '_, '_> {
         let (mut parked, mut resumed, mut traps) = (0, 0, 0);
         let mut pass = 0;
         let parent = trace.subject();
+        let mut parent_state = xstate::State::new(b)?;
+        let mut child_state = xstate::State::new(b)?;
+        #[cfg(feature = "lab")]
+        if handoff::fault() < 19 {
+            // M2 explicitly verifies the no-vector child policy (#NM).
+            child_state.trap_vectors();
+        }
         loop {
             if let Run::BlockedOnChild {
                 frame,
@@ -253,7 +263,7 @@ impl<'a> Kernel<'a, '_, '_> {
                     let vm = &caps.store_mut().vm;
                     vm.platform()
                         .switch(CHILD)
-                        .and_then(|_| entry::enter(vm, CHILD, frame))
+                        .and_then(|_| entry::enter(vm, CHILD, frame, &mut child_state))
                         .and_then(|address| {
                             if frame.vector != ring::SYSCALL {
                                 if frame.cs & 3 != 3 {
@@ -266,7 +276,7 @@ impl<'a> Kernel<'a, '_, '_> {
                                     error: frame.error,
                                 }));
                             }
-                            match task.syscall(caps, frame.rax, frame.rdi) {
+                            match task.syscall(caps, frame.rax, frame.args()) {
                                 Ok(death) => Ok(Some(death)),
                                 Err(status) => {
                                     trace.failure(
@@ -310,7 +320,7 @@ impl<'a> Kernel<'a, '_, '_> {
             if pass >= 192 {
                 return Err(Error::Quota);
             }
-            entry::enter(&caps.store_mut().vm, LAB, f)?;
+            entry::enter(&caps.store_mut().vm, LAB, f, &mut parent_state)?;
             if f.vector != ring::SYSCALL {
                 return Err(Error::Invalid);
             }
@@ -318,19 +328,20 @@ impl<'a> Kernel<'a, '_, '_> {
             let handshake = pass == 0 || handoff::stage() < 6;
             #[cfg(not(feature = "lab"))]
             let handshake = false;
+            if f.rax == quartz_abi::Syscall::ThreadExit as u64 && f.args()[1..] != [0; 5] {
+                trace.failure(parent, f.rax, Error::Invalid, crate::timer::trace_tick());
+                reply(f, Error::Invalid as u64, [0; 4]);
+                pass += 1;
+                continue;
+            }
             if !handshake && f.rax != quartz_abi::Syscall::ThreadExit as u64 {
-                let result = calls.handle(
-                    caps,
-                    b,
-                    f.rax,
-                    [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9],
-                    task,
-                );
+                let result = calls.handle(caps, b, f.rax, f.args(), task);
                 if let Ok(reason) = Error::try_from(result.status) {
                     trace.failure(parent, f.rax, reason, crate::timer::trace_tick());
                 }
                 reply(f, result.status, result.words);
                 if let Some(start) = task.start.take() {
+                    child_state.reset();
                     let rights = start.rights;
                     let mut frame = ring::Frame::new(start.entry, TOP, BOOT, TLS);
                     frame.rdx = start.argument;
@@ -395,7 +406,7 @@ impl<'a> Kernel<'a, '_, '_> {
                         3 => bad.ss = 16,
                         _ => bad.flags |= 0x3000,
                     }
-                    return match entry::enter(&caps.store_mut().vm, LAB, bad) {
+                    return match entry::enter(&caps.store_mut().vm, LAB, bad, &mut parent_state) {
                         Err(Error::Invalid) => Err(Error::Cancelled),
                         _ => Err(Error::Denied),
                     };
@@ -428,6 +439,16 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
         let build = serial::build_id().ok_or("trace build id")?;
         let mut trace = Trace::new(build, 0);
         let baseline = pool.remaining();
+        if matches!(handoff::fault(), 19..=22) {
+            let b = boot_budget(INIT_SLOTS)?;
+            {
+                let mut user = setup.bind(pool, &b).map_err(|_| "context tables")?;
+                contexts::prove(&mut user, pool, &b).map_err(|_| "context isolation")?;
+            }
+            if b.used() != Cost::default() || pool.remaining() != baseline {
+                return Err("context leak");
+            }
+        }
         let failures = if handoff::stage() >= 5 { 5 } else { 0 };
         for case in 0..=failures + 1 {
             let slots = if case == 0 { 1 } else { INIT_SLOTS };

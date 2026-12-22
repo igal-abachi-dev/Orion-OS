@@ -84,3 +84,17 @@ fn user_e4_trace_extensions_are_distinct() {
     }
     assert_eq!(d.count(None, Error::Invalid), 0);
 }
+
+#[test]
+fn user_e10_sparse_reason_is_distinct_and_saturates() {
+    let mut d = Diagnostics::<1>::new(1, 0);
+    let id = d.subject();
+    d.counts[28][9] = u32::MAX;
+    d.failure(id, Syscall::TaskWait as u64, Error::NotReady, 4);
+    assert_eq!(d.count(Some(Syscall::TaskWait), Error::NotReady), u32::MAX);
+    assert_eq!(d.count(Some(Syscall::TaskWait), Error::Busy), 0);
+    assert_eq!(
+        Record::decode(&d.records().next().unwrap()).unwrap().reason,
+        Error::NotReady
+    );
+}

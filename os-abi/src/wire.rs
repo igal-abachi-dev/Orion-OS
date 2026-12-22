@@ -210,7 +210,10 @@ impl SysResult {
         let header = Header::check::<Self>(b)?;
         let status = get(b, 16);
         if status != 0 {
-            Error::try_from(status)?;
+            // Register-only extensions do not change the v0 wire format.
+            if status > 9 {
+                return Err(Error::Invalid);
+            }
             zero(&b[24..])?;
         }
         Ok(Self {

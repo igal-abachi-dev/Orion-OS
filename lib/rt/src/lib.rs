@@ -3,6 +3,29 @@
 use core::alloc::Layout;
 use quartz_abi::wire::Bootstrap;
 
+/// A future error must reach the caller without truncation or an implicit retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallError {
+    Known(quartz_abi::Error),
+    Other(u64),
+}
+impl From<quartz_abi::Error> for CallError {
+    fn from(error: quartz_abi::Error) -> Self {
+        Self::Known(error)
+    }
+}
+impl CallError {
+    pub fn status(word: u64) -> Result<(), Self> {
+        if word == 0 {
+            return Ok(());
+        }
+        Err(match quartz_abi::Error::try_from(word) {
+            Ok(e) => Self::Known(e),
+            Err(_) => Self::Other(word),
+        })
+    }
+}
+
 pub struct Heap<'a> {
     free: &'a mut [u8],
 }
@@ -158,7 +181,7 @@ pub fn finish() -> ! {
     // SAFETY: First syscall returned. Issue a terminal request using the
     // observed selector, with no pointers or shared Rust references.
     unsafe {
-        core::arch::asm!("xor edi,edi","mov di,cs","syscall","ud2",in("rax")Syscall::ThreadExit as u64,options(noreturn));
+        core::arch::asm!("xor edi,edi","mov di,cs","syscall","ud2",in("rax")Syscall::ThreadExit as u64,in("rsi")0u64,in("rdx")0u64,in("r10")0u64,in("r8")0u64,in("r9")0u64,options(noreturn));
     }
 }
 
@@ -267,5 +290,17 @@ fn user_e4_runtime_recognizes_both_startup_layouts() {
         assert_eq!(record.handles[0], id.map_or(0, quartz_abi::CapId::raw));
         bytes[16] = 3;
         assert!(initial_record(&bytes).is_err());
+    }
+}
+
+#[test]
+fn user_e10_unknown_register_status_is_lossless() {
+    assert_eq!(CallError::status(0), Ok(()));
+    assert_eq!(
+        CallError::status(4),
+        Err(CallError::Known(quartz_abi::Error::Busy))
+    );
+    for code in [10, 17, 1 << 63, u64::MAX] {
+        assert_eq!(CallError::status(code), Err(CallError::Other(code)));
     }
 }

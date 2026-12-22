@@ -20,8 +20,8 @@ fn child(mut thread: Thread, _mode: u64) -> ! {
     #[cfg(feature = "lab")]
     {
         let grant = thread.boot.handles[0];
-        if calls::stop(grant) != Err(Error::Denied)
-            || calls::device_check(grant) != Err(Error::Denied)
+        if calls::stop(grant) != Err(Error::Denied.into())
+            || calls::device_check(grant) != Err(Error::Denied.into())
         {
             abort()
         }

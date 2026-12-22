@@ -2,6 +2,7 @@
 pub(crate) mod entry;
 mod frame;
 pub mod ring;
+pub(crate) mod xstate;
 use super::{halt, serial};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -108,6 +109,11 @@ pub unsafe fn install() {
                     _ => 0,
                 },
             );
+            #[cfg(feature = "lab")]
+            if i == 3 && matches!(crate::handoff::fault(), 19..=22) {
+                // Only the isolated context test may issue INT3 from CPL3.
+                IDT[vector] |= 3 << 45;
+            }
         }
     }
     // SAFETY: The tables built above contain valid 64-bit descriptors and

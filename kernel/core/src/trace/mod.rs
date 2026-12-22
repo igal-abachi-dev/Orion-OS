@@ -26,8 +26,22 @@ fn bucket(op: Option<Syscall>) -> usize {
     }
 }
 
+fn reason_index(reason: Error) -> usize {
+    match reason {
+        Error::Denied => 0,
+        Error::Stale => 1,
+        Error::Invalid => 2,
+        Error::Busy => 3,
+        Error::Quota => 4,
+        Error::Timeout => 5,
+        Error::Cancelled => 6,
+        Error::PeerGone => 7,
+        Error::Unsupported => 8,
+        Error::NotReady => 9,
+    }
+}
 pub struct Diagnostics<const N: usize> {
-    counts: [[u32; 9]; 36],
+    counts: [[u32; 10]; 36],
     next: u64,
     #[cfg(any(test, feature = "lab"))]
     build: u64,
@@ -45,7 +59,7 @@ pub struct Diagnostics<const N: usize> {
 impl<const N: usize> Diagnostics<N> {
     pub const fn new(_build: u64, _cpu: u16) -> Self {
         Self {
-            counts: [[0; 9]; 36],
+            counts: [[0; 10]; 36],
             next: 1,
             #[cfg(any(test, feature = "lab"))]
             build: _build,
@@ -69,11 +83,11 @@ impl<const N: usize> Diagnostics<N> {
         Subject(id)
     }
     pub fn count(&self, op: Option<Syscall>, reason: Error) -> u32 {
-        self.counts[bucket(op)][reason as usize - 1]
+        self.counts[bucket(op)][reason_index(reason)]
     }
     pub fn failure(&mut self, _subject: Subject, raw_op: u64, reason: Error, _tick: u64) {
         let op = Syscall::try_from(raw_op).ok();
-        let c = &mut self.counts[bucket(op)][reason as usize - 1];
+        let c = &mut self.counts[bucket(op)][reason_index(reason)];
         *c = c.saturating_add(1);
         #[cfg(any(test, feature = "lab"))]
         self.push(Record {

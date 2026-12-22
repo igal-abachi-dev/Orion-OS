@@ -38,6 +38,43 @@ returns Unsupported before any handler runs. No startup grants change.
 | 79 | `VcpuWriteState` | Virtualization |
 | 80 | `VcpuInjectInterrupt` | Virtualization |
 | 81 | `IpcReplyRecv` | One-shot reply followed by a bounded receive |
+| 84 | `ObjectQuery` | Authorized handle metadata |
+| 85–86 | `WaitSetCreate`, `WaitSetControl` | Reusable wait registration |
+| 87 | `ThreadYield` | Voluntary scheduling point |
+| 88–90 | `PagerCreate`, `VmoCreatePaged`, `PagerSupply` | File pager |
+| 91 | `VmoRestrict` | Irreversible restrictions |
+
+## Pre-scheduler validation (USER-E10)
+
+In the prototype register ABI every unused input must be zero. This
+tightens earlier handlers that ignored nonzero words. Implemented calls
+return Invalid before authority lookup and leave outputs clear. Absent
+handlers return Unsupported regardless of arguments. The lab-only first
+ClockRead selector probe is an entry test and provides no clock service.
+
+Status 16 (NotReady) is for new retryable register operations.
+Existing v0 TaskWait keeps Busy, and the v0 SysResult wire record still
+accepts only 0–9. Runtime calls now return CallError with Known(Error)
+or Other(raw) for an unrecognized nonzero u64. Neither implies retry.
+
+| Operation | Required local authority |
+| --- | --- |
+| CapClose / CapDerive / CapRevoke | Live local handle / DERIVE plus requested subset / REVOKE |
+| VmoCreate / VmoSeal | Bound budget MANAGE / CodeFactory MANAGE and source rights listed below |
+| VmMap / VmProtect / VmUnmap | MAP on both objects, authorized access for map or protect, exact original extent for protect or unmap |
+| ProcCreate / ProcCreateEmpty | Manager MANAGE and bound budget MANAGE |
+| ProcLoad | Process MANAGE and same-budget source VMOs with MAP and requested rights |
+| ThreadCreate / ThreadStart | Process MANAGE / thread MANAGE |
+| TaskStop / TaskWait / FaultReply | MANAGE / WAIT plus MANAGE to obtain a fault token / single-use CALL |
+| ThreadExit / DebugLog | Calling thread only / explicit WRITE in lab-log only |
+
+Ordinary callers cannot request executable creation. The trusted initial
+image loader and manager-authorized archive construction seal private
+staging objects after removing the write mapping. Archive slices are
+bounded but do not establish signature provenance. Retire operation 16
+when callers migrate to verified images. New untrusted data requires
+explicit factory authority to become code. Recheck sealing on both map
+and protect, independent of the handle ceiling.
 
 ### M3 proposal pending ABI review
 

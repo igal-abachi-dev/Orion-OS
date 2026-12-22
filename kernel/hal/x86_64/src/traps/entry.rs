@@ -9,7 +9,12 @@ use quartz_core::{
     syscall::Platform,
 };
 
-pub(crate) fn enter(vm: &Memory<'_, '_>, space: Space, f: &mut ring::Frame) -> Result<u64, Error> {
+pub(crate) fn enter(
+    vm: &Memory<'_, '_>,
+    space: Space,
+    f: &mut ring::Frame,
+    state: &mut super::xstate::State<'_>,
+) -> Result<u64, Error> {
     if !f.valid() {
         return Err(Error::Invalid);
     }
@@ -29,7 +34,7 @@ pub(crate) fn enter(vm: &Memory<'_, '_>, space: Space, f: &mut ring::Frame) -> R
     // IF/AC clear, checked root and effective leaves, exclusive VM, no live
     // user references. Capture CR2 before another user instruction can run.
     unsafe {
-        f.enter()?;
+        state.enter(f)?;
         if f.vector == 14 {
             let address: u64;
             asm!("mov {},cr2",out(reg)address,options(nostack));

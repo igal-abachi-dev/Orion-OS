@@ -1,9 +1,11 @@
 //! User ABI v0 veneers. Syscall inputs are never kernel pointers.
 #[cfg(feature = "lab")]
 use super::Bootstrap;
-use super::abort;
-use quartz_abi::{Error, Rights as R, Syscall as Op};
-type Reply = Result<u64, Error>;
+use super::{CallError, abort};
+#[cfg(feature = "lab")]
+use quartz_abi::Error;
+use quartz_abi::{Rights as R, Syscall as Op};
+type Reply = Result<u64, CallError>;
 pub fn exit(code: u64) -> ! {
     let _ = call(Op::ThreadExit as u64, [code, 0, 0, 0, 0, 0]);
     abort()
@@ -36,7 +38,7 @@ pub fn start(thread: u64) -> Reply {
 fn call(op: u64, args: [u64; 6]) -> Reply {
     words(op, args).map(|v| v[0])
 }
-pub fn wait(task: u64) -> Result<[u64; 4], Error> {
+pub fn wait(task: u64) -> Result<[u64; 4], CallError> {
     words(Op::TaskWait as u64, [task, 0, 0, 0, 0, 0])
 }
 pub fn stop(task: u64) -> Reply {
@@ -48,18 +50,15 @@ pub fn terminate(reply: u64) -> Reply {
         [reply, quartz_abi::task::TERMINATE, 0, 0, 0, 0],
     )
 }
-fn words(op: u64, [mut a, mut b, mut c, mut d, e, f]: [u64; 6]) -> Result<[u64; 4], Error> {
+fn words(op: u64, [mut a, mut b, mut c, mut d, e, f]: [u64; 6]) -> Result<[u64; 4], CallError> {
     let status: u64;
     // SAFETY: Internal veneers restrict VM operations to the reserved mapping
     // arena, away from the program, heap, TLS and stack. Registers match ABI v0.
     unsafe {
         core::arch::asm!("syscall",inout("rax")op=>status,inout("rdi")a,inout("rsi")b,inout("rdx")c,inout("r10")d,inout("r8")e=>_,inout("r9")f=>_,out("rcx")_,out("r11")_);
     }
-    if status == 0 {
-        Ok([a, b, c, d])
-    } else {
-        Err(Error::try_from(status).unwrap_or_else(|_| abort()))
-    }
+    CallError::status(status)?;
+    Ok([a, b, c, d])
 }
 pub fn log(handle: u64, bytes: &[u8]) -> Reply {
     call(
@@ -84,17 +83,25 @@ pub fn create(budget: u64, bytes: u64) -> Reply {
 }
 /// Fail closed on any unexpected status before signalling completion.
 #[cfg(feature = "lab")]
-pub fn check(boot: &Bootstrap, scenario: u64) -> Result<(), Error> {
+pub fn check(boot: &Bootstrap, scenario: u64) -> Result<(), CallError> {
     let [b, s, debug, ..] = boot.handles;
-    fn expect(r: Reply, e: Error) -> Result<(), Error> {
-        if r == Err(e) {
+    fn expect(r: Reply, e: Error) -> Result<(), CallError> {
+        if r == Err(e.into()) {
             Ok(())
         } else {
-            Err(Error::Invalid)
+            Err(Error::Invalid.into())
         }
     }
     expect(call(u64::MAX, [0; 6]), Error::Unsupported)?;
     expect(call(Op::VmoClone as u64, [0; 6]), Error::Unsupported)?;
+    expect(
+        call(Op::ThreadExit as u64, [0, 0, 0, 0, 0, 1]),
+        Error::Invalid,
+    )?;
+    expect(
+        call(Op::CapClose as u64, [b, 1, 0, 0, 0, 0]),
+        Error::Invalid,
+    )?;
     expect(create(s, 4096), Error::Denied)?;
     expect(create(b, 1), Error::Invalid)?;
     expect(log(b, b"denied"), Error::Denied)?;
@@ -110,7 +117,7 @@ pub fn check(boot: &Bootstrap, scenario: u64) -> Result<(), Error> {
         log(debug, b"init alive")?;
         expect(log(debug, b"again"), Error::Quota)?;
     } else if count != 2 || (scenario == 0 && debug != 0) {
-        return Err(Error::Denied);
+        return Err(Error::Denied.into());
     }
     let obj = create(b, 4096)?;
     let weak = derive(obj, R::MAP | R::READ)?;
