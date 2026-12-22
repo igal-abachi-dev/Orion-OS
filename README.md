@@ -273,3 +273,32 @@ It is a *good idea* for these reasons:
 
 its a serious research / high-assurance systems effort.
 Quartz is one of the more thoughtfully designed capability microkernels currently being written in Rust. The surrounding Orion-OS vision (especially the agent model) is interesting and well-motivated. The code and process quality are high for the stage.
+
+
+
+---
+
+os security for modern attacks:
+most rely on ambient authority, shared address spaces, weak process isolation, and large privileged surfaces. 
+Orion/Quartz design deliberately removes most of those.
+
+| Technique | Quartz / Orion design effect |
+| --- | --- |
+| DLL side-load into signed Chrome | Process only gets the capabilities it is given. No ambient “load any DLL from my dir” unless you explicitly grant MAP+EXECUTE on attacker-controlled memory. |
+| Indirect syscalls / Hell’s Gate  | Syscalls are capability-checked. There is no large compatible NT API surface to hide behind. “Indirect” only helps if the kernel already grants the right. |
+| Sleep obfuscation + encrypt image | Possible inside a process, but the process still cannot read other processes or escalate. W^X + planned CET/shadow stacks raise the bar. |
+| In-process PE map + execute | Requires MAP + EXECUTE rights on a VMO that was allowed to become executable. Your VmoSeal + CodeFactory path is the right place to enforce this. |
+| LSASS / SAM memory scrape | No ambient OpenProcess/ReadProcessMemory. Credential material should live in a tightly capability-scoped Vault domain (you already list an offline keystore). |
+| BOF / CLR in-process loaders |  Same as PE elf map: needs execute rights. WASM path is far preferable and already in the plan. |
+| Process / network recon |  Recon is limited to what capabilities the process holds. Network is mediated by net-gateway. |
+
+those attacks largely defeated by construction if the capability system, VM mapping, and rights checks are correct.
+
+Current strengths (from the code + docs)
+Capability system with CapId + generation + explicit Rights (READ/WRITE/EXECUTE/GRANT/REVOKE/MAP/…).
+CapDerive and CapRevoke exist; rights are checked on use, not just on creation.
+VmoSeal + CodeFactory path for turning data into executable code — this is the critical control point against the PE/BOF/CLR/ELF loaders.
+Explicit W^X intent, IOMMU mention, no global namespaces, Ring-3 drivers, network gateway isolation, offline Vault.
+Frozen os-abi crate so Ring 0 and Ring 3 cannot drift.
+Mostly #![forbid(unsafe_code)] outside HAL.
+This is already closer to seL4 / Genode / Fuchsia / Qubes principles than to a monolithic kernel.
