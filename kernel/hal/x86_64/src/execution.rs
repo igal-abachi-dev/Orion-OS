@@ -479,7 +479,9 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
             let b = boot_budget(INIT_SLOTS)?;
             {
                 let mut user = setup.bind(pool, &b).map_err(|_| "scheduler tables")?;
-                schedule::prove(&mut user, pool, &b).inspect_err(|e| serial::line(format_args!("[QZ:SCHED-ERR] {e:?}"))).map_err(|_| "preemption")?;
+                schedule::prove(&mut user, pool, &b)
+                    .inspect_err(|e| serial::line(format_args!("[QZ:SCHED-ERR] {e:?}")))
+                    .map_err(|_| "preemption")?;
             }
             if b.used() != Cost::default() || pool.remaining() != baseline {
                 return Err("scheduler leak");

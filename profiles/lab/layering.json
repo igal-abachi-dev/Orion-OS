@@ -1,5 +1,5 @@
 {
-  "_comment": "Every workspace member must be classified here (LAB-A3). Classes: safe-leaf, audited-unsafe, host.",
+  "_comment": "Every workspace member must be classified here (LAB-A3). Classes: safe-leaf, audited-unsafe, host. allowed_external is for Ring 3 crates. A crate linked into the kernel needs its own ring0_external entry; quartz-core and quartz-abi can never have one (enforced in xtask/src/layering.rs).",
   "crates": {
     "orion-elf": "safe-leaf",
     "orion-rt": "audited-unsafe",
@@ -11,5 +11,6 @@
     "quartz-core": "safe-leaf",
     "xtask": "host"
   },
-  "allowed_external": ["sha2"]
+  "allowed_external": [],
+  "ring0_external": { "quartz-boot": ["sha2"] }
 }

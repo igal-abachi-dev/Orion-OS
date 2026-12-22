@@ -6,8 +6,7 @@
 
 - Prefer the dedicated Read/Edit/Grep/Glob tools over shell. Use the `implement-card` skill to start any backlog card.
 - Windows 11 with PowerShell and Git Bash. A very long single Bash command can be rejected: write big files with Write.
-- Run `cargo fmt --all` before `cargo xtask ci`; `ci` enforces `fmt --check` and `clippy -D warnings` for the host only.
-  For guest code also run the guest Clippy commands in AGENTS.md.
+- Run `cargo fmt --all` before `cargo xtask ci`; `ci` enforces `fmt --check` and `clippy -D warnings` for host and guest code.
 - Git is the owner's: never commit, push or rewrite history. If the owner explicitly asks for a commit, end the message with a
   `Co-Authored-By:` line naming the model in use.
 - Stop only processes you started (QEMU children are reaped by `xtask`; do not kill others).

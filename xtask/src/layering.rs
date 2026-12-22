@@ -7,12 +7,18 @@
 //! * `audited-unsafe`: `#![no_std]`; each `unsafe` block needs a `SAFETY:` comment.
 //!   Counted and listed separately so reviewers see the whole unsafe surface.
 //! * `host`: ordinary `std` tooling such as this crate.
+//!
+//! External crates are further restricted for Ring 0: see [`kernel_dependencies`].
 
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// These crates take no external dependency, directly or through another crate.
+/// Deliberately not configurable in the policy file.
+const ZERO_EXTERNAL: [&str; 2] = ["quartz-abi", "quartz-core"];
 
 /// A crate's layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +69,10 @@ pub struct CrateInfo {
 pub struct Policy {
     /// Package name to layer.
     pub classes: BTreeMap<String, Class>,
-    /// External crates allowed below the host layer.
+    /// External crates allowed in Ring 3 crates.
     pub allowed_external: Vec<String>,
+    /// Per-crate exceptions for crates linked into the kernel.
+    pub ring0_external: BTreeMap<String, Vec<String>>,
 }
 
 /// Parse `profiles/lab/layering.json`.
@@ -90,6 +98,19 @@ pub fn parse_policy(text: &str) -> Result<Policy, String> {
                 .ok_or("allowed_external entries must be strings")?
                 .to_string(),
         );
+    }
+    for (name, list) in v["ring0_external"]
+        .as_object()
+        .ok_or("layering policy: missing `ring0_external`")?
+    {
+        let externals = list
+            .as_array()
+            .ok_or("ring0_external values must be arrays")?
+            .iter()
+            .map(|e| e.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("ring0_external entries must be strings")?;
+        p.ring0_external.insert(name.clone(), externals);
     }
     Ok(p)
 }
@@ -321,7 +342,13 @@ pub fn check_crate(c: &CrateInfo, all: &[CrateInfo], policy: &Policy, report: &m
                     Class::SafeLeaf => o.class == Class::SafeLeaf,
                     _ => o.class != Class::Host,
                 },
-                None => policy.allowed_external.contains(&d.name),
+                None => {
+                    policy.allowed_external.contains(&d.name)
+                        || policy
+                            .ring0_external
+                            .get(name)
+                            .is_some_and(|l| l.contains(&d.name))
+                }
             };
             if !ok {
                 let target = d
@@ -459,6 +486,65 @@ fn user_dependencies(root: &Path, crates: &[CrateInfo]) -> Vec<String> {
     }
     errors
 }
+// Walk every declared edge (normal, build, dev, optional and target-only) from
+// `start`, calling `found` with each external dependency and the crate naming it.
+fn external_closure<'a>(
+    start: Vec<&'a CrateInfo>,
+    crates: &'a [CrateInfo],
+    mut found: impl FnMut(&'a CrateInfo, &'a Dep),
+) {
+    let mut pending = start;
+    let mut visited = std::collections::BTreeSet::new();
+    while let Some(c) = pending.pop() {
+        if !visited.insert(&c.name) {
+            continue;
+        }
+        for dep in &c.deps {
+            match crates.iter().find(|n| n.name == dep.name) {
+                Some(next) => pending.push(next),
+                None => found(c, dep),
+            }
+        }
+    }
+}
+
+/// Ring 0 dependency rules. Everything under `kernel/`, and everything it links,
+/// may use an external crate only through a named `ring0_external` exception.
+/// `quartz-core` and `quartz-abi` may use none at all. Ring 3 crates are covered
+/// by `allowed_external` alone.
+pub fn kernel_dependencies(root: &Path, crates: &[CrateInfo], policy: &Policy) -> Vec<String> {
+    let mut errors = Vec::new();
+    let kernel = root.join("kernel");
+    for c in crates
+        .iter()
+        .filter(|c| ZERO_EXTERNAL.contains(&c.name.as_str()))
+    {
+        external_closure(vec![c], crates, |via, dep| {
+            errors.push(format!(
+                "{}: must have no external dependency, found `{}` via {}",
+                c.name, dep.name, via.name
+            ));
+        });
+    }
+    let linked = crates
+        .iter()
+        .filter(|c| c.dir.starts_with(&kernel) || ZERO_EXTERNAL.contains(&c.name.as_str()))
+        .collect();
+    external_closure(linked, crates, |via, dep| {
+        let excused = policy
+            .ring0_external
+            .get(&via.name)
+            .is_some_and(|l| l.contains(&dep.name));
+        if !excused && !ZERO_EXTERNAL.contains(&via.name.as_str()) {
+            errors.push(format!(
+                "{}: external dependency `{}` would be linked into the kernel",
+                via.name, dep.name
+            ));
+        }
+    });
+    errors
+}
+
 /// Run the check for the real workspace, including unclassified members.
 pub fn check_workspace(root: &Path) -> Result<LayerReport, String> {
     let text = fs::read_to_string(root.join("profiles/lab/layering.json"))
@@ -469,6 +555,9 @@ pub fn check_workspace(root: &Path) -> Result<LayerReport, String> {
     report
         .violations
         .extend(user_dependencies(&workspace, &crates));
+    report
+        .violations
+        .extend(kernel_dependencies(&workspace, &crates, &policy));
     for u in unclassified {
         report.violations.push(format!(
             "{u}: workspace member is not classified in profiles/lab/layering.json"
@@ -516,6 +605,7 @@ mod tests {
         Policy {
             classes: BTreeMap::new(),
             allowed_external: vec!["bitflags".into()],
+            ring0_external: BTreeMap::new(),
         }
     }
 
@@ -673,6 +763,52 @@ mod tests {
             "{:?}",
             r.violations
         );
+    }
+
+    #[test]
+    fn lab_a3_core_and_abi_never_take_external_crates() {
+        let root = Path::new("workspace");
+        let mut p = policy();
+        p.ring0_external
+            .insert("quartz-core".into(), vec!["bitflags".into()]);
+        p.ring0_external
+            .insert("helper".into(), vec!["bitflags".into()]);
+        let (_a, mut core) = fixture("quartz-core", Class::SafeLeaf, GOOD_LEAF, &["bitflags"]);
+        core.dir = root.join("kernel/core");
+        // Neither the allow list nor an exception in the policy file can excuse it.
+        assert!(
+            kernel_dependencies(root, &[core.clone()], &p)
+                .iter()
+                .any(|v| v.contains("quartz-core") && v.contains("bitflags"))
+        );
+        // Nor can it arrive through another crate.
+        let (_b, mut abi) = fixture("quartz-abi", Class::SafeLeaf, GOOD_LEAF, &["helper"]);
+        abi.dir = root.join("os-abi");
+        let (_c, helper) = fixture("helper", Class::SafeLeaf, GOOD_LEAF, &["bitflags"]);
+        assert!(
+            kernel_dependencies(root, &[abi, helper], &p)
+                .iter()
+                .any(|v| v.contains("quartz-abi") && v.contains("via helper"))
+        );
+    }
+
+    #[test]
+    fn lab_a3_kernel_linked_crates_need_a_named_exception() {
+        let root = Path::new("workspace");
+        let mut p = policy(); // `bitflags` is allowed in Ring 3.
+        let (_a, mut image) = fixture("image", Class::AuditedUnsafe, GOOD_LEAF, &["shared"]);
+        image.dir = root.join("kernel/image");
+        let (_b, mut shared) = fixture("shared", Class::SafeLeaf, GOOD_LEAF, &["bitflags"]);
+        shared.dir = root.join("lib/shared");
+        let (_c, mut app) = fixture("app", Class::AuditedUnsafe, GOOD_LEAF, &["bitflags"]);
+        app.dir = root.join("user/app");
+        let crates = [image, shared, app];
+        let errors = kernel_dependencies(root, &crates, &p);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("shared") && errors[0].contains("bitflags"));
+        p.ring0_external
+            .insert("shared".into(), vec!["bitflags".into()]);
+        assert!(kernel_dependencies(root, &crates, &p).is_empty());
     }
 
     #[test]

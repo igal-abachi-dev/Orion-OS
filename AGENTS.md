@@ -5,17 +5,11 @@ next, real hardware last. `plan.md` is the design, `backlog.md` is the work (one
 `main-blueprint.md` is the long form, `docs/decisions/` holds the ADRs. `more-ideas/**` holds read-only reference prototypes
 (os1–os4): study behaviour, never copy code, never add them to the workspace.
 
-## Current state
+## Project status
 
-- **M0–M2 are done.** Quartz boots on Q35 through Limine, validates the handoff, sets up traps, IST stacks, timer, KASLR and
-  CPU mitigations, then runs `init` and one fault-contained child in Ring 3 under capabilities, budgets and W^X.
-- **Now: pre-M3 hardening** (`USER-E*`, `USER-F*`). Remaining: E2 (in progress) → E3 → E4 → E5 → F11 → E8.
-- **M3 (scheduler and IPC) stays paused** until the owner explicitly resumes it, even after E8.
-- **Still lab-sized:** one CPU, one parent plus one child, fixed handle and object limits, no scheduler, IPC, drivers or
-  filesystem yet. QEMU only; nothing has run on physical hardware.
-- RIG-B2 (Secure Boot VM) and RIG-B3 (TPM) are **Blocked** on missing host tools (`virt-fw-vars`, `sbsign`/`osslsigncode`,
-  `swtpm`).
-- The backlog is authoritative: read its [M2 → M3 handoff](backlog.md#pre-m3) and card statuses before trusting this summary.
+Not recorded here, so it cannot go stale. `backlog.md` is the only record of card status, milestone progress and the owner's
+scope limits: before picking work, read the latest checkpoint under its [M2 → M3 handoff](backlog.md#pre-m3) and the card's own
+**Status** line. Do not copy status into this file.
 
 ## Commands (always from the repo root, always `--locked`)
 
@@ -24,7 +18,7 @@ next, real hardware last. `plan.md` is the design, `backlog.md` is the work (one
 | Environment check | `cargo xtask doctor` |
 | One card's host test | `cargo xtask test-host --case <ID>` |
 | One card's QEMU test | `cargo xtask test-boot --arch x86_64\|aarch64\|all --case <ID>` |
-| Whole host job | `cargo xtask ci` (`--skip-repro` to skip the double build) |
+| Whole local gate, host and guest | `cargo xtask ci` (`--skip-repro` to skip the double build) |
 | List cases | `cargo xtask cases` |
 | Layering / unsafe inventory | `cargo xtask layering` |
 | Build the live image | `cargo xtask image --arch x86_64 --profile live` |
@@ -35,16 +29,10 @@ next, real hardware last. `plan.md` is the design, `backlog.md` is the work (one
 
 Exit codes: 0 ok, 1 failed, 2 usage, 3 unknown case, 4 empty selection, **5 blocked**, 6 manifest. Blocked is not a pass.
 
-**`cargo xtask ci` does not check guest code.** It builds for the Windows host, where `quartz-x86` compiles to nothing and
-`quartz-image` needs feature `bare`. Until CI gains guest steps, any card touching `kernel/`, `lib/rt` or `user/` must also pass:
-
-```
-cargo clippy --locked --target x86_64-unknown-none --target-dir target/guest-clippy -p quartz-image --features bare -- -D warnings
-cargo clippy --locked --target x86_64-unknown-none --target-dir target/guest-clippy -p quartz-image --features bare,lab -- -D warnings
-cargo clippy --locked --target x86_64-unknown-none --target-dir target/guest-clippy -p quartz-image --features bare,lab-log -- -D warnings
-cargo clippy --locked --target x86_64-unknown-none --target-dir target/guest-clippy -p orion-init --features bare -- -D warnings
-cargo clippy --locked --target x86_64-unknown-none --target-dir target/guest-clippy -p orion-init --features bare,lab -- -D warnings
-```
+**`cargo xtask ci` covers guest code.** Besides the host checks it runs `clippy -D warnings` on the x86_64 guest crates
+(`bare`, `lab`, `lab-log`) and on every portable crate for AArch64, then builds and inspects the kernel and user images, because
+Clippy never assembles or links. The matrix is in `xtask/src/ci.rs`; its output goes to `target/guest*` and `target/user*`.
+It builds but does not boot: behaviour still needs the card's QEMU case. There is no AArch64 kernel yet.
 
 Boot cases build the real images (`target/guest*`, `target/user*`) and print serial markers: `[QZ:BOOT]`, `[QZ:RING3]`,
 `[QZ:USER]` mean progress; `[QZ:HALT]`, `[QZ:FAULT]`, `[QZ:PANIC]` mean failure. Run logs are in
@@ -64,6 +52,11 @@ Boot cases build the real images (`target/guest*`, `target/user*`) and print ser
    `// SAFETY:` comments and independent review. Keep the kernel portable: policy in `quartz-core`, x86 details in `quartz-x86`.
    Malformed user requests return typed errors and never panic the kernel. Drivers, network, storage, agent policy and UI
    are isolated user processes. No ambient rights, no silent ABI changes (`docs/decisions/abi-v0.md`).
+   **Dependencies:** `quartz-core` and `quartz-abi` take no crates.io dependency, ever, directly or through another crate.
+   Nothing new from crates.io is linked into the kernel; the one existing exception is `sha2` in `quartz-boot`. Third-party
+   crates (for example `tiny-skia`, `smoltcp`, `rustls`, `argon2`, `wasmi` at M7–M9) belong in Ring 3 only, under `user/` and
+   `lib/`, and are named in `allowed_external`. A `lib/` crate the kernel links (`orion-elf`) follows the kernel rule.
+   `cargo xtask layering` enforces this.
 5. **Never touch real media.** The SK hynix NVMe, Seagate SATA, removable readers and existing ESPs are off limits. QEMU runs use
    private vars copies, read-only code flash, `-nic none` by default and files created under `out/runs/`. Hardware reports
    (`hw-*.xml`/`.XML`) are git-ignored and must never enter a manifest, evidence or CI output.

@@ -24,7 +24,7 @@ Commands:
   secret-scan PATH             Fail if PATH holds private keys or credential-shaped strings.
   repro-check                  Build the host tool twice and compare the outputs.
   reference [--run]            Catalog (or run) the os1/os2 reference baseline; never a Quartz gate.
-  ci                           Run the locked host checks and write a job record.
+  ci                           Run the locked host and guest checks and write a job record.
 
 Examples:
   cargo xtask doctor

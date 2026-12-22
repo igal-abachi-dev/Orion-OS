@@ -120,7 +120,12 @@ pub(super) fn prove<'a>(
         let i = slice.id;
         let f = &mut frames[i];
         run(&vm, spaces[i], f, &mut states[i], slice)?;
-        serial::line(format_args!("[QZ:SLICE] task={i} vec={} flags={} progressed={}",f.vector,f.flags,f.rbx!=0));
+        serial::line(format_args!(
+            "[QZ:SLICE] task={i} vec={} flags={} progressed={}",
+            f.vector,
+            f.flags,
+            f.rbx != 0
+        ));
         let why = if f.vector == 48 {
             irq[i] += 1;
             if i == 1 && blocked == 0 && irq[i] >= 3 {

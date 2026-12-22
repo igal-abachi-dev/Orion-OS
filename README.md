@@ -67,6 +67,9 @@ with a modern desktop and installer , apps runs in wasm sandbox
 
 ---
 
+A kernel needs a whole machine: firmware, memory, a timer and a CPU it fully controls
+but for now it can be tested on a  small ubuntu-linux vm/windows pc and runs inside qemu
+
 
  Orion OS still uses Quartz, a mostly safe Rust capability microkernel, with drivers, storage, networking, graphics, and agents in isolated user-space processes. plan.md chooses among alternatives in the blueprint and specifies how the system should behave. backlog.md turns those choices into implementation tasks and adds some stricter release dependencies. 
  
@@ -314,7 +317,6 @@ check_seal enforces the invariant: sealed ⇒ no RW; unsealed ⇒ no RX.
 issue_code produces a clean READ | MAP | EXECUTE descendant under factory authority.
 The factory itself is non-delegatable and not given to init/children by default.
 
-
 repo core is zero dependency design
 zero-dependency core workspace, has immense value for security, auditability, and compile speed. 
 
@@ -340,3 +342,12 @@ Precharged allocation discipline (USER-E9, docs/decisions/core-storage.md): Sepa
 Code authority separation (USER-D9): Splitting VmoCreate from EXECUTE via CodeFactory + one-way VmoSeal (refusing if writable CPU or DMA aliases exist).
 Mutation/omission tests (USER-F5): Deliberately disabling individual guards (W^X, quota, generation, copy checks, CS/SS/flags) to prove the test suite actually catches regressions.
 Panic-site tracking (docs/decisions/panic-sites.txt + USER-F11): Auditing fail-stop sites against an expected inventory.
+
+
+
+a good kernel design with well-above-average code
+The core has no unsafe, and the unsafe HAL code is small and justified.
+Handles can't be reused after going stale, and revoking one really removes its mappings.
+W^X is enforced per physical frame, including DMA.
+Failure paths roll back cleanly and are tested. All kernel, ABI, boot, ELF and runtime host tests pass.
+The agent idea of narrow rights plus reviewed copy-on-write edits is your real differentiator

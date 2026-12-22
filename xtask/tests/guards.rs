@@ -151,7 +151,7 @@ fn user_f5_isolated_guard_omissions() {
         (
             "entry",
             "return_frame.rs",
-            "self.flags & !0x8d7 == 0",
+            "self.flags & !0xed7 == 0",
             "true",
         ),
     ];

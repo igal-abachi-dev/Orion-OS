@@ -1,7 +1,8 @@
-//! LAB-C4: the locked host checks that CI (and `cargo xtask ci`) enforce.
+//! LAB-C4: the locked host and guest checks that CI (and `cargo xtask ci`) enforce.
 
 use crate::exit::Exit;
 use crate::hashing::sha256_file;
+use crate::layering::{Class, Policy};
 use crate::{cases, repo, util};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -57,6 +58,105 @@ fn self_exit(root: &Path, args: &[&str]) -> Option<i32> {
         .ok()?
         .status
         .code()
+}
+
+const X86: &str = "x86_64-unknown-none";
+const ARM: &str = "aarch64-unknown-none-softfloat";
+
+/// x86 guest lints as (step, package, features). The host build compiles
+/// `quartz-x86` to nothing and skips the `bare` binaries, so only these see them.
+const X86_LINTS: [(&str, &str, &str); 5] = [
+    ("x86-kernel", "quartz-image", "bare"),
+    ("x86-lab", "quartz-image", "bare,lab"),
+    ("x86-lablog", "quartz-image", "bare,lab-log"),
+    ("x86-user", "orion-init", "bare"),
+    ("x86-usrlab", "orion-init", "bare,lab"),
+];
+/// Every other non-host workspace crate must also compile for AArch64.
+const X86_ONLY: [&str; 3] = ["quartz-x86", "quartz-image", "orion-init"];
+
+fn policy(root: &Path) -> Result<Policy, String> {
+    let text = std::fs::read_to_string(root.join("profiles/lab/layering.json"))
+        .map_err(|e| format!("cannot read layering.json: {e}"))?;
+    crate::layering::parse_policy(&text)
+}
+
+/// Portable packages, taken from the layering policy so new crates are included.
+fn arm_packages(root: &Path) -> Result<Vec<String>, String> {
+    Ok(policy(root)?
+        .classes
+        .into_iter()
+        .filter(|(name, class)| *class != Class::Host && !X86_ONLY.contains(&name.as_str()))
+        .map(|(name, _)| name)
+        .collect())
+}
+
+fn guest_clippy(root: &Path, name: &'static str, target: &str, select: &[&str]) -> Step {
+    let mut args = vec![
+        "clippy",
+        "--locked",
+        "--target",
+        target,
+        "--target-dir",
+        "target/guest-clippy",
+    ];
+    args.extend(select);
+    args.extend(["--", "-D", "warnings"]);
+    run(root, name, "cargo", &args)
+}
+
+/// Lint what the host build cannot see: x86 guest code, then portable crates on AArch64.
+fn guest_lints(root: &Path) -> Vec<Step> {
+    let mut steps: Vec<Step> = X86_LINTS
+        .iter()
+        .map(|(step, package, features)| {
+            let select = ["-p", package, "--features", features];
+            guest_clippy(root, step, X86, &select)
+        })
+        .collect();
+    match arm_packages(root) {
+        Ok(packages) => {
+            let mut select: Vec<&str> = packages.iter().flat_map(|p| ["-p", p]).collect();
+            steps.push(guest_clippy(root, "arm", ARM, &select));
+            select.extend(["--features", "quartz-core/lab-log,orion-rt/lab"]);
+            steps.push(guest_clippy(root, "arm-lab", ARM, &select));
+        }
+        Err(e) => steps.push(Step {
+            name: "arm",
+            ok: false,
+            detail: e,
+            secs: 0.0,
+        }),
+    }
+    steps
+}
+
+/// Clippy never assembles or links, so also build and inspect every guest image.
+fn guest_images(root: &Path) -> Step {
+    let t = Instant::now();
+    let build = || -> Result<(), String> {
+        for (lab, log) in [(false, false), (true, false), (true, true)] {
+            crate::image::build_kernel(root, lab, log)?;
+        }
+        for lab in [false, true] {
+            crate::image::live::programs(lab)?;
+        }
+        Ok(())
+    };
+    let result = build();
+    let detail = match &result {
+        Ok(()) => "3 kernel and 4 user images built and inspected".into(),
+        Err(e) => {
+            let tail: Vec<&str> = e.lines().rev().take(12).collect();
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        }
+    };
+    Step {
+        name: "x86-images",
+        ok: result.is_ok(),
+        detail,
+        secs: t.elapsed().as_secs_f64(),
+    }
 }
 
 /// Build the artifact twice into different directories and compare.
@@ -135,7 +235,7 @@ fn tool_line(prog: &str, args: &[&str]) -> String {
         .unwrap_or_else(|_| "unavailable".into())
 }
 
-/// Run the full host job and write its record. Returns the exit status.
+/// Run the full local job and write its record. Returns the exit status.
 pub fn run_job(root: &Path, skip_repro: bool) -> Exit {
     let seed: u64 = std::env::var("ORION_TEST_SEED")
         .ok()
@@ -178,6 +278,8 @@ pub fn run_job(root: &Path, skip_repro: bool) -> Exit {
             &["metadata", "--locked", "--no-deps", "--format-version", "1"],
         ),
     ];
+    steps.extend(guest_lints(root));
+    steps.push(guest_images(root));
     let t = Instant::now();
     let layering = crate::layering::check_workspace(root);
     steps.push(Step {
@@ -313,6 +415,46 @@ mod tests {
         );
         for needle in ["cargo xtask ci", "--locked", "secret-scan", "reference"] {
             assert!(wf.contains(needle), "workflow lacks `{needle}`");
+        }
+    }
+
+    #[test]
+    fn lab_c4_x86_lints_reach_every_guest_crate() {
+        let root = crate::repo::root();
+        let (_, crates, _) =
+            crate::layering::load_workspace(&root, &policy(&root).unwrap()).unwrap();
+        let mut reached = std::collections::BTreeSet::new();
+        let mut pending: Vec<&str> = X86_LINTS.iter().map(|l| l.1).collect();
+        while let Some(name) = pending.pop() {
+            if let Some(c) = crates.iter().find(|c| c.name == name)
+                && reached.insert(c.name.as_str())
+            {
+                pending.extend(c.deps.iter().map(|d| d.name.as_str()));
+            }
+        }
+        for c in crates.iter().filter(|c| c.class != Class::Host) {
+            assert!(
+                reached.contains(c.name.as_str()),
+                "{} is never linted for x86",
+                c.name
+            );
+        }
+    }
+
+    #[test]
+    fn lab_c4_arm_lints_cover_every_portable_crate() {
+        let got = arm_packages(&crate::repo::root()).unwrap();
+        for name in [
+            "orion-elf",
+            "orion-rt",
+            "quartz-abi",
+            "quartz-boot",
+            "quartz-core",
+        ] {
+            assert!(got.iter().any(|p| p == name), "{name} missing: {got:?}");
+        }
+        for name in X86_ONLY.iter().chain(&["xtask"]) {
+            assert!(!got.iter().any(|p| p == name), "{name} is not portable");
         }
     }
 

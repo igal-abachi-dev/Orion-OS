@@ -23,7 +23,7 @@ The host is `x86_64-pc-windows-msvc`. rustup installs missing targets on first u
 | `cargo xtask test-host --case ID` | Run a host case from `tests/cases.json`. |
 | `cargo xtask test-boot --arch x86_64\|aarch64\|all --case ID` | Run a QEMU case. |
 | `cargo xtask cases` | List cases. |
-| `cargo xtask ci [--skip-repro]` | The full locked host job CI runs. |
+| `cargo xtask ci [--skip-repro]` | The full locked job CI runs: host checks, guest lints and guest image builds. |
 | `cargo xtask repro-check` | Build twice and compare hashes. |
 | `cargo xtask secret-scan PATH` | Fail on credential-shaped content. |
 | `cargo xtask reference [--run]` | Baseline of the `more-ideas` examples (never a gate). |

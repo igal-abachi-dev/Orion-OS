@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   host:
-    # Locked host checks. QEMU is not required: boot cases run only where it is installed.
+    # Locked host checks, guest lints and guest image builds. QEMU is not required: nothing is booted here.
     strategy:
       fail-fast: false
       matrix:
@@ -14,11 +14,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Pinned toolchain (rust-toolchain.toml)
-        run: rustup show active-toolchain
+      - name: Pinned toolchain, components and guest targets (rust-toolchain.toml)
+        run: rustup toolchain install
       - name: Workspace metadata (locked)
         run: cargo metadata --locked --no-deps --format-version 1
-      - name: Locked host checks, fixtures and reproducibility
+      - name: Locked host and guest checks, fixtures and reproducibility
         run: cargo xtask ci
         env:
           ORION_TEST_SEED: "1"

@@ -229,6 +229,7 @@ A contributor can build the real tree independently of the examples. **Work area
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-A3` (11 tests): std import and unsafe in a safe leaf fail, audited HAL fixture passes, real workspace clean; `cargo xtask layering` ok. Template: `templates/safe-leaf/`.
 - **Evidence** e834a0e clean · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-A3` · Independent review passed, 11 tests · `out/evidence/review/LAB-A3.txt`
+- **Evidence** 7d0622d+dirty · Windows 11, Rust 1.100.0 · 2026-12-23 · `cargo xtask test-host --case LAB-A3` (14 tests) and `cargo xtask ci` passed, `out/evidence/CI/20261222T221104Z/job.json`. Follow-up: `quartz-core` and `quartz-abi` may have no external dependency, and kernel-linked crates need a `ring0_external` entry (`sha2` in `quartz-boot` only). Independent review of this follow-up is open.
 
 <a id="lab-a4"></a>
 #### LAB-A4 · Dispatch builds and named tests
@@ -351,6 +352,7 @@ A kernel developer can distinguish a firmware failure from a guest regression. *
 - **Started** 2026-12-18
 - **Evidence** Revision 76d8449 + uncommitted working tree; Windows 11, Rust 1.100.0, QEMU 11.1.94. `cargo xtask test-host --case LAB-C4` (5 tests); `cargo xtask ci` all steps ok (fmt, clippy -D warnings, locked build, metadata, layering, 122 unit tests, fixture exits, repro, secret scan); `cargo xtask repro-check`: two builds hash identically. Job record `out/evidence/CI/<stamp>/job.json`. Workflow `.github/workflows/ci.yml` has not yet run on a hosted runner.
 - **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case LAB-C4` · Independent review passed. Local workflow only per owner. 5 tests and `cargo xtask ci` passed, `out/evidence/CI/20261218T142211Z/job.json` · `out/evidence/review/LAB-C4.txt`
+- **Evidence** 7d0622d+dirty · Windows 11, Rust 1.100.0 · 2026-12-23 · `cargo xtask test-host --case LAB-C4` (7 tests) and `cargo xtask ci` passed, `out/evidence/CI/20261222T221104Z/job.json`. Follow-up: `ci` now runs x86_64 guest Clippy, AArch64 Clippy on portable crates and guest image builds. In a disposable copy, planted x86-only, Arm-only and inline-assembly errors failed those steps while host Clippy passed. Hosted workflow not run. Independent review of this follow-up is open.
 
 <a id="lab-c5"></a>
 #### LAB-C5 · Prove firmware readiness
@@ -1019,7 +1021,7 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 
 - **Next** [IPC-A2](#ipc-a2). IPC-A1 used a lab-only software interrupt. The BSP timer still disarms after three ticks. Connect the scheduler to real LAPIC one-shots, authorized yield, elapsed CPU debits, guarded thread stacks and TLS. Keep the cooperative M2 isolation gate green. Register a failing selector first. Review each change independently before marking it Done.
 - **Remaining M3** A2 scheduling → A3 time, events and wait sets → B1 rendezvous, B2 grants, B3 cancellation, B4 inheritance, B5 measured handoff → C1 futex, C2 rings, C3 revocation, C4 restart, C6 seeded stress, C5 recovery gate. Include [OPS-A5](#ops-a5) after A3 and before C5. M4 has no implementation work in this pass.
-- **Limits** The metadata arena remains 4 MiB with a 64-page per-allocation ceiling. QEMU TCG results establish behavior only. The required independent review and five guest Clippy commands are in AGENTS.md. RIG-B2/B3 remain separate blocked fixtures.
+- **Limits** The metadata arena remains 4 MiB with a 64-page per-allocation ceiling. QEMU TCG results establish behavior only. The required independent review is described in AGENTS.md; the guest Clippy checks now run inside `cargo xtask ci`. RIG-B2/B3 remain separate blocked fixtures.
 - **Known limits** D5 tested synthetic 32 GiB and Q35 2 GiB layouts. E1 draws lower-level tables from the frame pool, with two reserved bootstrap roots. D4 recovers precise copy faults on the BSP. IPC-A1 saves x87, SSE, AVX and TLS or traps without XSAVE. Real SMP, CET, AVX-512, AMX and physical CPU qualification remain open.
 - **Later backlog** [Crypto services](docs/decisions/crypto-services.md) are design only. KEY-A3, KEY-B1, KEY-C4, NET-C1 and APP-A5 cover M7–M10. No new crypto dependencies.
 
@@ -1404,6 +1406,7 @@ The following map records the implementation requests and follow-up suggestions 
 - **Owner** Codex
 - **Started** 2026-12-20
 - **Evidence** b0407bf+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-F5` · Passed independent review. Six clean controls and twelve isolated omissions (both W^X directions, quota, generation, copy permissions and verification, PC/SP, CS/SS and flags). Each omission failed only its own assertion. `out/runs/USER-F5/20261220T070847Z-53696-46a91af1/guards.txt` (seed 62721), repeated with ORION_TEST_SEED=991 (20261220T070858Z-23044-5f795e6f). `cargo xtask test-boot --arch x86_64 --case USER-C5` passed both profiles (20261220T070737Z-55620-5f4177d1, 20261220T070751Z-55620-daf34852), target Clippy and `cargo xtask ci` passed (`out/evidence/CI/20261220T070942Z/job.json`). · `out/evidence/review/USER-F5.txt`
+- **Evidence** 7d0622d+dirty · Windows 11, Rust 1.100.0 · 2026-12-23 · `cargo xtask test-host --case USER-F5` passed. It had failed with fixture drift since 8d5c080 changed the RFLAGS mask to 0xed7; the mutation now targets the current guard and is still detected. Independent review of this follow-up and of the wider mask is open.
 
 <a id="user-f6"></a>
 #### USER-F6 · Consolidate rollback and lifecycle transitions
