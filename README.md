@@ -302,3 +302,14 @@ Explicit W^X intent, IOMMU mention, no global namespaces, Ring-3 drivers, networ
 Frozen os-abi crate so Ring 0 and Ring 3 cannot drift.
 Mostly #![forbid(unsafe_code)] outside HAL.
 This is already closer to seL4 / Genode / Fuchsia / Qubes principles than to a monolithic kernel.
+
+
+
+the critical path against the techniques (in-process PE/BOF/CLR loaders, side-loading style execute-from-attacker-memory) is now implemented and gated, 
+Ordinary VmoCreate no longer grants EXECUTE.
+Executable authority requires an explicit CodeFactory + VmoSeal.
+can_seal refuses if any writable CPU or DMA aliases exist.
+After seal, the object is permanently non-writable (even via earlier handles).
+check_seal enforces the invariant: sealed ⇒ no RW; unsealed ⇒ no RX.
+issue_code produces a clean READ | MAP | EXECUTE descendant under factory authority.
+The factory itself is non-delegatable and not given to init/children by default.
