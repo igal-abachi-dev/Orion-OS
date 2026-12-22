@@ -248,7 +248,14 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                 if self.thread.is_some() || self.life.terminal() {
                     return Err(Error::Busy);
                 }
-                if args[3] > SUPERVISE {
+                let flags = args[3] & !quartz_abi::task::PRIVATE_CONTEXT;
+                let explicit = args[3] != flags;
+                // Only the pair privately allocated by Construction::runtime
+                // belongs to this suspended thread. No caller-chosen alias.
+                if (explicit && (args[4] != TOP || args[5] != TLS))
+                    || (!explicit && args[4..] != [0; 2])
+                    || flags > SUPERVISE
+                {
                     return Err(Error::Invalid);
                 }
                 let charge = b.charge(Cost {
@@ -260,7 +267,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                 self.charge = Some(charge);
                 self.thread = Some(thread);
                 self.argument = args[2];
-                self.supervised = args[3] == SUPERVISE;
+                self.supervised = flags == SUPERVISE;
                 Ok(handle.raw())
             }
             Op::ThreadStart => {

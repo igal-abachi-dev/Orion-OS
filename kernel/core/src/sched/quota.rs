@@ -110,3 +110,9 @@ impl CpuQuota<'_> {
         Ok(over)
     }
 }
+
+impl CpuQuota<'_> {
+    pub(super) fn realtime_cap(&self) -> bool {
+        self.limit <= self.period / 4
+    }
+}

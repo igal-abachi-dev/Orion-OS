@@ -177,7 +177,16 @@ fn synthetic(authority: u64, budget: u64, code: u64) -> Result<(), orion_rt::Cal
         return Err(Error::Invalid.into());
     }
     calls::load_process(p, &row)?;
-    let t = calls::thread(p, PC, 0, 0)?;
+    for (sp, tls) in [
+        (0x60000001, 0x801000),
+        (0x60000000, 0x800000),
+        (0x801000, 0x801000),
+    ] {
+        if calls::thread_with_context(p, PC, 0, false, sp, tls) != Err(Error::Invalid.into()) {
+            return Err(Error::Denied.into());
+        }
+    }
+    let t = calls::thread_with_context(p, PC, 0, false, 0x60000000, 0x801000)?;
     calls::start(t)?;
     if calls::start(t) != Err(Error::Busy.into()) || calls::wait(p)? != [42, 0, 0, 0] {
         return Err(Error::Invalid.into());

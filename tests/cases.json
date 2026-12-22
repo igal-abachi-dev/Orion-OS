@@ -2,6 +2,12 @@
  "_comment": "Case manifest (LAB-A4). IDs are backlog card IDs. cargo-test filters are substring matches on the full test path.",
  "cases": [
   {
+   "id": "IPC-A2",
+   "kind": "boot",
+   "archs": ["x86_64"],
+   "run": { "type": "builtin", "name": "ipc-a2" }
+  },
+  {
    "id": "IPC-A1",
    "kind": "boot",
    "archs": ["x86_64"],

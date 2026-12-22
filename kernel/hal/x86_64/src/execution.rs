@@ -26,8 +26,10 @@ struct Evidence;
 #[cfg(not(feature = "lab"))]
 impl syscall::Observer<&mut User<'_>> for Evidence {}
 use crate::traps::{ring, xstate};
+use quartz_core::sched::{Band, CpuQuota, Scheduler, Switch};
 #[cfg(feature = "lab")]
 mod contexts;
+mod schedule;
 use quartz_abi::{CapId, Kind, wire::Bootstrap};
 use quartz_core::{
     cap::References,
@@ -237,6 +239,13 @@ impl<'a> Kernel<'a, '_, '_> {
         let (mut parked, mut resumed, mut traps) = (0, 0, 0);
         let mut pass = 0;
         let parent = trace.subject();
+        let root = CpuQuota::new(20_000_000, 20_000_000)?;
+        let parent_quota = root.child(10_000_000, 20_000_000)?;
+        let child_quota = root.child(5_000_000, 20_000_000)?;
+        let mut queue = Scheduler::<2>::new();
+        queue.admit(0, b, &parent_quota, Band::Normal)?;
+        queue.admit(1, b, &child_quota, Band::Normal)?;
+        queue.park(1)?;
         let mut parent_state = xstate::State::new(b)?;
         let mut child_state = xstate::State::new(b)?;
         #[cfg(feature = "lab")]
@@ -255,16 +264,21 @@ impl<'a> Kernel<'a, '_, '_> {
                 let outcome = if *remaining == 0 {
                     Err(Error::Quota)
                 } else {
-                    *remaining -= 1;
-                    #[cfg(feature = "lab")]
-                    {
-                        traps += 1;
-                    }
                     let vm = &caps.store_mut().vm;
                     vm.platform()
                         .switch(CHILD)
-                        .and_then(|_| entry::enter(vm, CHILD, frame, &mut child_state))
+                        .and_then(|_| {
+                            schedule::run_single(&mut queue, 1, vm, CHILD, frame, &mut child_state)
+                        })
                         .and_then(|address| {
+                            *remaining -= 1;
+                            #[cfg(feature = "lab")]
+                            {
+                                traps += 1;
+                            }
+                            if schedule::yielded(frame) {
+                                return Ok(None);
+                            }
                             if frame.vector != ring::SYSCALL {
                                 if frame.cs & 3 != 3 {
                                     return Err(Error::Denied);
@@ -310,6 +324,8 @@ impl<'a> Kernel<'a, '_, '_> {
                     );
                     f.rax = e as u64;
                 }
+                queue.park(1)?;
+                queue.wake(0)?;
                 *state = Run::Parent;
                 #[cfg(feature = "lab")]
                 {
@@ -320,7 +336,14 @@ impl<'a> Kernel<'a, '_, '_> {
             if pass >= 192 {
                 return Err(Error::Quota);
             }
-            entry::enter(&caps.store_mut().vm, LAB, f, &mut parent_state)?;
+            schedule::run_single(
+                &mut queue,
+                0,
+                &caps.store_mut().vm,
+                LAB,
+                f,
+                &mut parent_state,
+            )?;
             if f.vector != ring::SYSCALL {
                 return Err(Error::Invalid);
             }
@@ -341,6 +364,8 @@ impl<'a> Kernel<'a, '_, '_> {
                 }
                 reply(f, result.status, result.words);
                 if let Some(start) = task.start.take() {
+                    queue.park(0)?;
+                    queue.wake(1)?;
                     child_state.reset();
                     let rights = start.rights;
                     let mut frame = ring::Frame::new(start.entry, TOP, BOOT, TLS);
@@ -421,7 +446,8 @@ fn boot_budget(slots: u64) -> Result<Budget<'static>> {
     Budget::new(
         Cost {
             pages: 96,
-            threads: 1,
+            // Two dispatcher slots plus the child lifecycle reservation.
+            threads: 3,
             objects: 32,
             tables: 384,
             slots,
@@ -447,6 +473,16 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
             }
             if b.used() != Cost::default() || pool.remaining() != baseline {
                 return Err("context leak");
+            }
+        }
+        if handoff::fault() == 23 {
+            let b = boot_budget(INIT_SLOTS)?;
+            {
+                let mut user = setup.bind(pool, &b).map_err(|_| "scheduler tables")?;
+                schedule::prove(&mut user, pool, &b).inspect_err(|e| serial::line(format_args!("[QZ:SCHED-ERR] {e:?}"))).map_err(|_| "preemption")?;
+            }
+            if b.used() != Cost::default() || pool.remaining() != baseline {
+                return Err("scheduler leak");
             }
         }
         let failures = if handoff::stage() >= 5 { 5 } else { 0 };

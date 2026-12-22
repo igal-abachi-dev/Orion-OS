@@ -32,6 +32,29 @@ pub fn thread(process: u64, entry: u64, mode: u64, supervision: u64) -> Reply {
         [process, entry, mode, supervision, 0, 0],
     )
 }
+pub fn yield_now() -> Reply {
+    call(Op::ThreadYield as u64, [0; 6])
+}
+pub fn thread_with_context(
+    process: u64,
+    entry: u64,
+    argument: u64,
+    supervise: bool,
+    stack: u64,
+    tls: u64,
+) -> Reply {
+    call(
+        Op::ThreadCreate as u64,
+        [
+            process,
+            entry,
+            argument,
+            quartz_abi::task::PRIVATE_CONTEXT | u64::from(supervise),
+            stack,
+            tls,
+        ],
+    )
+}
 pub fn start(thread: u64) -> Reply {
     call(Op::ThreadStart as u64, [thread, 0, 0, 0, 0, 0])
 }

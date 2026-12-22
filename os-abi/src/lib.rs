@@ -67,7 +67,8 @@ registry!(
     FaultReply = 31,
     VmoSeal = 64,
     ProcCreateEmpty = 82,
-    ProcLoad = 83
+    ProcLoad = 83,
+    ThreadYield = 87
 );
 pub mod launch;
 
@@ -96,7 +97,6 @@ registry!(
     ObjectQuery = 84,
     WaitSetCreate = 85,
     WaitSetControl = 86,
-    ThreadYield = 87,
     PagerCreate = 88,
     VmoCreatePaged = 89,
     PagerSupply = 90,
@@ -235,5 +235,7 @@ pub mod task {
     pub const STOPPED: u64 = 1 << 32;
     pub const FAULT: u64 = 2 << 32;
     pub const SUPERVISE: u64 = 1;
+    /// Negotiated explicit stack top and TLS base in words five and six.
+    pub const PRIVATE_CONTEXT: u64 = 1 << 32;
     pub const TERMINATE: u64 = 0;
 }

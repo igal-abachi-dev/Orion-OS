@@ -11,6 +11,7 @@ fn validate(tag: Op, args: &[u64; 6]) -> Checked<()> {
         Op::CapClose | Op::CapRevoke | Op::TaskWait | Op::TaskStop | Op::ThreadStart => 1,
         Op::VmoSeal | Op::VmoCreate | Op::FaultReply => 2,
         Op::CapDerive | Op::DebugLog | Op::ProcLoad => 3,
+        Op::ThreadCreate if args[3] & quartz_abi::task::PRIVATE_CONTEXT != 0 => 6,
         Op::ProcCreateEmpty | Op::ThreadCreate => 4,
         Op::VmProtect | Op::VmUnmap if args[3] != 0 => return Err(Error::Invalid),
         Op::VmUnmap => 5,
@@ -78,6 +79,7 @@ impl Calls {
                     outputs = report;
                     report[0]
                 }),
+                Op::ThreadYield => crate::sched::yield_request(args).map(|()| 0),
                 Op::CapClose => task.close(caps, b, args[0]),
                 _ => self.execute(caps, b, tag, args),
             })

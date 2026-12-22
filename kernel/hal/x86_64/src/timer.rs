@@ -2,7 +2,7 @@
 use super::{handoff::State, serial};
 use core::{
     arch::asm,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
 };
 type Result<T> = core::result::Result<T, &'static str>;
 static TICKS: AtomicU32 = AtomicU32::new(0);
@@ -83,6 +83,7 @@ fn sample() -> Result<u32> {
     port(Port::Data, 11932u16 as u8);
     port(Port::Data, (11932u16 >> 8) as u8);
     write(Output::Initial, u32::MAX.into());
+    let start = cycles();
     port(Port::Gate, low | 1);
     let mut seen_low = false;
     let mut ticks = 0;
@@ -94,6 +95,12 @@ fn sample() -> Result<u32> {
             break;
         }
     }
+    let elapsed = cycles()
+        .checked_sub(start)
+        .filter(|&n| n >= 100)
+        .ok_or("TSC calibration")?;
+    ORIGIN.store(start, Ordering::Relaxed);
+    SCALE.store(elapsed, Ordering::Relaxed);
     port(Port::Gate, saved);
     write(Output::Initial, 0);
     if super::handoff::fault() == 3 {
@@ -105,6 +112,10 @@ fn sample() -> Result<u32> {
     Ok(ticks)
 }
 pub fn interrupt() {
+    if TICKS.load(Ordering::Relaxed) >= 3 {
+        disarm(true);
+        return;
+    }
     let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
     write(Output::Eoi, 0);
     if n < 3 {
@@ -119,7 +130,7 @@ pub fn interrupt() {
 /// The firmware supplies immutable ACPI SDTs until boot memory reclaim.
 pub unsafe fn prove(state: &State) -> Result<()> {
     let f = core::arch::x86_64::__cpuid(1);
-    if f.edx & 0x220 != 0x220 || f.ecx & (1 << 21) == 0 {
+    if f.edx & 0x230 != 0x230 || f.ecx & (1 << 21) == 0 {
         return Err("no x2apic");
     }
     let base = read(Input::Base);
@@ -172,4 +183,62 @@ pub unsafe fn prove(state: &State) -> Result<()> {
         }
     }
     Ok(())
+}
+
+static ORIGIN: AtomicU64 = AtomicU64::new(0);
+static SCALE: AtomicU64 = AtomicU64::new(1);
+static IRQ_LATE: AtomicU32 = AtomicU32::new(0);
+fn cycles() -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: TSC support is checked in prove. CPL0 reads only on the
+    // boot CPU, ordered against the preceding and following interval.
+    unsafe {
+        asm!("lfence","rdtsc","lfence",out("eax")lo,out("edx")hi,options(nostack));
+    }
+    (u64::from(hi) << 32) | u64::from(lo)
+}
+pub(crate) fn now() -> u64 {
+    let since = cycles().saturating_sub(ORIGIN.load(Ordering::Relaxed));
+    let ns = u128::from(since) * 10_000_000 / u128::from(SCALE.load(Ordering::Relaxed));
+    ns.min(u128::from(u64::MAX)) as u64
+}
+pub(crate) fn arm(ns: u64) {
+    let ticks = (u128::from(DELAY.load(Ordering::Relaxed)) * u128::from(ns)).div_ceil(10_000_000);
+    write(Output::Timer, 48);
+    write(Output::Initial, ticks.clamp(1, u128::from(u32::MAX)) as u64);
+}
+pub(crate) fn disarm(fired: bool) {
+    let start = now();
+    write(Output::Timer, 0x10030);
+    write(Output::Initial, 0);
+    if fired {
+        write(Output::Eoi, 0);
+        watchdog(start, now());
+    }
+}
+fn watchdog(start: u64, end: u64) {
+    if quartz_core::sched::irq_overrun(start, end) {
+        let _ = IRQ_LATE.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            Some(n.saturating_add(1))
+        });
+    }
+}
+#[cfg(feature = "lab")]
+pub(crate) fn check_watchdog() -> bool {
+    let before = IRQ_LATE.load(Ordering::Relaxed);
+    watchdog(0, 200_000);
+    IRQ_LATE.load(Ordering::Relaxed) == before.saturating_add(1)
+}
+pub(crate) fn idle_until(at: u64) {
+    let ns = at.saturating_sub(now());
+    if ns == 0 {
+        return;
+    }
+    arm(ns);
+    // SAFETY: Only the BSP timer and spurious vector are enabled. The
+    // IDT is installed. Return masked even on a spurious wakeup.
+    unsafe {
+        asm!("sti", "hlt", "cli", options(nostack));
+    }
+    disarm(false);
 }

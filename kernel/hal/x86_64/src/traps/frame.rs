@@ -53,6 +53,6 @@ impl Frame {
             && (4096..1 << 47).contains(&self.pc)
             && (4096..1 << 47).contains(&self.sp)
             && self.flags & 2 != 0
-            && self.flags & !0x8d7 == 0
+            && self.flags & !0xed7 == 0
     }
 }

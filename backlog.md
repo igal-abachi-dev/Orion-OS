@@ -1012,18 +1012,40 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | M1 BOOT | 13/13 | None in original scope |
 | M2 | MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
 | Hardening | D1–D9, E1–E10, F1–F11, OPS-A1 and OPS-A4 | None (32/32) |
-| M3 | IPC 0/14, OPS-A5 0/1 | IPC-A1–A3 scheduling and time, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
+| M3 | IPC 1/14, OPS-A5 0/1 | IPC-A2–A3 scheduling and time, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
-**Checkpoint 2026-12-22** Original hardening 31/31 passed at 097762b. Preserve local edits. The owner authorized M3 and requested a stop before M4. Local tests only.
+**Checkpoint 2026-12-22** [USER-E8](#user-e8) passed at 097762b. [USER-E10](#user-e10) and [IPC-A1](#ipc-a1) code were captured in 579cf20. Independent reviews passed. The owner authorized M3 and requested a stop before M4. Preserve local edits and check the working tree on resume. Run local locked tests only. No GitHub Actions, real media or hardware.
 
-- **Next** [IPC-A1](#ipc-a1) after the completed [USER-E10](#user-e10), then A2–A3, B1–B5 and C1–C4. Include OPS-A5 after A3 and IPC-C6 before IPC-C5. Update evidence after every card.
-- **Limits** The metadata arena remains 4 MiB with a 64-page per-allocation ceiling.
-- **Restart detail** V1 extensions 82 and 83 cover empty process and typed VMO load. Independent spaces (67) are still reserved. Recheck E4 and USER-C5 after changes.
+- **Next** [IPC-A2](#ipc-a2). IPC-A1 used a lab-only software interrupt. The BSP timer still disarms after three ticks. Connect the scheduler to real LAPIC one-shots, authorized yield, elapsed CPU debits, guarded thread stacks and TLS. Keep the cooperative M2 isolation gate green. Register a failing selector first. Review each change independently before marking it Done.
+- **Remaining M3** A2 scheduling → A3 time, events and wait sets → B1 rendezvous, B2 grants, B3 cancellation, B4 inheritance, B5 measured handoff → C1 futex, C2 rings, C3 revocation, C4 restart, C6 seeded stress, C5 recovery gate. Include [OPS-A5](#ops-a5) after A3 and before C5. M4 has no implementation work in this pass.
+- **Limits** The metadata arena remains 4 MiB with a 64-page per-allocation ceiling. QEMU TCG results establish behavior only. The required independent review and five guest Clippy commands are in AGENTS.md. RIG-B2/B3 remain separate blocked fixtures.
+- **Known limits** D5 tested synthetic 32 GiB and Q35 2 GiB layouts. E1 draws lower-level tables from the frame pool, with two reserved bootstrap roots. D4 recovers precise copy faults on the BSP. IPC-A1 saves x87, SSE, AVX and TLS or traps without XSAVE. Real SMP, CET, AVX-512, AMX and physical CPU qualification remain open.
 - **Later backlog** [Crypto services](docs/decisions/crypto-services.md) are design only. KEY-A3, KEY-B1, KEY-C4, NET-C1 and APP-A5 cover M7–M10. No new crypto dependencies.
-- **Known limits** D5 tested a synthetic 32 GiB layout and 2 GiB Q35, with a fixed bootstrap arena. E1 moved lower-level user tables into the frame pool on the BSP. Both bootstrap roots remain reserved. D4 recovers precise copy faults on the BSP. SMP locking and TLB shootdown remain future work. FP/SIMD stays trapped until IPC-A1 provides complete state isolation.
 
-**ABI follow-up · 2026-12-22** See [USER-E10](#user-e10) and the implementation requirements on IPC-A2/A3, B1/B2, C4 and OPS-A5. Before activating VmoResize (71), require creation-time opt-in, fixed size by default and no shrink across mappings, pins, aliases or live deliveries. Review VmoRestrict (91) for irreversible write and resize removal before accepting mutable shared data as immutable in M4–M7. SMP-B3 owns PagerCreate, VmoCreatePaged and PagerSupply (88–90). Review guest backing separately from native AddressSpaceCreate (67), preserving host NX. Defer power control, debugger writes and Arm DMA synchronization to their device, debugging and coherency reviews. Keep file and network APIs in services, deadline waits in M3 and entropy in KEY-A1. Never put reusable secrets in shared startup pages.
+<a id="abi-security-followup"></a>
+**Owner review follow-up · ABI and isolation · 2026-12-22**
+
+The two owner reviews are tracked below. A number reservation does not activate a handler. ABI v1 freeze stays with [QA-B1](#qa-b1) and [QA-B2](#qa-b2) after conformance on both architectures.
+
+| ABI recommendation | Decision and verification owner |
+| --- | --- |
+| Reserved inputs and error growth | [USER-E10](#user-e10) Done. Zero reserved inputs on implemented paths, Unsupported on absent handlers, lossless CallError::Other, NotReady 16 for new polling operations. Preserve v0 TaskWait Busy and strict wire results. See the [authority table](docs/decisions/abi-v0.md#pre-scheduler-validation-user-e10). |
+| Stack, TLS, scheduling | [IPC-A2](#ipc-a2) owns ThreadYield 87, versioned priority, weight and CPU affinity for 68, and negotiated stack/TLS words 5–6. Keep zero defaults for legacy construction. Each extra thread needs independent guards, state and quota. |
+| Reusable wait sets | [IPC-A3](#ipc-a3) owns 70/85/86. Charge registrations, batch keys with generations, recheck readiness and use absolute deadlines. Cover IRQs, exits, timers and future VM signals. No separate sleep syscall. |
+| Short, medium and large transfers | [IPC-B1](#ipc-b1) keeps four register words plus badge and reply, adds up to 1 KiB via a negotiated snapshot and retains shared VMOs for bulk. Test overflow, aliasing, truncation and deadlines. [IPC-B3](#ipc-b3) must never restart committed work implicitly. |
+| Handle metadata | [IPC-B2](#ipc-b2) owns ObjectQuery 84 with local type, effective rights and permitted extent. BudgetQuery 66 remains separate unless equivalence and authorization are demonstrated. No global enumeration. |
+| Explicit startup grants | [IPC-C4](#ipc-c4) uses bounded named grants before restarting services. Retire archive ProcCreate 16 before v1 after migrating to 82/83. Never reuse 16. |
+| Debuggers | [OPS-A5](#ops-a5) reviews INSPECT bit 12 on explicit kinds separately from MANAGE. For later ThreadSuspend 73, close the final revocable token to resume, including debugger death. Require separate authority for 74. Defer ThreadWriteRegisters and process-memory read/write until a separate debug review. |
+| VMO lifetime and pager | Require opt-in at creation before VmoResize 71, fixed size by default. Reject shrinking across pins, mappings or live deliveries. Review VmoRestrict 91 for irreversible write/resize removal before sharing immutable data in M4–M7. [SMP-B3](#smp-b3) owns PagerCreate 88, VmoCreatePaged 89 and PagerSupply 90. |
+| Decisions held open | Review guest backing for AddressSpaceCreate 67 separately with host NX and DMA isolation. Review SystemControl versus typed DeviceControl for power. Review DmaSync on non-coherent Arm with [ARM-C2](#arm-c2). Keep POSIX emulation, pipes, files and sockets in services. Use KEY-A1 for entropy. Any startup seed needs private single-use delivery, no shared reusable secret. |
+
+| Isolation recommendation | Evidence or remaining work |
+| --- | --- |
+| Code authority and provenance | [USER-D9](#user-d9), MEM-C1/C3 and E10 cover factory authority, permanent sealing, RWX denial, RX upgrades, aliases and exact extent. The trusted loader seals private staging directly. Archive bounds alone do not verify signatures. [TRUST-A1](#trust-a1)–A4, TRUST-B3 and APP-A1/A2 must bind executable provenance to signed measured inputs, reject unsigned release mappings and side-loaded dependencies, and reproduce kernel and critical service builds. No developer bypass in release images. |
+| Handle and VM regressions | USER-A1–A3, D4, E3, F5–F7 and QA-A1 cover stale generations, attenuation, ordered invalidation, copy faults and rollback. [IPC-C6](#ipc-c6) must exercise revocation while in use, unsealed execution, failed RW→RX and sealed write attempts across roots, duplicate and delegated replies, guard overlap and stale grants. SMP-A1/A3/B4 and QA-A2 own true concurrent derive/revoke and shootdown races. |
+| Compromised service containment | [IPC-C4](#ipc-c4) and BUS-A2 document and test init → service → app grant attenuation and restart. No ambient code, debug, device or vault rights. Direct syscall entry must enforce the same checks. [NET-B1](#net-b1)–B3 mediate destinations without raw NIC access. [KEY-C3](#key-c3)–C4 keep credentials offline and keys non-exportable. APP-A3/B3 keep sandbox and WASI boundaries. A compromised process can still misuse its existing rights. |
+| Hardware and trust limits | USER-F8 split fatal IST stacks. [BUS-B4](#bus-b4) is lab-only DMA. Require verified VT-d/AMD-Vi or SMMUv3 isolation before physical bus mastering, including reset, revoke, quarantine and peer DMA tests under PC-B2/B3 and ARM-C2/C3. Revisit CET and shadow stacks with loader/toolchain support in [EVOLVE-A2](#evolve-a2). Keep [CPU qualification](docs/decisions/cpu-isolation.md) separate from TCG. No comparative security claim. |
 
 <a id="feedback-audit"></a>
 **Conversation audit · 2026-12-20**
@@ -1040,7 +1062,7 @@ The following map records the implementation requests and follow-up suggestions 
 | Kernel structure and service boundaries | [D6](#user-d6) one dispatch loop. [D7](#user-d7) portable dispatch and fake-machine tests. [F2](#user-f2)–[F6](#user-f6) cover shared ELF, observers, x86 HAL, fault injection and transaction rollback. [BUS-A1](#bus-a1) and [BUS-A2](#bus-a2) own generated protocols, retry rules, vertical slices and supervision by trust and restart boundary. |
 | ABI evolution | [F1](#user-f1) reserves 65–80 and [F9](#user-f9) reserves IpcReplyRecv at 81. Track resource calls with [E2](#user-e2), [E4](#user-e4), [E5](#user-e5) and [IPC-A2](#ipc-a2), combined waits with [IPC-A3](#ipc-a3), VMO resize and decommit with [SMP-B1](#smp-b1), debugger authority with [OPS-A3](#ops-a3). One-way messages and virtual CPUs remain later proposals. Review a vDSO and extensible length/version negotiation at [QA-B2](#qa-b2). No reservation is an implemented call. |
 | CPU follow-up | [F10](#user-f10) adds AMD enumeration and dual-vendor emulation. [SMP-A1](#smp-a1) owns the KPTI and predictor qualification gate, [IPC-A1](#ipc-a1) XSAVE and [ARM-A3](#arm-a3) page geometry including a separate x86 LA57 evaluation. Current x86 user addresses remain below 2^47. |
-| Execution and CPU protection | [D8](#user-d8) checked release arithmetic, [D9](#user-d9) separate code authority and permanent sealing. [E6](#user-e6) KASLR covers the kernel only. [E7](#user-e7) feature selection and emulated fallback only. Before SMP qualify advertised IBPB and MD_CLEAR paths, SMT and return prediction on capable hosts. FP stays blocked through [IPC-A1](#ipc-a1). Review CET earlier with that state design and retain [EVOLVE-A2](#evolve-a2) for full qualification. |
+| Execution and CPU protection | [D8](#user-d8) checked release arithmetic, [D9](#user-d9) separate code authority and permanent sealing. [E6](#user-e6) KASLR covers the kernel only. [E7](#user-e7) feature selection and emulated fallback only. Before SMP qualify advertised IBPB and MD_CLEAR paths, SMT and return prediction on capable hosts. [IPC-A1](#ipc-a1) now saves the supported FP state. Review CET earlier with that state design and retain [EVOLVE-A2](#evolve-a2) for full qualification. |
 | Authorization, zero-day response and recovery | Explicit per-app file grants [GUI-C3](#gui-c3), separate capture/device/network permission [DESK-B2](#desk-b2) and [NET-B3](#net-b3), offline vault [KEY-C3](#key-c3), agent snapshots and reviewed publish [AGT-B3](#agt-b3), recovery [FS-C4](#fs-c4), rapid signed fix [SET-C2](#set-c2). Evaluate hypervisor-backed separation as research. Dedicated malware detection is post-v1. |
 
 **Architecture follow-up · 2026-12-20**
@@ -1474,7 +1496,7 @@ Blocking and preemption preserve process state and service availability. Before 
 <a id="ipc-a1"></a>
 #### IPC-A1 · Save complete thread state
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-C5](#user-c5), [USER-E8](#user-e8), [USER-E10](#user-e10)
+**Priority** P0 · **Status** Done · **Depends on** [USER-C5](#user-c5), [USER-E8](#user-e8), [USER-E10](#user-e10)
 
 - **Description** Avoid cross-task register and vector leakage.
 - **Additional acceptance** Require AMD and Intel fixtures, per-CPU feature compatibility on migration, and x87/SSE/AVX zeroing and restore before enabling user or guest SIMD. For x86 use CPUID-sized, aligned XSAVE storage and validated XCR0 masks. Budget AVX-512 and AMX state before enabling them or keep those features disabled. Review CET shadow stacks and extended state with loader/toolchain compatibility before enabling either. Exercise missing-feature fallback.
@@ -1483,11 +1505,12 @@ Blocking and preemption preserve process state and service availability. Before 
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-A1`
 - **Owner** Codex
 - **Started** 2026-12-22
+- **Evidence** 097762b+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case IPC-A1` · 2026-12-22, 097762b+dirty (subsequently captured in 579cf20), Q35 TCG. Initial selector failed with unknown isolation stage, host fixture with missing Layout. Two independent reviewers found fresh TLS/stack reuse in the probe. Strengthened checks failed before remapping at 20261222T091846Z-44096-76caaaea. Both reviewers passed the corrected gate. Four passing records under `out/evidence/IPC-A1/` with build f6921fc07e132e5d. Milan 20261222T091925Z-13788-1bc9798f, Turin 20261222T091937Z-13788-74329586 and Granite Rapids 20261222T091947Z-13788-3158807d each alternated roots across 4,096 software interrupts. 20261222T091955Z-13788-7766ca26 trapped #NM without XSAVE. `cargo test --locked -p quartz-boot --target-dir target/host-tests --test xstate`, all five AGENTS.md guest Clippy profiles, locked workspace Clippy, `cargo xtask layering` and `cargo xtask ci` passed (`out/evidence/CI/20261222T092023Z/job.json`). `cargo xtask test-boot --arch x86_64 --case <ID>` also passed USER-E8, USER-C5, USER-F10 before the test-only probe correction. No hardware or SMP qualification. · `out/evidence/review/IPC-A1.txt`
 
 <a id="ipc-a2"></a>
 #### IPC-A2 · Preempt on timer expiry
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-A1](#ipc-a1)
+**Priority** P0 · **Status** In progress · **Depends on** [IPC-A1](#ipc-a1)
 
 - **Description** Keep runnable tasks progressing.
 - **ABI** Implement ThreadYield (87). Negotiate ThreadCreate words five and six as guarded stack top and private TLS before scheduling multiple threads per process. Retain v0 zero defaults. Validate ownership, alignment, guards, overlap, per-thread charges and teardown. Specify ThreadSetPriority (68) with a versioned weight, priority and affinity record constrained by authority and online CPU compatibility.
@@ -1496,6 +1519,8 @@ Blocking and preemption preserve process state and service availability. Before 
 - **Acceptance criteria** A spinning peer cannot freeze equal-priority workers. A blocked thread consumes no slices and a stopped one never requeues.
 - **Interrupt limit** Mask or acknowledge, signal and defer service work. In checked builds measure handler duration and test a synthetic overrun with a bounded report. Charge deferred work. Treat interactive and background labels as hints within authorized limits. Test forged priority escalation.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-A2`
+- **Owner** Codex
+- **Started** 2026-12-22
 
 <a id="ipc-a3"></a>
 #### IPC-A3 · Deliver time and events

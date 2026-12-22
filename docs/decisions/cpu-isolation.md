@@ -11,7 +11,7 @@ residual risks. QEMU demonstrates instruction routing and control flow only.
 | User addresses | Validate the active root and each effective mapping. Fence before the faultable copy, clear AC on trap entry, and restore it only for a valid interrupted operation. |
 | Privilege transitions | Fence SWAPGS. Use PRED_CMD.IBPB on both transitions when leaf 7 subleaf 0 EDX bit 26 is present or AuthenticAMD advertises extended leaf 0x80000008 EBX bit 12. Execute VERW with a memory operand before returning to user code when bit 10 advertises MD_CLEAR. |
 | Missing features | Skip unadvertised commands. Retain fences, page isolation, timer restrictions and software access validation. No assumption of equivalent coverage. Read the extended bit only on AMD after checking the maximum leaf. Other vendors retain the basic-leaf policy. |
-| FP and SIMD | Keep CR0.TS and MP set until IPC-A1 saves and restores every enabled state class. |
+| FP and SIMD | IPC-A1 eagerly restores before user entry and saves before changing roots. Keep TS set outside supported transitions and for the legacy no-vector child fixture. |
 | SMP and SMT | Leave secondary threads parked. Before SMP, qualify vendor and microcode combinations, check each CPU, review cross-thread predictor protection and return-stack behavior, and exclude unrelated domains from sibling threads until isolation is demonstrated. |
 
 The [Intel CPUID and MSR reference](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/technical-documentation/cpuid-enumeration-and-architectural-msrs.html)
@@ -37,3 +37,23 @@ is added. Missing optional features require separate capable hardware
 qualification. Review KPTI, enhanced IBRS, RSB handling, store bypass and
 CET with the actual target, boot chain and saved thread state before making
 a stronger isolation claim.
+
+## IPC-A1 thread state
+
+The private, 64-byte aligned slot is bounded at 832 bytes and charged
+one metadata page before use. CPUID leaf 0xD selects the active standard
+image (576 bytes for x87/SSE, 832 with AVX). Check OSXSAVE, XCR0 and
+the active length against the thread profile on entry. Reject incompatible
+destinations. Initialize the control words, empty x87 tags and zero payload
+even on reuse. Clear x87 pointers with FNINIT before restoring. See the
+[Intel SDM, chapter 13](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf#page=336)
+and [AMD64 system programming manual](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24593.pdf).
+
+The single CPU keeps interrupts masked in the kernel. DS, ES, FS and GS
+selectors are restricted to null or valid user GDT entries. TLS uses FS,
+user GS is flat and FSGSBASE stays off. The former no-vector M2 child
+still demonstrates #NM. IPC-A1 uses a lab-only user INT3 gate. Timer
+preemption and real CPU migration require separate evidence. No change
+to predictor policy or direct clock access. AVX-512 and AMX remain disabled.
+CET requires checked shadow-stack mappings, an entry and unwind contract,
+compatible binaries and context support before EVOLVE-A2 can enable it.

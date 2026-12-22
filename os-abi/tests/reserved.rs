@@ -55,7 +55,6 @@ fn user_e10_extensions_cannot_dispatch() {
         (ObjectQuery, 84),
         (WaitSetCreate, 85),
         (WaitSetControl, 86),
-        (ThreadYield, 87),
         (PagerCreate, 88),
         (VmoCreatePaged, 89),
         (PagerSupply, 90),
@@ -68,6 +67,12 @@ fn user_e10_extensions_cannot_dispatch() {
             Err(Error::Unsupported)
         );
     }
+    assert_eq!(Syscall::try_from(87), Ok(Syscall::ThreadYield));
+    assert_eq!(
+        quartz_abi::ReservedSyscall::try_from(87),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(dispatch::<()>(87, 0, |_| None), Err(Error::Unsupported));
     assert_eq!(Error::try_from(16), Ok(Error::NotReady));
     let mut bytes = [0u8; 56];
     bytes[4] = 56;
