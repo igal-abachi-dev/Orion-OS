@@ -5,6 +5,44 @@ with a modern desktop and installer , apps runs in wasm sandbox
 ---
  **Orion-OS**  a modern, zero-trust, capability-based microkernel OS written in **Rust** (`#![no_std]`), designed to boot on both QEMU and real UEFI laptops (`x86_64`, arch-abstracted for `aarch64`), run isolated Ring 3 drivers and a Copy-on-Write (CoW) filesystem, render a graphical desktop compositor with login/installer, and host autonomous AI agents (Claude/Codex) inside strict capability-scoped sandboxes.
 
+Orion is a Rust operating system under development. Its Quartz microkernel
+runs in a single-CPU x86-64 Q35 lab. The long-term goal is a desktop where
+applications and agents receive explicit capabilities, prepare changes on
+isolated snapshots and publish them only after approval.
+
+## What works today
+
+| Area | Demonstrated behavior | Current limit |
+| --- | --- | --- |
+| UEFI boot | Limine handoff, console, traps and local timer on QEMU | The bare profile stops at `[QZ:BOOT]`. Paging and init currently run in the lab profile. |
+| Memory | Private address spaces, stack guards, fault-aware copies, budgets and per-frame W^X | Bounded metadata arena, eager mappings and two user roots |
+| Capabilities | Local generation-checked handles, attenuation, badges and synchronous revocation of descendant mappings | No general IPC handle transfer yet |
+| Processes | Ring 3 init starts a child, observes faults and reclaims resources | The legacy launch path parks the parent and permits one child at a time |
+| Scheduling | Independent QEMU probes exercise x87/SSE/AVX context switching and timer preemption, round robin, yield, blocking and CPU quotas | One CPU, no production service scheduler or real-time guarantee |
+| Verification | Safe host tests, failure injection, local guest builds and QEMU boot checks | No physical hardware qualification or AArch64 kernel |
+
+A number in the [ABI registry](os-abi/src/lib.rs) does not establish that
+a handler exists. The kernel implements a subset of the original 0–31
+range and selected extensions. Missing handlers return `Unsupported`.
+IPC, events, futexes, protected device assignment, filesystems, networking,
+the desktop, the vault and agent workflows remain roadmap work.
+
+## Try the lab
+
+From the repository root on Windows, use the [lab guide](docs/lab.md)
+to check the pinned inputs. The local CI command builds the guest images.
+Each boot command runs a separate behavioral check.
+
+```powershell
+cargo xtask doctor
+cargo xtask ci
+cargo xtask test-boot --arch x86_64 --case USER-C5
+cargo xtask test-boot --arch x86_64 --case IPC-A1
+cargo xtask test-boot --arch x86_64 --case IPC-A2
+```
+
+Use synthetic data and QEMU only. Boot tests write their run artifacts
+under `out/runs/`. Exit 5 means a required input or tool is missing.
 
 ---
 
@@ -69,11 +107,34 @@ with a modern desktop and installer , apps runs in wasm sandbox
 
 A kernel needs a whole machine: firmware, memory, a timer and a CPU it fully controls
 but for now it can be tested on a  small ubuntu-linux vm/windows pc and runs inside qemu
+## Security boundaries
+
+`kernel/core` contains portable policy and forbids unsafe Rust. The x86
+adapter in `kernel/hal/x86_64` owns interrupt entry, mapping operations
+and the switch to user mode. Ordinary memory objects cannot become
+executable through a permission upgrade. The trusted boot loader can
+seal private staging objects. User-created code requires explicit
+[code authority](docs/decisions/abi-v0.md#code-authority-extension-user-d9).
+
+A compromised process can misuse its existing grants. W^X cannot prevent
+an interpreter from acting on data or a service from leaking data over an
+authorized connection. The lab does not establish resistance to every
+side channel, malicious driver or compromised kernel. See the
+[CPU policy](docs/decisions/cpu-isolation.md) and
+[security follow-up](backlog.md#abi-security-followup).
+
+
 
 
  Orion OS still uses Quartz, a mostly safe Rust capability microkernel, with drivers, storage, networking, graphics, and agents in isolated user-space processes. plan.md chooses among alternatives in the blueprint and specifies how the system should behave. backlog.md turns those choices into implementation tasks and adds some stricter release dependencies. 
  
- see Main blueprint · Plan · Backlog
+## Design and roadmap
+
+The [plan](plan.md) makes design choices from the [blueprint](main-blueprint.md).
+The [backlog](backlog.md#pre-m3) records completion evidence and open gates.
+
+The sections below describe design decisions and future targets.
+
 
 ## What changed in the architecture
 
@@ -82,8 +143,8 @@ but for now it can be tested on a  small ubuntu-linux vm/windows pc and runs ins
 | Boot and CPU support | The blueprint contains both an Arm-first proposal and a Limine hybrid UEFI/BIOS ISO proposal. The plan chooses x86-64 Q35 UEFI first, with an early parallel AArch64 QEMU track. Limine stays. Raw GPT/FAT32 becomes the reference image, and BIOS drops out of the initial profile. Quartz initially uses Limine’s parked CPU handoff and checked iretq returns. Manual INIT/SIPI or PSCI and the sysretq fast path can come later. |
 | Safe Rust and kernel boundaries | The blueprint’s safe-core goal becomes a crate boundary. quartz-core and quartz-abi forbid unsafe code. Platform entry, page tables, user copies, and context switching live in audited boundary crates. The 10–15k lines figure becomes a review budget. The plan specifies what firmware, Quartz, and individual trusted services must protect. |
 | Capabilities and ABI | The first 26 syscall numbers stay. ABI v0 proposes six additions: IommuUnmap, TaskStop, TaskWait, ClockRead, DeviceControl, and FaultReply. Stable v1 comes after cross-architecture tests. A CapId is a process-local slot plus generation, with typed rights and tracked derivation. Files, sockets, and sessions are user-space service objects accessed through endpoints that carry a kernel-verified caller identity. |
-| IPC and scheduling | Synchronous calls, shared rings, futexes, and preemption stay. The initial implementation uses four inline words, bounded capability transfers, explicit cancellation, and single-core priority queues before SMP. Direct thread handoff moves to a later benchmark. The plan uses bounded low-latency budgets for audio and input. Hard real-time claims require separate timing analysis. |
-| Driver isolation and your PC | Generic Intel/Realtek coverage gives way to actual targets: AQC107 Ethernet, AMD xHCI with the hub and Logitech receivers, NVMe/AHCI, and GOP output through the RTX 2070 SUPER. Driver restart now requires fencing DMA and interrupts, verifying reset, and reconnecting through a fresh endpoint. Devices that cannot be isolated remain unbound. AX200 Wi‑Fi and NVIDIA acceleration are separate driver projects. |
+| IPC and scheduling | Synchronous calls, shared rings, futexes, and preemption stay. The IPC design calls for four inline words, bounded capability transfers, explicit cancellation, and single-core priority queues before SMP. Direct thread handoff moves to a later benchmark. The plan uses bounded low-latency budgets for audio and input. Hard real-time claims require separate timing analysis. |
+| Driver isolation and target hardware | Generic Intel/Realtek coverage gives way to actual targets: AQC107 Ethernet, AMD xHCI with the hub and Logitech receivers, NVMe/AHCI, and GOP output through the RTX 2070 SUPER. Driver restart now requires fencing DMA and interrupts, verifying reset, and reconnecting through a fresh endpoint. Devices that cannot be isolated remain unbound. AX200 Wi‑Fi and NVIDIA acceleration are separate driver projects. |
 | Storage and snapshots | The blueprint’s FAT32 + ext2 first becomes RAM VFS → OrionFS. FAT32 serves boot media, and ext2 becomes a read-only importer. OrionFS gets checksummed copy-on-write transactions and two durability barriers. Agent edits use a separate writable branch with a reviewed, atomic publish step. Filesystem branches, Git worktrees, and the kernel’s VmoClone have distinct semantics. |
 | Installer, login, and updates | The signed installer concept grows into a RAM-only live environment, explicit spare-disk selection, encrypted user data, offline recovery, and A/B system updates. The plan adds Argon2id login, wrapped recovery keys, a signed UEFI slot selector, authenticated system blocks, TUF update metadata, trial boot, and rollback. |
 | Desktop and apps | Software-first graphics was already in the blueprint. The backlog explicitly starts with a bounded copy on surface commit, plus focus isolation and a trusted attention key. tiny-skia is tested on the guest and Slint remains an evaluation. System software uses static ELF64. Third-party tools start with wasmi, a limited WASI interface, and a separate process per trust domain. POSIX and musl work starts with recompiled tools. Native Chromium, Wine, and existing binary compatibility remain separate projects. |
@@ -99,7 +160,7 @@ but for now it can be tested on a  small ubuntu-linux vm/windows pc and runs ins
 
 ## Where the backlog is stricter than the plan
 
-I added several gating decisions when writing the backlog. These affect what can count as complete.
+Some release gates require more evidence than the plan originally proposed.
 
 | Difference | Practical effect |
 |---|---|
