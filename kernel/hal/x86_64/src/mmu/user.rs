@@ -24,7 +24,13 @@ const CHILD: Space = Space(2);
 const A: u64 = 0x400000;
 mod tables;
 pub(crate) use tables::Setup;
+struct Root<'a> {
+    frame: Frame,
+    payer: &'a Budget<'a>,
+    _reservation: quartz_core::mem::Charge<'a>,
+}
 pub(crate) struct User<'a> {
+    roots: [Option<Root<'a>>; 8],
     hw: &'a mut tables::Hardware,
     cpu: Option<&'a crate::traps::xstate::Cpu>,
     frames: quartz_core::mem::TableFrames<'a, 'static>,
@@ -78,7 +84,12 @@ impl User<'_> {
         match s {
             LAB => Ok(self.hw.t.root),
             CHILD => Ok(self.hw.child),
-            _ => Err(Error::Denied),
+            _ => self
+                .roots
+                .get(Self::index(s)?)
+                .and_then(Option::as_ref)
+                .map(|r| r.frame.address())
+                .ok_or(Error::Denied),
         }
     }
     fn activate(&self, s: Space) -> Checked<()> {
@@ -95,9 +106,9 @@ impl User<'_> {
         }
         #[cfg(feature = "lab")]
         RELOADS.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: Only two arena-owned roots, sharing the entire supervisor
+        // SAFETY: Only registered roots, sharing the entire supervisor
         // half including this stack. PCID and PGE disabled, BSP exclusively
-        // owns both spaces. Reload flushes all translations before use.
+        // owns all spaces. Reload flushes all translations before use.
         unsafe {
             asm!("mov cr3,{}",in(reg)root,options(nostack));
         }
@@ -125,9 +136,18 @@ impl User<'_> {
     }
 }
 impl Translation for User<'_> {
-    fn table_reservation(&self, budget: &Budget<'_>, _: u64, _: u64) -> Checked<u64> {
+    fn table_reservation(&self, budget: &Budget<'_>, base: u64, bytes: u64) -> Checked<u64> {
         if self.frames.billed_to(budget) {
             Ok(0)
+        } else if self
+            .roots
+            .iter()
+            .flatten()
+            .any(|r| core::ptr::eq(r.payer, budget))
+        {
+            // Physical tables are owned by the supervisor. Bound each
+            // admitted process independently using the range ceiling.
+            quartz_core::mem::table_pages(base, bytes)
         } else {
             Err(Error::Denied)
         }
@@ -147,6 +167,9 @@ impl Translation for User<'_> {
     }
 }
 impl quartz_core::hal::RevokeTranslation for &mut User<'_> {
+    fn release_root(&mut self, space: Space) -> Checked<()> {
+        self.detach(space)
+    }
     fn invalidate_live(&mut self, space: Space, page: Page, expected: Mapping) {
         // Nonzero old leaf selects only the allocation-free walk. BSP only,
         // PCID disabled, no global user pages. install flushes before reuse.

@@ -85,18 +85,16 @@ or Other(raw) for an unrecognized nonzero u64. Neither implies retry.
 | CapClose / CapDerive / CapRevoke | Live local handle / DERIVE plus requested subset / REVOKE |
 | VmoCreate / VmoSeal | Bound budget MANAGE / CodeFactory MANAGE and source rights listed below |
 | VmMap / VmProtect / VmUnmap | MAP on both objects, authorized access for map or protect, exact original extent for protect or unmap |
-| ProcCreate / ProcCreateEmpty | Manager MANAGE and bound budget MANAGE |
+| ProcCreateEmpty | Manager MANAGE and bound budget MANAGE |
 | ProcLoad | Process MANAGE and same-budget source VMOs with MAP and requested rights |
 | ThreadCreate / ThreadStart | Process MANAGE / thread MANAGE |
 | TaskStop / TaskWait / FaultReply | MANAGE / WAIT plus MANAGE to obtain a fault token / single-use CALL |
 | ThreadExit / DebugLog | Calling thread only / explicit WRITE in lab-log only |
 
 Ordinary callers cannot request executable creation. The trusted initial
-image loader and manager-authorized archive construction seal private
-staging objects after removing the write mapping. Archive slices are
-bounded but do not establish signature provenance. Retire operation 16
-when callers migrate to verified images. New untrusted data requires
-explicit factory authority to become code. Recheck sealing on both map
+image loader seals its staging objects after removing the write mapping.
+The lab boot package is bound to the kernel by a digest. Authenticating the
+kernel itself remains a TRUST gate. New untrusted data requires explicit factory authority to become code. Recheck sealing on both map
 and protect, independent of the handle ceiling.
 
 ### M3 proposal pending ABI review
@@ -187,17 +185,23 @@ scenario. It conveys no authority. When launching the manager the last
 explicit handle is its construction authority. The optional lab debug
 grant follows the budget and address-space handles.
 
-ProcCreate takes manager and budget handles, the address and count of
-load descriptors, entry PC and the requested child process rights.
-Each descriptor is five little-endian u64 words holding destination,
-memory bytes, source offset in the immutable archive, file bytes and
-access. The process manager plans the ELF in user mode. Boot independently
-plans the immutable child entry in the supplied archive. The kernel compares
-the entry PC and every byte of the snapshot (at most eight descriptors)
-against that exact plan before construction. No plan means Denied. This
-binds the request to boot content. Release signing remains a TRUST gate.
-The initial child profile allows a single WAIT handle
-to its own process. It gets no archive or device capabilities.
+Operation 16 (ProcCreate) is permanently retired under USER-G8. Its number
+remains recognizable for diagnostics and dispatch returns Unsupported.
+Launch uses operations 82 and 83.
+
+The host converts the child ELF into a fixed package with magic QZSEG001,
+entry PC and three triples of address, memory length and file length.
+Numbers are little-endian u64. Concatenated initializers follow in RX, R
+and private data order. The host pins a SHA-256 digest of the entire archive
+after the 64-byte run field in the kernel's read-only segment. The kernel
+checks this before parsing the only ELF in the archive, init.
+
+The lab manager receives three sealed VMOs just before the construction
+handle. Text has READ, MAP and EXECUTE. Both others have READ and MAP.
+None permits writing, derivation, transfer or sealing. Boot binds the
+complete 168-byte ProcLoad snapshot including layout, handle generations,
+stack and SELF_WAIT. The separate single-page synthetic fixture has one RX
+grant instead. Bare init receives no archive, handles or IPC page.
 
 ThreadCreate takes a suspended process, the validated entry PC, a
 user argument and the supervision flag described below.
@@ -206,7 +210,7 @@ Reuse of the same start handle returns Busy.
 
 ## Versioned process construction (USER-E4)
 
-The existing v0 records, operations 16–18 and their results remain unchanged.
+The existing v0 records and operations 17–18 remain unchanged.
 67 (AddressSpaceCreate) stays reserved. This profile binds an empty private
 space to its suspended process. Independent spaces need separate lifetime
 and transfer policy. Neither extension accepts a raw space index.
@@ -222,7 +226,12 @@ and transfer policy. Neither extension accepts a raw space index.
   The first six words are major 1, total bytes, features 1, entry PC,
   initial stack top (0x60000000 in this profile), startup grant tag.
   Follow with one to eight 40-byte rows of VMO handle, destination address,
-  object offset, mapped bytes, protection (1 R, 3 RW, 5 RX). Maximum 368 bytes.
+  object offset, mapped bytes, protection (1 R, 3 RW, 5 RX, 11 PRIVATE_DATA). Maximum 368 bytes.
+  USER-G8 adds mode 11 for a sealed READ and MAP initializer. Copy the
+  selected pages into fresh RW/NX storage billed to the process budget.
+  Remove the temporary read mapping before launch. Retain both issuers
+  for revocation of the new mapping. No source write right is needed
+  or conferred. Earlier kernels reject the new mode as Denied.
   Reject incompatible versions or features as Unsupported, malformed sizes
   or stack as Invalid, unknown grant requests as Denied. Require disjoint
   page-aligned ranges below the bootstrap page, a covered RX entry and

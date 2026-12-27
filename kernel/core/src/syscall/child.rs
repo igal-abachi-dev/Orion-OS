@@ -32,9 +32,8 @@ pub struct Start {
 
 pub const TOP: u64 = 0x6000_0000;
 
-pub struct Child<'a, 'm, H: Platform, E> {
-    archive: &'m [u8],
-    approved: Option<(u64, &'m [[u64; 5]])>,
+pub struct Child<'a, H: Platform, E> {
+    manifest: Option<[u64; 21]>,
     process: Option<ObjectId>,
     bound: Option<&'a Budget<'a>>,
     thread: Option<ObjectId>,
@@ -49,11 +48,10 @@ pub struct Child<'a, 'm, H: Platform, E> {
     pub evidence: E,
     _platform: core::marker::PhantomData<fn(H)>,
 }
-impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
-    pub fn new(archive: &'m [u8], evidence: E) -> Self {
+impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
+    pub fn new(evidence: E) -> Self {
         Self {
-            archive,
-            approved: None,
+            manifest: None,
             process: None,
             bound: None,
             thread: None,
@@ -69,10 +67,10 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
             _platform: core::marker::PhantomData,
         }
     }
-    /// Installed by trusted boot code only. Without a plan v0 stays disabled.
-    pub fn with_plan(mut self, entry: u64, rows: &'m [[u64; 5]]) -> Self {
-        self.approved = Some((entry, rows));
-        self
+    /// Constrain the boot manager to the exact sealed layout, including
+    /// handle generations. Compare the private snapshot before any effect.
+    pub fn bind_manifest(&mut self, words: [u64; 21]) {
+        self.manifest = Some(words);
     }
     // The process and thread each have exactly one management handle. The
     // child receives only a separate WAIT reference to its process.
@@ -179,6 +177,9 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         op: Op,
         args: [u64; 6],
     ) -> Checked<u64> {
+        if op == Op::ProcCreate {
+            return Err(Error::Unsupported);
+        }
         let id = CapId::try_from(args[0])?;
         if self.bound.is_some_and(|owner| !core::ptr::eq(owner, b)) {
             return Err(Error::Denied);
@@ -206,11 +207,20 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                         self.evidence.event(Event::Denied)
                     }
                 })?;
+                if self.manifest.as_ref().is_some_and(|expected| {
+                    !bytes
+                        .iter()
+                        .copied()
+                        .eq(expected.iter().flat_map(|v| v.to_le_bytes()))
+                }) {
+                    self.evidence.event(Event::Denied);
+                    return Err(Error::Denied);
+                }
                 self.grant = Construction::begin(caps)?.load(b, proc, &image)?;
                 self.entry = image.entry;
                 Ok(0)
             }
-            Op::ProcCreate | Op::ProcCreateEmpty => {
+            Op::ProcCreateEmpty => {
                 let manager = caps.lookup(0, id, Kind::Process, Rights::MANAGE)?;
                 if !*caps
                     .store_mut()
@@ -226,27 +236,19 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
                 ) {
                     return Err(Error::Denied);
                 }
-                if op == Op::ProcCreateEmpty {
-                    quartz_abi::launch::negotiate(args[2], args[3])?;
-                    if args[4..] != [0, 0] {
-                        return Err(Error::Invalid);
-                    }
-                } else if args[5] != Rights::WAIT.bits() {
-                    self.evidence.event(Event::Denied);
-                    return Err(Error::Denied);
+                quartz_abi::launch::negotiate(args[2], args[3])?;
+                if args[4..] != [0, 0] {
+                    return Err(Error::Invalid);
                 }
                 if self.process.is_some() || self.thread.is_some() {
                     return Err(Error::Busy);
                 }
                 self.evidence.begin(caps, b);
-                if op == Op::ProcCreateEmpty {
-                    let proc = caps.store_mut().processes.insert(b, false)?;
-                    let parent = publish(caps, b, proc, Rights::MANAGE | Rights::WAIT)?;
-                    self.process = Some(proc);
-                    self.bound = Some(b);
-                    return Ok(parent.raw());
-                }
-                self.construct(caps, b, args)
+                let proc = caps.store_mut().processes.insert(b, false)?;
+                let parent = publish(caps, b, proc, Rights::MANAGE | Rights::WAIT)?;
+                self.process = Some(proc);
+                self.bound = Some(b);
+                Ok(parent.raw())
             }
             Op::ThreadCreate => {
                 let proc = caps.lookup(0, id, Kind::Process, Rights::MANAGE)?;
@@ -332,39 +334,6 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
             }
             _ => Err(Error::Unsupported),
         }
-    }
-    fn construct(
-        &mut self,
-        caps: &mut Caps<'a, H>,
-        b: &'a Budget<'a>,
-        args: [u64; 6],
-    ) -> Checked<u64> {
-        let [_, _, addr, count, entry, _] = args;
-        if !(1..=8).contains(&count) {
-            return Err(Error::Invalid);
-        }
-        let mut bytes = [0; 320];
-        let snapshot = &mut bytes[..count as usize * 40];
-        caps.store_mut()
-            .vm
-            .copy(b, LAB, addr, Buffer::FromUser(snapshot))?;
-        let (pc, rows) = self.approved.ok_or(Error::Denied)?;
-        if pc != entry
-            || rows.len() != count as usize
-            || !snapshot
-                .iter()
-                .copied()
-                .eq(rows.iter().flatten().flat_map(|v| v.to_le_bytes()))
-        {
-            return Err(Error::Denied);
-        }
-        let image = build::plan(self.archive, snapshot, entry)?;
-        let (proc, parent, grant) = Construction::begin(caps)?.commit(b, &image)?;
-        self.process = Some(proc);
-        self.grant = Some(grant);
-        self.bound = Some(b);
-        self.entry = entry;
-        Ok(parent.raw())
     }
     pub fn complete(
         &mut self,

@@ -21,3 +21,26 @@ No Box or general collection growth is authorized. Trace push writes into a fixe
 Trap handling, capability lookup, copy validation and copying, trace emission, revocation and teardown must not grow heap storage. Destruction can return pages. Explicit resource creation, derivation and mapping may allocate under the rules above. Keep future timer, scheduler and IPC fast paths allocation-free by reserving persistent structures at creation or admission. Include failure and cleanup tests for each new payer.
 
 USER-E9 checks rounding, overflow, DMA exhaustion, cleanup and the source inventory. The inventory is a review alarm for common allocation syntax. It cannot prove that an arbitrary new Rust expression or dependency is allocation-free. Review all changes to the helper, reservations, initialization loops, allocator or unsafe boundary independently.
+
+
+## Process admission and teardown (USER-G5)
+
+The BSP dispatcher has eight scheduling slots. Bare boot admits one restricted init.
+The lab admits two instances of the same boot image with private roots, frames,
+registers, budgets and caller-local handles. The legacy launch fixture remains
+separate pending the ProcLoad migration.
+
+The process budget pays for process and context slab rows, a thread charge,
+the extended-state reservation, a root reservation, range-based lower table
+reservations and its own VM objects. The supervisor independently limits physical
+page-table growth and the shared capability directory. The extended-state
+reservation is conservative while the saved area sits inside a slab row.
+Admission finishes for the entire boot group before the first scheduling decision.
+
+The registry lends a caller only while its generation-checked slot is borrowed.
+At termination, switch to the supervisor root before invalidating the process's
+leaves, releasing the empty root, closing local slots and reaping the thread.
+The G5 lab checks each payer immediately at reap. It also fails each successive
+heap request during boot group creation and checks all budgets and physical
+frames after rollback. The synthetic failure switch is absent from bare builds.
+

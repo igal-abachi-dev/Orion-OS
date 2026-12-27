@@ -47,9 +47,10 @@ pub fn build_kernel(root: &Path, lab: bool, log: bool) -> Result<Vec<u8>, String
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
     }
-    let data = std::fs::read(root.join(target).join("x86_64-unknown-none/release/quartz"))
+    let mut data = std::fs::read(root.join(target).join("x86_64-unknown-none/release/quartz"))
         .map_err(|e| e.to_string())?;
     inspect(&data)?;
+    live::bind_module(&mut data, &live::programs(lab)?)?;
     Ok(data)
 }
 

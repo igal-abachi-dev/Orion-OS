@@ -14,6 +14,7 @@ impl Setup {
         budget: &'a Budget<'a>,
     ) -> Checked<User<'a>> {
         Ok(User {
+            roots: core::array::from_fn(|_| None),
             hw: &mut self.hw,
             cpu: self.cpu.as_ref(),
             frames: TableFrames::new(pool, budget, self.ledger)?,
@@ -80,7 +81,73 @@ impl Frames for User<'_> {
         self.hw.write(f.address(), None)
     }
 }
-impl User<'_> {
+impl<'a> User<'a> {
+    pub(super) fn index(s: Space) -> Checked<usize> {
+        usize::try_from(s.0.checked_sub(3).ok_or(Error::Denied)?).map_err(|_| Error::Denied)
+    }
+    pub(crate) fn attach(&mut self, s: Space, payer: &'a Budget<'a>) -> Checked<()> {
+        let slot = self.roots.get_mut(Self::index(s)?).ok_or(Error::Quota)?;
+        if slot.is_some() {
+            return Err(Error::Busy);
+        }
+        let reservation = payer.charge(quartz_core::mem::Cost {
+            tables: 1,
+            ..Default::default()
+        })?;
+        let frame = self.frames.take(|f| {
+            self.hw.write(f.address(), None)?;
+            // Share only the immutable upper-half links, including the
+            // supervisor scratch window. Publish after the entire copy.
+            for i in 256..512 {
+                let entry = self
+                    .hw
+                    .t
+                    .load(self.hw.t.root, (i as u64) << 39, 39)
+                    .map_err(|_| Error::Invalid)?;
+                if entry & 4 != 0 {
+                    return Err(Error::Denied);
+                }
+                if entry != 0 {
+                    self.hw.write(f.address(), Some((i, entry)))?;
+                }
+            }
+            Ok(())
+        })?;
+        *slot = Some(Root {
+            frame,
+            payer,
+            _reservation: reservation,
+        });
+        Ok(())
+    }
+    pub(super) fn detach(&mut self, s: Space) -> Checked<()> {
+        let index = Self::index(s)?;
+        let p = self.root(s)?;
+        if p == controls().0 {
+            return Err(Error::Busy);
+        }
+        for i in 0..256 {
+            if self.load(p, i << 39, 39)? != 0 {
+                return Err(Error::Busy);
+            }
+        }
+        self.frames.release(Frame::from_address(p)?)?;
+        self.roots[index] = None;
+        Ok(())
+    }
+    /// Also called on partial construction, after dropping the VM.
+    pub(crate) fn cleanup(&mut self) -> Checked<()> {
+        self.activate(LAB)?;
+        for i in 0..self.roots.len() {
+            if self.roots[i].is_some() {
+                self.detach(Space(i as u64 + 3))?;
+            }
+        }
+        if self.frames.count() != 0 {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
     pub(super) fn owns(&self, p: u64) -> bool {
         self.hw.owns(p) && Frame::from_address(p).is_ok_and(|f| self.frames.is_data(f))
     }

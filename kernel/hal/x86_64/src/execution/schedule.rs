@@ -2,11 +2,11 @@
 //! remains live when the next address space is selected.
 use super::*;
 use crate::timer;
-use quartz_core::{
-    hal::Space,
-    sched::{Slice, yield_request},
-};
+use quartz_core::hal::Space;
+#[cfg(feature = "lab")]
+use quartz_core::sched::{Slice, yield_request};
 
+#[cfg(feature = "lab")]
 fn pick<const N: usize>(queue: &mut Scheduler<'_, N>) -> Checked<Slice> {
     loop {
         let now = timer::now();
@@ -16,16 +16,16 @@ fn pick<const N: usize>(queue: &mut Scheduler<'_, N>) -> Checked<Slice> {
         timer::idle_until(queue.next_ready(now)?.ok_or(Error::NotReady)?);
     }
 }
-fn run(
+pub(super) fn run(
     vm: &Memory<'_, '_>,
     space: Space,
     f: &mut ring::Frame,
     state: &mut xstate::State<'_>,
-    slice: Slice,
+    ns: u64,
 ) -> Checked<(u64, bool)> {
     vm.platform().switch(space)?;
     f.flags |= 1 << 9;
-    timer::arm(slice.ns);
+    timer::arm(ns);
     let mut spurious = false;
     let result = loop {
         let trap = entry::enter(vm, space, f, state);
@@ -42,6 +42,7 @@ fn run(
     }
     result.map(|addr| (addr, spurious))
 }
+#[cfg(feature = "lab")]
 pub(super) fn yielded(f: &mut ring::Frame) -> bool {
     if f.vector != ring::SYSCALL || f.rax != quartz_abi::Syscall::ThreadYield as u64 {
         return false;
@@ -52,6 +53,7 @@ pub(super) fn yielded(f: &mut ring::Frame) -> bool {
 }
 /// The legacy ThreadStart contract parks the caller until completion.
 /// Its sole runnable peer still observes refill and preemption boundaries.
+#[cfg(feature = "lab")]
 pub(super) fn run_single(
     queue: &mut Scheduler<'_, 2>,
     id: usize,
@@ -65,7 +67,7 @@ pub(super) fn run_single(
         if slice.id != id {
             return Err(Error::Invalid);
         }
-        let result = run(vm, space, f, state, slice);
+        let result = run(vm, space, f, state, slice.ns);
         let timer_irq = result.is_ok() && f.vector == 48;
         queue.finish(
             timer::now(),
@@ -135,7 +137,7 @@ pub(super) fn prove<'a>(
         let slice = pick(&mut queue)?;
         let i = slice.id;
         let f = &mut frames[i];
-        spurious |= run(&vm, spaces[i], f, &mut states[i], slice)?.1;
+        spurious |= run(&vm, spaces[i], f, &mut states[i], slice.ns)?.1;
 
         let why = if f.vector == 48 {
             irq[i] += 1;

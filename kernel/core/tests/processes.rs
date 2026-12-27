@@ -43,12 +43,14 @@ fn user_g5_context_and_caller_survive_peer_exit() {
     assert_eq!(s.thread, first);
     let (one, c) = tasks.context(first).unwrap();
     *c += 1;
+    let first_owner = one.owner();
+    let first_space = one.space();
     tasks.finish(1, Switch::Yield).unwrap();
     assert_eq!(tasks.pick(1).unwrap().unwrap().thread, second);
     let (two, c) = tasks.context(second).unwrap();
     assert_eq!(*c, 9);
-    assert_ne!(one.space(), two.space());
-    assert_ne!(one.owner(), two.owner());
+    assert_ne!(first_space, two.space());
+    assert_ne!(first_owner, two.owner());
     assert!(std::ptr::eq(two.budget(), &b));
     assert_eq!(tasks.reap(second), Err(Error::Busy));
     tasks.finish(2, Switch::Exit).unwrap();
@@ -62,4 +64,63 @@ fn user_g5_context_and_caller_survive_peer_exit() {
     assert_eq!(*tasks.context(first).unwrap().1, 8);
     drop(tasks);
     assert_eq!((a.used(), b.used()), Default::default());
+}
+
+#[test]
+fn user_g5_service_and_idle_belong_to_selected_generation() {
+    let b = bank(2, 8, 1);
+    let q = CpuQuota::new(10, 100).unwrap();
+    let mut tasks = Registry::<(), 1>::default();
+    let old = tasks.admit(&b, &q, ()).unwrap();
+    assert_eq!(tasks.pick(0).unwrap().unwrap().ns, 10);
+    tasks.finish(4, Switch::Yield).unwrap();
+    tasks.service(old, 10).unwrap();
+    assert!(tasks.pick(11).unwrap().is_none());
+    assert_eq!(tasks.next_ready(11).unwrap(), Some(100));
+    assert_eq!(tasks.pick(100).unwrap().unwrap().ns, 10);
+    tasks.finish(101, Switch::Exit).unwrap();
+    tasks.service(old, 102).unwrap();
+    tasks.reap(old).unwrap();
+    tasks.admit(&b, &q, ()).unwrap();
+    assert_eq!(tasks.service(old, 103), Err(Error::Stale));
+    assert_eq!(tasks.pick(103).unwrap().unwrap().ns, 8);
+}
+
+#[test]
+fn user_g9_thread_slots_are_independent_of_process_identity() {
+    use quartz_abi::task::ThreadLayout;
+    let b = bank(12, 32, 4);
+    let q = CpuQuota::new(100, 100).unwrap();
+    let mut tasks = Registry::<u64, 4>::default();
+    let leader = tasks.admit(&b, &q, 1).unwrap();
+    let pair = ThreadLayout::worker(1).unwrap();
+    assert!(ThreadLayout::decode(pair.stack(), pair.tls() + 4096).is_err());
+    assert!(ThreadLayout::decode(pair.stack() + 1, pair.tls()).is_err());
+    assert!(ThreadLayout::worker(0).is_err());
+    let owner = tasks.context(leader).unwrap().0.owner();
+    let worker = tasks.suspend_new(leader, pair, 2).unwrap();
+    let used = b.used();
+    assert_eq!(tasks.suspend_new(leader, pair, 3), Err(Error::Busy));
+    assert_eq!(used, b.used());
+    let other = tasks.admit(&b, &q, 4).unwrap();
+    assert_eq!(tasks.start(other, worker), Err(Error::Denied));
+    assert_eq!(tasks.start(leader, worker), Ok(()));
+    assert_eq!(tasks.start(leader, worker), Err(Error::Busy));
+    assert_eq!(tasks.pick(0).unwrap().unwrap().thread, leader);
+    tasks.finish(1, Switch::Exit).unwrap();
+    assert!(!tasks.last(leader).unwrap());
+    tasks.reap(leader).unwrap();
+    let replacement = tasks.admit(&b, &q, 5).unwrap();
+    assert_ne!(tasks.context(replacement).unwrap().0.owner(), owner);
+    assert_eq!(tasks.context(worker).unwrap().0.owner(), owner);
+    assert_eq!(tasks.start(leader, worker), Err(Error::Stale));
+    assert_eq!(tasks.pick(1).unwrap().unwrap().thread, other);
+    tasks.finish(2, Switch::Yield).unwrap();
+    assert_eq!(tasks.pick(2).unwrap().unwrap().thread, worker);
+    assert_eq!(*tasks.context(worker).unwrap().1, 2);
+    tasks.finish(3, Switch::Exit).unwrap();
+    assert!(tasks.last(worker).unwrap());
+    tasks.reap(worker).unwrap();
+    drop(tasks);
+    assert_eq!(b.used(), Cost::default());
 }

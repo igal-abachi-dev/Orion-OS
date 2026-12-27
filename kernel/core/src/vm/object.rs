@@ -147,6 +147,13 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         self.objects.get(id, Kind::Vmo)?.sealed.set(true);
         Ok(())
     }
+    pub(crate) fn require_sealed(&self, id: ObjectId) -> Result<(), Error> {
+        if self.objects.get(id, Kind::Vmo)?.sealed.get() {
+            Ok(())
+        } else {
+            Err(Error::Denied)
+        }
+    }
     fn check_seal(&self, id: ObjectId, access: Access) -> Result<(), Error> {
         match (self.objects.get(id, Kind::Vmo)?.sealed.get(), access) {
             (true, Access::ReadWrite) | (false, Access::ReadExecute) => Err(Error::Denied),
@@ -364,6 +371,13 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         self.trim();
         removed
     }
+    pub(crate) fn retire_private(&mut self, space: Space) -> Result<(), Error>
+    where
+        H: crate::hal::RevokeTranslation,
+    {
+        self.retire_space(space);
+        self.hal.release_root(space)
+    }
     /// Called after the space is quiescent. Teardown and rollback must not
     /// leave partially detached regions on a recoverable unmap failure.
     pub(crate) fn retire_space(&mut self, space: Space)
@@ -376,6 +390,22 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
             }
         }
         self.trim();
+    }
+    /// Only the loader may tear down a fixed private runtime extent.
+    /// Partial construction may have published neither or only one region.
+    pub(crate) fn retire_runtime(&mut self, space: Space, base: u64, bytes: u64)
+    where
+        H: crate::hal::RevokeTranslation,
+    {
+        for k in 0..self.regions.len() {
+            if self.regions[k].as_ref().is_some_and(|r| {
+                r.space == space && r.base == base && r.bytes == bytes && r.authority.is_none()
+            }) {
+                self.retire(k);
+                self.trim();
+                break;
+            }
+        }
     }
     fn retire(&mut self, k: usize)
     where

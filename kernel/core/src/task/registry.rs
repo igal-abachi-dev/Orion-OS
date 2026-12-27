@@ -5,37 +5,44 @@ use crate::{
     mem::{Budget, ObjectId, Slab},
     sched::{Band, CpuQuota, Scheduler, Switch},
 };
-use quartz_abi::{Error, Kind};
+use quartz_abi::{Error, Kind, task::ThreadLayout};
 
-#[derive(Clone, Copy)]
+/// Borrowed only while the registry cannot reap or reuse the slot.
 pub struct Caller<'a> {
     owner: usize,
+    quota: &'a CpuQuota<'a>,
+    authority: Option<(ObjectId, u64)>,
     budget: &'a Budget<'a>,
 }
 impl<'a> Caller<'a> {
-    pub fn owner(self) -> usize {
+    pub fn owner(&self) -> usize {
         self.owner
     }
-    pub fn budget(self) -> &'a Budget<'a> {
+    pub fn budget(&self) -> &'a Budget<'a> {
         self.budget
     }
-    pub fn space(self) -> Space {
+    pub fn space(&self) -> Space {
         // Slots 1 and 2 belong to the legacy boot fixtures.
         Space(3 + self.owner as u64)
     }
 }
 struct Thread<T> {
     process: ObjectId,
+    layout: Option<ThreadLayout>,
+    slot: usize,
+    started: bool,
     context: T,
 }
 pub struct Dispatch {
     pub thread: ObjectId,
     pub ns: u64,
 }
+mod workers;
 pub struct Registry<'a, T, const N: usize> {
     processes: Slab<'a, Caller<'a>, N>,
     threads: Slab<'a, Thread<T>, N>,
     ready: Scheduler<'a, N>,
+    owners: [bool; N],
     slots: [Option<ObjectId>; N],
 }
 impl<T, const N: usize> Default for Registry<'_, T, N> {
@@ -44,6 +51,7 @@ impl<T, const N: usize> Default for Registry<'_, T, N> {
             processes: Slab::new(Kind::Process),
             threads: Slab::new(Kind::Thread),
             ready: Scheduler::new(),
+            owners: [false; N],
             slots: [None; N],
         }
     }
@@ -57,31 +65,120 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
         context: T,
     ) -> Result<ObjectId, Error> {
         let owner = self
+            .owners
+            .iter()
+            .position(|&live| !live)
+            .filter(|&i| i < 65536)
+            .ok_or(Error::Quota)?;
+        let process = self.processes.insert(
+            budget,
+            Caller {
+                owner,
+                budget,
+                quota,
+                authority: None,
+            },
+        )?;
+        match self.insert(process, None, context) {
+            Ok(id) => {
+                self.owners[owner] = true;
+                Ok(id)
+            }
+            Err(e) => {
+                self.processes.close(process)?;
+                Err(e)
+            }
+        }
+    }
+    fn insert(
+        &mut self,
+        process: ObjectId,
+        layout: Option<ThreadLayout>,
+        context: T,
+    ) -> Result<ObjectId, Error> {
+        let slot = self
             .slots
             .iter()
             .position(Option::is_none)
-            .filter(|&index| index < 65536)
             .ok_or(Error::Quota)?;
-        let process = self.processes.insert(budget, Caller { owner, budget })?;
-        let thread = match self.threads.insert(budget, Thread { process, context }) {
-            Ok(id) => id,
-            Err(e) => {
-                self.processes.close(process)?;
-                return Err(e);
-            }
-        };
-        if let Err(e) = self.ready.admit(owner, budget, quota, Band::Normal) {
+        let caller = self.processes.get(process, Kind::Process)?;
+        let thread = self.threads.insert(
+            caller.budget,
+            Thread {
+                process,
+                context,
+                slot,
+                layout,
+                started: layout.is_none(),
+            },
+        )?;
+        if let Err(e) = self
+            .ready
+            .admit(slot, caller.budget, caller.quota, Band::Normal)
+        {
             self.threads.close(thread)?;
-            self.processes.close(process)?;
             return Err(e);
         }
-        self.slots[owner] = Some(thread);
+        if layout.is_some() {
+            self.ready.park(slot)?;
+        }
+        self.slots[slot] = Some(thread);
         Ok(thread)
     }
-    pub fn context(&mut self, id: ObjectId) -> Result<(Caller<'a>, &mut T), Error> {
+    fn thread(&self, id: ObjectId) -> Result<&Thread<T>, Error> {
+        self.threads.get(id, Kind::Thread)
+    }
+    pub fn caller(&self, id: ObjectId) -> Result<&Caller<'a>, Error> {
+        self.processes.get(self.thread(id)?.process, Kind::Process)
+    }
+    pub fn layout(&self, id: ObjectId) -> Result<Option<ThreadLayout>, Error> {
+        Ok(self.thread(id)?.layout)
+    }
+    pub fn suspend_new(
+        &mut self,
+        parent: ObjectId,
+        layout: ThreadLayout,
+        context: T,
+    ) -> Result<ObjectId, Error> {
+        let process = self.thread(parent)?.process;
+        for &id in self.slots.iter().flatten() {
+            let t = self.thread(id)?;
+            if t.process == process && t.layout == Some(layout) {
+                return Err(Error::Busy);
+            }
+        }
+        self.processes.retain(process)?;
+        let result = self.insert(process, Some(layout), context);
+        if result.is_err() {
+            self.processes.close(process)?
+        }
+        result
+    }
+    pub fn start(&mut self, caller: ObjectId, target: ObjectId) -> Result<(), Error> {
+        if self.thread(caller)?.process != self.thread(target)?.process {
+            return Err(Error::Denied);
+        }
+        let t = self.threads.get_mut(target)?;
+        if t.started {
+            return Err(Error::Busy);
+        }
+        self.ready.wake(t.slot)?;
+        t.started = true;
+        Ok(())
+    }
+    pub fn last(&self, id: ObjectId) -> Result<bool, Error> {
+        let process = self.thread(id)?.process;
+        for &other in self.slots.iter().flatten() {
+            if other != id && self.thread(other)?.process == process {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    pub fn context(&mut self, id: ObjectId) -> Result<(&Caller<'a>, &mut T), Error> {
         let t = self.threads.get_mut(id)?;
         Ok((
-            *self.processes.get(t.process, Kind::Process)?,
+            self.processes.get(t.process, Kind::Process)?,
             &mut t.context,
         ))
     }
@@ -98,14 +195,26 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
     pub fn finish(&mut self, now: u64, why: Switch) -> Result<(), Error> {
         self.ready.finish(now, why)
     }
+    pub fn next_ready(&self, now: u64) -> Result<Option<u64>, Error> {
+        self.ready.next_ready(now)
+    }
+    pub fn service(&mut self, id: ObjectId, now: u64) -> Result<(), Error> {
+        let slot = self.thread(id)?.slot;
+        self.ready.service(slot, self.ready.boundary(), now)
+    }
     /// The caller must detach mappings and close the CSpace before slot reuse.
     pub fn reap(&mut self, id: ObjectId) -> Result<(), Error> {
         let process = self.threads.get(id, Kind::Thread)?.process;
         let owner = self.processes.get(process, Kind::Process)?.owner;
-        self.ready.reap(owner)?;
+        let slot = self.thread(id)?.slot;
+        let last = self.last(id)?;
+        self.ready.reap(slot)?;
         self.threads.close(id)?;
         self.processes.close(process)?;
-        self.slots[owner] = None;
+        self.slots[slot] = None;
+        if last {
+            self.owners[owner] = false;
+        }
         Ok(())
     }
 }

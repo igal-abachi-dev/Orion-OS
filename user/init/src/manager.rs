@@ -1,5 +1,5 @@
 //! The unprivileged manager selects only the boot-approved archive layout.
-use orion_elf::{Machine, plan};
+use orion_elf::package;
 use orion_rt::calls;
 use quartz_abi::{Error, Rights};
 pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), orion_rt::CallError> {
@@ -17,36 +17,15 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), or
         .map_err(|_| Error::Invalid)?
         .get("child")
         .ok_or(Error::Invalid)?;
-    let plan = plan(binary, Machine::X86_64)?;
-    let segments = plan.archive_rows(archive)?;
-    #[cfg(feature = "lab")]
-    {
-        let mut altered = segments;
-        altered[0][2] = 0;
-        if calls::process(
-            authority,
-            budget,
-            &altered[..plan.segments().len()],
-            plan.entry,
-            Rights::WAIT.bits(),
-        ) != Err(Error::Denied.into())
-        {
-            return Err(Error::Denied.into());
-        }
-    }
-    let proc = |grant| {
-        calls::process(
-            authority,
-            budget,
-            &segments[..plan.segments().len()],
-            plan.entry,
-            grant,
-        )
-    };
-    if proc(Rights::MANAGE.bits()) != Err(Error::Denied.into()) {
-        return Err(Error::Denied.into());
-    }
-
+    let image = package::decode(binary)?;
+    let start = (thread.boot.count as usize)
+        .checked_sub(4)
+        .ok_or(Error::Invalid)?;
+    let handles = thread.boot.handles[start..start + 3]
+        .try_into()
+        .map_err(|_| Error::Invalid)?;
+    let words = image.manifest(handles);
+    let proc = || calls::empty_process(authority, budget);
     use quartz_abi::task::{FAULT, STOPPED, SUPERVISE};
     let mut stale = None;
     let cases = &[
@@ -71,8 +50,24 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), or
         _ => return Err(Error::Invalid.into()),
     };
     for (index, &(mode, supervision)) in cases[..count].iter().enumerate() {
-        let p = proc(Rights::WAIT.bits())?;
-        let t = calls::thread(p, plan.entry, mode, supervision)?;
+        let p = proc()?;
+        if index == 0 {
+            for (i, bad) in [
+                (3, image.entry + 1),
+                (5, Rights::MANAGE.bits()),
+                (6, words[11]),
+                (9, 0),
+                (20, 3),
+            ] {
+                let mut altered = words;
+                altered[i] = bad;
+                if calls::load_process(p, &altered) != Err(Error::Denied.into()) {
+                    return Err(Error::Denied.into());
+                }
+            }
+        }
+        calls::load_process(p, &words)?;
+        let t = calls::thread(p, image.entry, mode, supervision)?;
         if calls::wait(p) != Err(Error::Busy.into()) {
             return Err(Error::Invalid.into());
         }
@@ -133,7 +128,7 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), or
         }
         if mode == 1 {
             calls::close(p)?;
-            if proc(Rights::WAIT.bits()) != Err(Error::Busy.into())
+            if proc() != Err(Error::Busy.into())
                 || calls::wait(t)? != [STOPPED, 0, 0, 0]
                 || calls::wait(p) != Err(Error::Stale.into())
             {

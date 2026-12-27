@@ -15,11 +15,43 @@ pub fn archive() -> Result<Vec<u8>, String> {
 pub(crate) fn programs(lab: bool) -> Result<Vec<u8>, String> {
     let init = super::user::program("init", lab)?;
     let child = super::user::program("child", lab)?;
+    let plan =
+        orion_elf::plan(&child, orion_elf::Machine::X86_64).map_err(|e| format!("child {e:?}"))?;
+    let mut packed = vec![0; child.len() + 88];
+    let n =
+        orion_elf::package::encode(&plan, &mut packed).map_err(|e| format!("segments {e:?}"))?;
+    let child = &packed[..n];
     let mut data = vec![0; child.len() + init.len() + 512];
-    let n = archive::encode(&[("init", &init), ("child", &child)], &mut data)
+    let n = archive::encode(&[("init", &init), ("child", child)], &mut data)
         .map_err(|e| format!("{e:?}"))?;
     data.truncate(n);
     Ok(data)
+}
+// The R segment starts with the 8-byte build identity, 64-byte run
+// field and a dedicated digest. Trust in the kernel itself is a TRUST gate.
+fn anchor(elf: &[u8]) -> Result<usize, String> {
+    super::inspect(elf)?;
+    let off = u64::from_le_bytes(elf[128..136].try_into().unwrap()) as usize;
+    let size = u64::from_le_bytes(elf[152..160].try_into().unwrap());
+    if size < 104 || elf.get(off..off + 8) != Some(b"Quartz\0\0") {
+        return Err("module anchor".into());
+    }
+    Ok(off + 72)
+}
+pub(super) fn bind_module(elf: &mut [u8], module: &[u8]) -> Result<(), String> {
+    let i = anchor(elf)?;
+    if elf[i..i + 32] != [0; 32] {
+        return Err("occupied module anchor".into());
+    }
+    elf[i..i + 32].copy_from_slice(&archive::digest(module));
+    Ok(())
+}
+pub fn verify_module(elf: &[u8], module: &[u8]) -> Result<(), String> {
+    let i = anchor(elf)?;
+    if elf[i..i + 32] != archive::digest(module) {
+        return Err("module digest".into());
+    }
+    Ok(())
 }
 pub fn verified(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let manifest: serde_json::Value =
@@ -49,7 +81,7 @@ pub fn assemble(
     license: &[u8],
     notices: &[u8],
 ) -> Result<DriveSpec, String> {
-    super::inspect(elf)?;
+    verify_module(elf, module)?;
     if loader.is_empty() || license.is_empty() || notices.is_empty() {
         return Err("missing loader or notices".into());
     }

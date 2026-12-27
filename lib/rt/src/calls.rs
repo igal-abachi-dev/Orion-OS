@@ -13,19 +13,6 @@ pub fn exit(code: u64) -> ! {
 pub fn device_check(handle: u64) -> Reply {
     call(Op::DeviceControl as u64, [handle, 0, 0, 0, 0, 0])
 }
-pub fn process(parent: u64, budget: u64, segments: &[[u64; 5]], entry: u64, grant: u64) -> Reply {
-    call(
-        Op::ProcCreate as u64,
-        [
-            parent,
-            budget,
-            segments.as_ptr() as u64,
-            segments.len() as u64,
-            entry,
-            grant,
-        ],
-    )
-}
 pub fn thread(process: u64, entry: u64, mode: u64, supervision: u64) -> Reply {
     call(
         Op::ThreadCreate as u64,
@@ -115,6 +102,10 @@ pub fn check(boot: &Bootstrap, scenario: u64) -> Result<(), CallError> {
             Err(Error::Invalid.into())
         }
     }
+    expect(
+        call(Op::ProcCreate as u64, [b, s, 1, 1, 1, 1]),
+        Error::Unsupported,
+    )?;
     expect(call(u64::MAX, [0; 6]), Error::Unsupported)?;
     expect(call(Op::VmoClone as u64, [0; 6]), Error::Unsupported)?;
     expect(
@@ -130,7 +121,11 @@ pub fn check(boot: &Bootstrap, scenario: u64) -> Result<(), CallError> {
     expect(log(b, b"denied"), Error::Denied)?;
     let count = boot
         .count
-        .checked_sub(u64::from(scenario != 0) + u64::from(scenario == 4))
+        .checked_sub(match scenario {
+            0 => 0,
+            4 => 2,
+            _ => 4,
+        })
         .ok_or(Error::Invalid)?;
     if count == 3 {
         expect(

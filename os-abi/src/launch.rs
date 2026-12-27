@@ -105,3 +105,7 @@ pub fn decode_startup(page: &[u8]) -> Result<Option<CapId>, Error> {
         _ => Err(Error::Invalid),
     }
 }
+
+/// ProcLoad mode for a sealed read-only initializer copied into fresh,
+/// private RW/NX pages. The original VMO never gains write authority.
+pub const PRIVATE_DATA: u64 = 11;

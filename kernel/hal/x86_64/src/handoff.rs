@@ -211,6 +211,12 @@ pub unsafe fn take(tag: *const [u64; 3], requests: *const Requests) -> Result<&'
     // from the writable kernel, permanently reserved from the frame pool.
     // Every private root retains this immutable module at the same RO/NX VA.
     let blob = unsafe { core::slice::from_raw_parts(a as *const u8, len as usize) };
+    // SAFETY: The linker reserves this complete 32-byte field just beyond
+    // RUN in the read-only segment, stamped before the kernel is loaded.
+    let expected = unsafe { core::ptr::read_volatile(&raw const super::MODULE_DIGEST) };
+    if archive::digest(blob) != expected {
+        return Err("module digest");
+    }
     archive::Archive::parse(blob)
         .map_err(|_| "archive")?
         .get("init")

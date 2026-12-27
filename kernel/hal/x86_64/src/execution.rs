@@ -1,15 +1,17 @@
 //! Initial address space construction while the user thread is suspended.
 #![forbid(unsafe_code)]
 use crate::{
-    handoff::{self, State},
+    handoff::State,
     mmu::user::{Setup, User},
     traps::entry,
 };
-use quartz_abi::{Error, Rights};
+use quartz_abi::Error;
+#[cfg(feature = "lab")]
+use quartz_abi::Rights;
 use quartz_core::{
     hal::{Access, PAGE_BYTES as PAGE},
     mem::{Budget, Cost, Pool},
-    syscall::{CHILD, LAB, Platform},
+    syscall::{LAB, Platform},
 };
 type Checked<T> = core::result::Result<T, Error>;
 type Trace = quartz_core::trace::Diagnostics<32>;
@@ -20,13 +22,17 @@ mod checks;
 use crate::serial;
 #[cfg(feature = "lab")]
 use checks::Evidence;
-#[cfg(not(feature = "lab"))]
-#[derive(Default)]
-struct Evidence;
-#[cfg(not(feature = "lab"))]
-impl syscall::Observer<&mut User<'_>> for Evidence {}
+mod processes;
+#[cfg(feature = "lab")]
+use crate::handoff;
 use crate::traps::{ring, xstate};
-use quartz_core::sched::{Band, CpuQuota, Scheduler, Switch};
+use quartz_core::sched::{CpuQuota, Switch};
+#[cfg(feature = "lab")]
+use quartz_core::{
+    sched::{Band, Scheduler},
+    syscall::{CHILD, TOP},
+    task::Death,
+};
 #[cfg(feature = "lab")]
 mod contexts;
 mod schedule;
@@ -35,12 +41,12 @@ use quartz_abi::wire::Bootstrap;
 use quartz_abi::{CapId, Kind};
 #[cfg(feature = "lab")]
 use quartz_core::cap::References;
-use quartz_core::{
-    syscall::{self, ARCHIVE, BOOT, Inventory, SCRATCH, STACK, STACK_BYTES, TLS, TOP, load_into},
-    task::Death,
+use quartz_core::syscall::{
+    self, ARCHIVE, BOOT, Inventory, SCRATCH, STACK, STACK_BYTES, TLS, load_into,
 };
 pub(super) type Memory<'a, 'p> = syscall::Memory<'a, &'a mut User<'p>>;
 type Caps<'a, 'p> = syscall::Caps<'a, &'a mut User<'p>>;
+#[cfg(feature = "lab")]
 fn install<'a>(
     vm: &mut Memory<'a, '_>,
     b: &'a Budget<'a>,
@@ -51,6 +57,7 @@ fn install<'a>(
 ) -> Checked<()> {
     load_into(vm, b, LAB, address, bytes, data, access)
 }
+#[cfg(feature = "lab")]
 fn launch<'a>(
     user: &'a mut User<'_>,
     pool: &'a Pool<'static>,
@@ -62,13 +69,6 @@ fn launch<'a>(
     let files = quartz_boot::archive::Archive::parse(archive).map_err(|_| Error::Invalid)?;
     let image = files.get("init").ok_or(Error::Invalid)?;
     let plan = orion_elf::plan(image, orion_elf::Machine::X86_64)?;
-    #[cfg(feature = "lab")]
-    let child_plan = orion_elf::plan(
-        files.get("child").ok_or(Error::Invalid)?,
-        orion_elf::Machine::X86_64,
-    )?;
-    #[cfg(feature = "lab")]
-    let rows = child_plan.archive_rows(archive)?;
     let mut vm = Memory::new(pool, user);
 
     for s in plan.segments() {
@@ -117,11 +117,8 @@ fn launch<'a>(
         parent,
         state: Run::Parent,
         calls: syscall::Calls::default(),
-        #[cfg(not(feature = "lab"))]
-        child: syscall::Child::new(&[], Default::default()),
         #[cfg(feature = "lab")]
-        child: syscall::Child::new(archive, Default::default())
-            .with_plan(child_plan.entry, &rows[..child_plan.segments().len()]),
+        child: syscall::Child::new(Default::default()),
         caps: Caps::with_directory(Inventory::new(vm), b, 1)?,
     };
     let caps = &mut kernel.caps;
@@ -172,8 +169,21 @@ fn launch<'a>(
                 0xb8, 19, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
             ];
             kernel.parent.rdx = 4;
-            boot.handles[boot.count as usize] = syscall::sample_code(caps, b, &sample)?.raw();
+            boot.handles[boot.count as usize] =
+                syscall::boot_segment(caps, b, &sample, PAGE, true)?.raw();
             boot.count += 1;
+        }
+        let packaged = handoff::stage() >= 7 && handoff::fault() != 18;
+        if packaged {
+            let package = orion_elf::package::decode(files.get("child").ok_or(Error::Invalid)?)?;
+            let mut handles = [0; 3];
+            for (i, row) in package.rows.iter().enumerate() {
+                handles[i] =
+                    syscall::boot_segment(caps, b, row.data, row.pages() * PAGE, i == 0)?.raw();
+                boot.handles[boot.count as usize] = handles[i];
+                boot.count += 1;
+            }
+            kernel.child.bind_manifest(package.manifest(handles));
         }
         if handoff::stage() >= 7 {
             let manager = caps.store_mut().processes.insert(b, true)?;
@@ -195,8 +205,10 @@ fn launch<'a>(
             #[cfg(feature = "lab-log")]
             (handoff::stage() >= 6).then_some((Kind::Debug, Rights::WRITE)),
             #[cfg(feature = "lab")]
-            (handoff::fault() == 18)
+            (packaged || handoff::fault() == 18)
                 .then_some((Kind::Vmo, Rights::READ | Rights::MAP | Rights::EXECUTE)),
+            packaged.then_some((Kind::Vmo, Rights::READ | Rights::MAP)),
+            packaged.then_some((Kind::Vmo, Rights::READ | Rights::MAP)),
             (handoff::stage() >= 7).then_some((Kind::Process, Rights::MANAGE)),
         ];
         let grants = expected.into_iter().flatten();
@@ -223,21 +235,7 @@ fn launch<'a>(
             return Err(Error::Denied);
         }
     }
-    #[cfg(not(feature = "lab"))]
-    {
-        if b.used().slots != 0 || !caps.store_mut().vm.platform().unmapped(LAB, ARCHIVE) {
-            return Err(Error::Denied);
-        }
-        install(
-            &mut caps.store_mut().vm,
-            b,
-            BOOT,
-            PAGE,
-            &Bootstrap::new().encode()?,
-            Access::Read,
-        )?;
-    }
-    if !cfg!(feature = "lab") || handoff::stage() >= 5 {
+    if handoff::stage() >= 5 {
         kernel.dispatch(
             b,
             trace,
@@ -255,6 +253,7 @@ fn reply(f: &mut ring::Frame, status: u64, words: [u64; 4]) {
 }
 // Blocking saves data only. No syscall handler remains on the kernel stack
 // when the dispatcher switches roots. The BSP runs one trap per iteration.
+#[cfg(feature = "lab")]
 enum Run {
     Parent,
     BlockedOnChild {
@@ -264,14 +263,16 @@ enum Run {
         remaining: u8,
     },
 }
-struct Kernel<'a, 'm, 'p> {
+#[cfg(feature = "lab")]
+struct Kernel<'a, 'p> {
     caps: Caps<'a, 'p>,
     parent: ring::Frame,
     state: Run,
     calls: syscall::Calls,
-    child: syscall::Child<'a, 'm, &'a mut User<'p>, Evidence>,
+    child: syscall::Child<'a, &'a mut User<'p>, Evidence>,
 }
-impl<'a> Kernel<'a, '_, '_> {
+#[cfg(feature = "lab")]
+impl<'a> Kernel<'a, '_> {
     fn dispatch(
         &mut self,
         b: &'a Budget<'a>,
@@ -300,7 +301,7 @@ impl<'a> Kernel<'a, '_, '_> {
         let mut parent_state = xstate::State::new(b, cpu)?;
         let mut child_state = xstate::State::new(b, cpu)?;
         #[cfg(feature = "lab")]
-        if handoff::fault() < 19 {
+        if handoff::stage() >= 7 {
             // M2 explicitly verifies the no-vector child policy (#NM).
             child_state.trap_vectors();
         }
@@ -400,8 +401,6 @@ impl<'a> Kernel<'a, '_, '_> {
             }
             #[cfg(feature = "lab")]
             let handshake = pass == 0 || handoff::stage() < 6;
-            #[cfg(not(feature = "lab"))]
-            let handshake = false;
             if f.rax == quartz_abi::Syscall::ThreadExit as u64 && f.args()[1..] != [0; 5] {
                 trace.failure(parent, f.rax, Error::Invalid, crate::timer::trace_tick());
                 reply(f, Error::Invalid as u64, [0; 4]);
@@ -438,12 +437,6 @@ impl<'a> Kernel<'a, '_, '_> {
                 continue;
             }
             queue.service(0, queue.boundary(), crate::timer::now())?;
-            #[cfg(not(feature = "lab"))]
-            return if f.rdi == 0 {
-                Ok(())
-            } else {
-                Err(Error::Invalid)
-            };
             #[cfg(feature = "lab")]
             {
                 let expected = if pass == 0 {
@@ -545,6 +538,9 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
                 return Err("scheduler leak");
             }
         }
+        if handoff::fault() == 31 {
+            processes::prove(setup, pool, bytes)?;
+        }
         let failures = if handoff::stage() >= 5 { 5 } else { 0 };
         for case in 0..=failures + 1 {
             let slots = if case == 0 { 1 } else { INIT_SLOTS };
@@ -591,15 +587,16 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
             if !checks::denials(&trace, build) {
                 return Err("missing denial trace");
             }
+            if handoff::fault() == 32 {
+                serial::line(format_args!("[QZ:PROCLOAD] sealed private-data retired=16"));
+            }
             serial::line(format_args!("[QZ:USER]"));
         }
         Ok(())
     }
     #[cfg(not(feature = "lab"))]
     {
-        let b = boot_budget(INIT_SLOTS)?;
-        let mut user = setup.bind(pool, &b).map_err(|_| "table owner")?;
-        launch(&mut user, pool, &b, bytes, &mut Trace::new(0, 0)).map_err(|_| "init load")?;
+        processes::start(setup, pool, bytes).map_err(|_| "init load")?;
         crate::serial::line(format_args!("[QZ:INIT] restricted exit=0"));
         Ok(())
     }

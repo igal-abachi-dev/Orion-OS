@@ -19,6 +19,12 @@ fn child(mut thread: Thread, _mode: u64) -> ! {
 
     #[cfg(feature = "lab")]
     {
+        use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static BSS: AtomicU64 = AtomicU64::new(0);
+        static DATA: AtomicU64 = AtomicU64::new(73);
+        if BSS.swap(1, Relaxed) != 0 || DATA.swap(74, Relaxed) != 73 {
+            calls::exit(99)
+        }
         let grant = thread.boot.handles[0];
         if calls::stop(grant) != Err(Error::Denied.into())
             || calls::device_check(grant) != Err(Error::Denied.into())

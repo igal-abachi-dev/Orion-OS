@@ -13,6 +13,7 @@ mod traps;
 // SAFETY: This linker-defined symbol points at the dedicated R identity field.
 unsafe extern "C" {
     static RUN: [u8; 64];
+    static MODULE_DIGEST: [u8; 32];
 }
 
 // SAFETY: BSP alone enters this RX label at CPL0. Switch to the private

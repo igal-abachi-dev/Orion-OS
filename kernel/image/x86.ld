@@ -18,6 +18,8 @@ SECTIONS {
         RUN = .;
         BYTE(0x6c) BYTE(0x61) BYTE(0x62)
         . += 61;
+        MODULE_DIGEST = .;
+        . += 32;
         *(.rodata .rodata.*)
     } :ro
     . = ALIGN(4096);

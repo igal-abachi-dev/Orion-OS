@@ -23,6 +23,20 @@ fn validate(tag: Op, args: &[u64; 6]) -> Checked<()> {
     Ok(())
 }
 
+fn shared(op: Op) -> bool {
+    matches!(
+        op,
+        Op::CapDerive
+            | Op::CapRevoke
+            | Op::VmoSeal
+            | Op::VmoCreate
+            | Op::VmMap
+            | Op::VmProtect
+            | Op::VmUnmap
+            | Op::DebugLog
+    )
+}
+
 pub struct Reply {
     pub status: u64,
     pub words: [u64; 4],
@@ -60,7 +74,7 @@ impl Calls {
         b: &'a Budget<'a>,
         op: u64,
         args: [u64; 6],
-        task: &mut Child<'a, '_, H, E>,
+        task: &mut Child<'a, H, E>,
     ) -> Reply {
         let mut outputs = [0; 4];
         let result = dispatch(op, 0, |tag| {
@@ -68,8 +82,7 @@ impl Calls {
                 return Some(Err(error));
             }
             Some(match tag {
-                Op::ProcCreate
-                | Op::ProcCreateEmpty
+                Op::ProcCreateEmpty
                 | Op::ProcLoad
                 | Op::ThreadCreate
                 | Op::ThreadStart
@@ -81,7 +94,7 @@ impl Calls {
                 }),
                 Op::ThreadYield => crate::sched::yield_request(args).map(|()| 0),
                 Op::CapClose => task.close(caps, b, args[0]),
-                _ => self.execute(caps, b, tag, args),
+                _ => self.execute(caps, b, (0, LAB), tag, args),
             })
         });
         #[cfg(feature = "lab")]
@@ -104,45 +117,78 @@ impl Calls {
             words: outputs,
         }
     }
+    /// The registry supplies identity and payer. No process management
+    /// authority is implied by running on this path.
+    pub fn local<'a, H: Platform>(
+        &mut self,
+        caps: &mut Caps<'a, H>,
+        caller: &crate::task::Caller<'a>,
+        op: u64,
+        args: [u64; 6],
+    ) -> Reply {
+        let owner = caller.owner();
+        let result = dispatch(op, 0, |tag| {
+            if !matches!(tag, Op::ThreadYield | Op::CapClose) && !shared(tag) {
+                return None;
+            }
+            Some((|| {
+                validate(tag, &args)?;
+                match tag {
+                    Op::ThreadYield => crate::sched::yield_request(args).map(|()| 0),
+                    Op::CapClose => caps.close(owner, args[0].try_into()?).map(|()| 0),
+                    _ => self.execute(caps, caller.budget(), (owner, caller.space()), tag, args),
+                }
+            })())
+        });
+        Reply {
+            status: result.err().map_or(0, |e| e as u64),
+            words: [result.unwrap_or(0), 0, 0, 0],
+        }
+    }
+    pub fn retire<H: Platform>(
+        caps: &mut Caps<'_, H>,
+        caller: &crate::task::Caller<'_>,
+    ) -> Checked<()> {
+        let vm = &mut caps.store_mut().vm;
+        if vm.platform().active(caller.space()) {
+            return Err(Error::Busy);
+        }
+        vm.retire_private(caller.space())?;
+        caps.close_owner(caller.owner());
+        Ok(())
+    }
     fn execute<'a, H: Platform>(
         &mut self,
         caps: &mut Caps<'a, H>,
         b: &'a Budget<'a>,
+        (caller, _current): (usize, Space),
         op: Op,
         [a, x, y, z, n, p]: [u64; 6],
     ) -> Checked<u64> {
-        if !matches!(
-            op,
-            Op::CapDerive
-                | Op::CapRevoke
-                | Op::VmoSeal
-                | Op::VmoCreate
-                | Op::VmMap
-                | Op::VmProtect
-                | Op::VmUnmap
-                | Op::DebugLog
-        ) {
+        if !shared(op) {
             return Err(Error::Unsupported);
         }
         let id = CapId::try_from(a)?;
         match op {
             Op::CapRevoke => {
-                caps.revoke(0, id, self)?;
+                caps.revoke(caller, id, self)?;
             }
             Op::CapDerive => {
-                let parent = caps.inspect(0, id)?;
+                let parent = caps.inspect(caller, id)?;
                 let rights = Rights::decode(parent.object.kind(), x)?;
-                return Ok(caps.derive(0, b, id, rights, (y != 0).then_some(y))?.raw());
+                return Ok(caps
+                    .derive(caller, b, id, rights, (y != 0).then_some(y))?
+                    .raw());
             }
             Op::VmoSeal => {
                 if [y, z, n, p] != [0; 4] {
                     return Err(Error::Invalid);
                 }
-                caps.lookup(0, id, Kind::CodeFactory, Rights::MANAGE)?;
+                caps.lookup(caller, id, Kind::CodeFactory, Rights::MANAGE)?;
                 let source = x.try_into()?;
                 let object = caps
                     .lookup(
-                        0,
+                        caller,
                         source,
                         Kind::Vmo,
                         Rights::MANAGE | Rights::READ | Rights::MAP | Rights::DERIVE,
@@ -151,7 +197,7 @@ impl Calls {
                 caps.store_mut().vm.can_seal(object)?;
                 // The exclusive dispatch borrow spans both operations. No
                 // new alias can appear between preflight and commit.
-                let result = caps.issue_code(0, b, id, source)?;
+                let result = caps.issue_code(caller, b, id, source)?;
                 caps.store_mut()
                     .vm
                     .seal(object)
@@ -159,7 +205,7 @@ impl Calls {
                 return Ok(result.raw());
             }
             Op::VmoCreate => {
-                let budget = caps.lookup(0, id, Kind::Budget, Rights::MANAGE)?;
+                let budget = caps.lookup(caller, id, Kind::Budget, Rights::MANAGE)?;
                 let owner = *caps.store_mut().budget.get(budget.object, Kind::Budget)?;
                 let obj = caps.store_mut().vm.create(owner, budget.rights, x)?;
                 let rights = Rights::READ
@@ -168,13 +214,13 @@ impl Calls {
                     | Rights::DERIVE
                     | Rights::REVOKE
                     | Rights::MANAGE;
-                let cap = caps.grant(0, b, obj, rights);
+                let cap = caps.grant(caller, b, obj, rights);
                 caps.store_mut().vm.close(obj)?;
                 return Ok(cap?.raw());
             }
             Op::VmMap | Op::VmProtect | Op::VmUnmap => {
-                let space = caps.lookup(0, id, Kind::AddressSpace, Rights::MAP)?;
-                let object = caps.lookup(0, x.try_into()?, Kind::Vmo, Rights::MAP)?;
+                let space = caps.lookup(caller, id, Kind::AddressSpace, Rights::MAP)?;
+                let object = caps.lookup(caller, x.try_into()?, Kind::Vmo, Rights::MAP)?;
                 let s = *caps
                     .store_mut()
                     .space
@@ -212,7 +258,7 @@ impl Calls {
                 return Err(Error::Denied);
                 #[cfg(feature = "lab-log")]
                 {
-                    caps.lookup(0, id, Kind::Debug, Rights::WRITE)?;
+                    caps.lookup(caller, id, Kind::Debug, Rights::WRITE)?;
                     if y == 0 || y > 64 {
                         return Err(Error::Invalid);
                     }
@@ -223,7 +269,7 @@ impl Calls {
                     let bytes = &mut bytes[..y as usize];
                     caps.store_mut()
                         .vm
-                        .copy(b, LAB, x, Buffer::FromUser(bytes))?;
+                        .copy(b, _current, x, Buffer::FromUser(bytes))?;
                     if !bytes
                         .iter()
                         .all(|v| v.is_ascii_alphanumeric() || *v == b' ')

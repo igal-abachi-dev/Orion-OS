@@ -2,67 +2,6 @@
 //! mapping and both handle reservations have succeeded.
 use super::*;
 
-pub(super) struct Segment<'m> {
-    address: u64,
-    bytes: u64,
-    data: &'m [u8],
-    access: Access,
-}
-type Image<'m> = [Option<Segment<'m>>; 8];
-
-pub(super) fn plan<'m>(archive: &'m [u8], snapshot: &[u8], entry: u64) -> Checked<Image<'m>> {
-    let mut image: Image<'m> = core::array::from_fn(|_| None);
-    let mut executable = false;
-    let (rows, rest) = snapshot.as_chunks::<40>();
-    if !rest.is_empty() || rows.len() > image.len() {
-        return Err(Error::Invalid);
-    }
-    for (i, row) in rows.iter().enumerate() {
-        let [address, len, off, n, mode] = row
-            .as_chunks::<8>()
-            .0
-            .first_chunk::<5>()
-            .ok_or(Error::Invalid)?
-            .map(u64::from_le_bytes);
-        let access = match mode {
-            1 => Access::Read,
-            3 => Access::ReadWrite,
-            5 => Access::ReadExecute,
-            _ => return Err(Error::Denied),
-        };
-        if address < PAGE
-            || !address.is_multiple_of(PAGE)
-            || n > len
-            || len == 0
-            || address.checked_add(len).ok_or(Error::Invalid)? > BOOT
-        {
-            return Err(Error::Invalid);
-        }
-        let bytes = len.next_multiple_of(PAGE);
-        if image[..i]
-            .iter()
-            .flatten()
-            .any(|r| r.address < address + bytes && address < r.address + r.bytes)
-        {
-            return Err(Error::Busy);
-        }
-        let end = usize::try_from(off.checked_add(n).ok_or(Error::Invalid)?)
-            .map_err(|_| Error::Invalid)?;
-        let data = archive.get(off as usize..end).ok_or(Error::Invalid)?;
-        executable |= access == Access::ReadExecute && (address..address + n).contains(&entry);
-        image[i] = Some(Segment {
-            address,
-            bytes,
-            data,
-            access,
-        });
-    }
-    if !executable {
-        return Err(Error::Denied);
-    }
-    Ok(image)
-}
-
 /// Consume the creator's reference whether or not the new handle fits.
 pub(super) fn publish<'a, H: Platform>(
     caps: &mut Caps<'a, H>,
@@ -77,7 +16,6 @@ pub(super) fn publish<'a, H: Platform>(
 
 pub(super) struct Construction<'c, 'a, H: Platform> {
     caps: &'c mut Caps<'a, H>,
-    parent: Option<CapId>,
     grant: Option<CapId>,
     switched: bool,
 }
@@ -88,7 +26,6 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         }
         Ok(Self {
             caps,
-            parent: None,
             grant: None,
             switched: false,
         })
@@ -102,40 +39,6 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         }
         Ok(grant)
     }
-    pub(super) fn commit(
-        mut self,
-        b: &'a Budget<'a>,
-        image: &Image<'_>,
-    ) -> Checked<(ObjectId, CapId, CapId)> {
-        let proc = self.caps.store_mut().processes.insert(b, false)?;
-        let parent = publish(self.caps, b, proc, Rights::MANAGE | Rights::WAIT)?;
-        self.parent = Some(parent);
-        let grant = self.self_wait(b, proc)?;
-        let vm = &mut self.caps.store_mut().vm;
-        // A switch may report failure on readback after changing the root.
-        self.switched = true;
-        vm.platform().switch(CHILD)?;
-        for segment in image.iter().flatten() {
-            load_into(
-                vm,
-                b,
-                CHILD,
-                segment.address,
-                segment.bytes,
-                segment.data,
-                segment.access,
-            )?;
-        }
-        let mut boot = Bootstrap::new();
-        boot.count = 1;
-        boot.handles[0] = grant.raw();
-        self.runtime(b, &boot.encode()?)?;
-        self.restore();
-        self.parent = None;
-        self.grant = None;
-        Ok((proc, parent, grant))
-    }
-
     /// MANAGE is scoped to this suspended process's private root. The
     /// supervisor's active root is restored on every failure before cleanup.
     pub(super) fn load(
@@ -167,7 +70,7 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
                 return Err(Error::Busy);
             }
             let (access, extra) = match row.mode {
-                1 => (Access::Read, Rights::NONE),
+                1 | quartz_abi::launch::PRIVATE_DATA => (Access::Read, Rights::NONE),
                 3 => (Access::ReadWrite, Rights::WRITE),
                 5 => (Access::ReadExecute, Rights::EXECUTE),
                 _ => return Err(Error::Denied),
@@ -179,6 +82,9 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
                 Rights::READ | Rights::MAP | extra,
             )?;
             self.caps.store_mut().vm.billed_to(cap.object, b)?;
+            if row.mode == quartz_abi::launch::PRIVATE_DATA {
+                self.caps.store_mut().vm.require_sealed(cap.object)?;
+            }
             executable |= row.mode == 5 && (row.address..end).contains(&image.entry);
             maps[i] = Some((cap, access));
         }
@@ -193,6 +99,35 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         vm.platform().switch(CHILD)?;
         for (row, (cap, access)) in image.segments().iter().zip(maps.into_iter().flatten()) {
             let g = MapGrant::new(CHILD, Rights::MAP, cap.object, cap.rights)?;
+            if row.mode == quartz_abi::launch::PRIVATE_DATA {
+                // Read the immutable template through a temporary child
+                // mapping. No other thread can enter this suspended root.
+                vm.map(g, SCRATCH, row.offset, row.bytes, Access::Read)?;
+                let fresh = vm.create(b, Rights::MANAGE, row.bytes)?;
+                let writable = MapGrant::new(
+                    CHILD,
+                    Rights::MAP,
+                    fresh,
+                    Rights::MAP | Rights::READ | Rights::WRITE,
+                )?;
+                let result = vm.map_with_authority(
+                    writable,
+                    row.address,
+                    0,
+                    row.bytes,
+                    Access::ReadWrite,
+                    Some([proc, cap]),
+                );
+                vm.close(fresh)?;
+                result?;
+                let mut page = [0; PAGE as usize];
+                for i in 0..row.bytes / PAGE {
+                    vm.copy(b, CHILD, SCRATCH + i * PAGE, Buffer::FromUser(&mut page))?;
+                    vm.copy(b, CHILD, row.address + i * PAGE, Buffer::ToUser(&page))?;
+                }
+                vm.unmap(g, SCRATCH, row.bytes)?;
+                continue;
+            }
             vm.map_with_authority(
                 g,
                 row.address,
@@ -261,9 +196,6 @@ impl<H: Platform> Drop for Construction<'_, '_, H> {
         }
         if let Some(id) = self.grant.take() {
             self.caps.close(1, id).expect("reserved child slot");
-        }
-        if let Some(id) = self.parent.take() {
-            self.caps.close(0, id).expect("reserved parent slot");
         }
     }
 }

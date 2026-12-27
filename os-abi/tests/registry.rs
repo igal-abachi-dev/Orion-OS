@@ -107,3 +107,9 @@ fn mem_a1_rights_are_typed_and_monotone() {
     assert_eq!(parent.derive(Kind::Event, R::READ), Err(Error::Denied));
     assert_eq!(R::READ.derive(Kind::Vmo, R::READ), Err(Error::Denied));
 }
+
+#[test]
+fn user_g8_retired_proc_create_never_dispatches() {
+    assert_eq!(ProcCreate as u64, 16);
+    assert_eq!(dispatch(16, 0, |_| Some(Ok(42))), Err(Error::Unsupported));
+}

@@ -25,6 +25,35 @@ fn main(mut thread: Thread, scenario: u64) -> ! {
     }
     #[cfg(feature = "lab")]
     {
+        if scenario >= 0x50 {
+            use orion_rt::calls;
+            if !thread.archive().is_empty() || thread.boot.ipc_page != 0 {
+                calls::exit(1)
+            }
+            if scenario == 0x50 && thread.boot.count == 1 {
+                for _ in 0..64 {
+                    if calls::yield_now() != Ok(0) {
+                        calls::exit(2)
+                    }
+                }
+                if calls::close(thread.boot.handles[0]) != Ok(0) {
+                    calls::exit(3)
+                }
+                calls::exit(0)
+            }
+            // The peer receives a number, never the other process's handle.
+            if thread.boot.count != 0
+                || calls::close(scenario) != Err(quartz_abi::Error::Denied.into())
+            {
+                calls::exit(4)
+            }
+            for _ in 0..4 {
+                if calls::yield_now() != Ok(0) {
+                    calls::exit(5)
+                }
+            }
+            abort()
+        }
         orion_rt::prove_entry(&thread.boot, scenario);
 
         if manager::run(&mut thread, scenario).is_err() {

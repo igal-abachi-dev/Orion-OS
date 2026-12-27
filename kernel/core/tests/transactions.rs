@@ -138,9 +138,11 @@ fn exercise_finish(
     let outsider = Budget::new(Cost::default(), Cost::default()).unwrap();
     let b = Budget::new(
         Cost {
-            slots,
+            // One persistent sealed template and its handle replace the
+            // borrowed archive. Keep the original headroom for each phase.
+            slots: slots + 1,
             pages: 64,
-            objects,
+            objects: objects + 1,
             tables: 128,
             pinned: 4,
             threads,
@@ -157,13 +159,7 @@ fn exercise_finish(
             next: Cell::new(0),
             fail: Cell::new(0),
         };
-        let mut vm = Vm::new(&pool, h);
-        let second = if malformed { ENTRY } else { ENTRY + 4096 };
-        let data: Vec<_> = [ENTRY, 4096, 0, 1, 5, second, 4096, 1, 1, 3]
-            .into_iter()
-            .flat_map(u64::to_le_bytes)
-            .collect();
-        load_into(&mut vm, &b, LAB, DESC, 4096, &data, Access::Read).unwrap();
+        let vm = Vm::new(&pool, h);
         let directory = Budget::new(
             Cost {
                 tables: 1,
@@ -173,31 +169,83 @@ fn exercise_finish(
         )
         .unwrap();
         let mut caps = Caps::with_directory(Inventory::new(vm), &directory, 1).unwrap();
+        let mut task = Child::new(());
+        let factory = caps.store_mut().factory.insert(&b, ()).unwrap();
+        let f = caps.grant(0, &b, factory, R::MANAGE).unwrap();
+        caps.store_mut().release(factory);
+        let template = caps.store_mut().vm.create(&b, R::MANAGE, 4096).unwrap();
+        let source = caps
+            .grant(0, &b, template, R::MANAGE | R::READ | R::MAP | R::DERIVE)
+            .unwrap();
+        caps.store_mut().release(template);
+        let mut calls = Calls::default();
+        let sealed = calls.handle(
+            &mut caps,
+            &b,
+            Op::VmoSeal as u64,
+            [f.raw(), source.raw(), 0, 0, 0, 0],
+            &mut task,
+        );
+        assert_eq!(sealed.status, 0);
+        caps.close(0, source).unwrap();
+        caps.close(0, f).unwrap();
+        let rx = sealed.words[0];
+        let second = if malformed { ENTRY } else { ENTRY + 4096 };
+        let data: Vec<_> = [
+            1,
+            128,
+            1,
+            ENTRY,
+            TOP,
+            1,
+            rx,
+            ENTRY,
+            0,
+            4096,
+            5,
+            rx,
+            second,
+            0,
+            4096,
+            quartz_abi::launch::PRIVATE_DATA,
+        ]
+        .into_iter()
+        .flat_map(u64::to_le_bytes)
+        .collect();
+        load_into(
+            &mut caps.store_mut().vm,
+            &b,
+            LAB,
+            DESC,
+            4096,
+            &data,
+            Access::Read,
+        )
+        .unwrap();
         let owner = caps.store_mut().budget.insert(&b, &b).unwrap();
         let budget = caps.grant(0, &b, owner, R::MANAGE).unwrap();
         caps.store_mut().release(owner);
         let manager = caps.store_mut().processes.insert(&b, true).unwrap();
         let authority = caps.grant(0, &b, manager, R::MANAGE).unwrap();
         caps.store_mut().release(manager);
-        let request = [
-            authority.raw(),
-            budget.raw(),
-            DESC,
-            2,
-            ENTRY,
-            R::WAIT.bits(),
-        ];
-        let mut task = Child::new(&[0xaa, 0xbb], ()).with_plan(
-            ENTRY,
-            &[[ENTRY, 4096, 0, 1, 5], [ENTRY + 4096, 4096, 1, 1, 3]],
-        );
+        let request = [authority.raw(), budget.raw(), 1, 1, 0, 0];
         let baseline = (b.used(), pool.remaining());
         let mut fail = if failures { 1 } else { 0 };
         let process = loop {
             let h = caps.store_mut().vm.platform();
             h.fail.set(fail);
             h.next.set(0);
-            let result = task.request(&mut caps, &b, Op::ProcCreate, request);
+            let result = task
+                .request(&mut caps, &b, Op::ProcCreateEmpty, request)
+                .and_then(|p| {
+                    if let Err(e) =
+                        task.request(&mut caps, &b, Op::ProcLoad, [p, DESC, 128, 0, 0, 0])
+                    {
+                        task.close(&mut caps, &b, p).unwrap();
+                        return Err(e);
+                    }
+                    Ok(p)
+                });
             let h = caps.store_mut().vm.platform();
             h.fail.set(0);
             assert!(h.active(LAB));
@@ -354,13 +402,17 @@ fn user_f6_delivery_is_independent_of_reason_and_execution() {
 
 #[test]
 fn user_e4_empty_process_load_rollback_and_revoke() {
-    load_and_revoke(false)
+    load_and_revoke(false, false)
 }
 #[test]
 fn user_g1_only_approved_archive_descriptors_and_sealed_procload() {
-    load_and_revoke(true)
+    load_and_revoke(true, false)
 }
-fn load_and_revoke(check_archive: bool) {
+#[test]
+fn user_g8_private_initializer_requires_seal_and_retains_issuer() {
+    load_and_revoke(false, true)
+}
+fn load_and_revoke(check_archive: bool, private: bool) {
     let pool = Pool::new(
         Bitmap::seed(
             Box::leak(Box::new([0; 8])),
@@ -404,7 +456,7 @@ fn load_and_revoke(check_archive: bool) {
     if check_archive {
         let baseline = (b.used(), pool.remaining());
         let approved = [[ENTRY, 4096, 0, 2, 5], [ENTRY + 4096, 4096, 2, 1, 3]];
-        let mut task = Child::new(&[0xaa, 0xbb, 0xcc, 0xdd], ()).with_plan(ENTRY, &approved);
+        let mut task = Child::new(());
         for (index, value, count, entry) in [
             (2, 1, 2, ENTRY),
             (3, 1, 2, ENTRY),
@@ -430,13 +482,13 @@ fn load_and_revoke(check_archive: bool) {
             let request = [authority, budget, DESC, count, entry, R::WAIT.bits()];
             assert_eq!(
                 task.request(&mut caps, &b, Op::ProcCreate, request),
-                Err(Error::Denied)
+                Err(Error::Unsupported)
             );
             assert_eq!((b.used(), pool.remaining()), baseline);
             assert!(caps.store_mut().vm.platform().active(LAB));
         }
     }
-    let mut task = Child::new(&[], ());
+    let mut task = Child::new(());
     let mut calls = Calls::default();
     let code = calls
         .handle(
@@ -461,6 +513,81 @@ fn load_and_revoke(check_archive: bool) {
     let p = task
         .request(&mut caps, &b, Op::ProcCreateEmpty, create)
         .unwrap();
+    if private {
+        let template = calls
+            .handle(
+                &mut caps,
+                &b,
+                Op::VmoCreate as u64,
+                [budget, 4096, 0, 0, 0, 0],
+                &mut task,
+            )
+            .words[0];
+        // CapRevoke invalidates descendants. The loader receives only
+        // a READ | MAP descendant, while the issuer retains the root.
+        let reader = caps
+            .derive(0, &b, template.try_into().unwrap(), R::READ | R::MAP, None)
+            .unwrap();
+        let dest = ENTRY + 4096;
+        let load = [p, DESC, 128, 0, 0, 0];
+        let row = [
+            1,
+            128,
+            1,
+            ENTRY,
+            TOP,
+            0,
+            rx,
+            ENTRY,
+            0,
+            4096,
+            5,
+            reader.raw(),
+            dest,
+            0,
+            4096,
+            quartz_abi::launch::PRIVATE_DATA,
+        ];
+        let bytes: Vec<_> = row.into_iter().flat_map(u64::to_le_bytes).collect();
+        caps.store_mut()
+            .vm
+            .copy(&b, LAB, DESC, Buffer::ToUser(&bytes))
+            .unwrap();
+        let before = (b.used(), pool.remaining());
+        assert_eq!(
+            task.request(&mut caps, &b, Op::ProcLoad, load),
+            Err(Error::Denied)
+        );
+        assert_eq!((b.used(), pool.remaining()), before);
+        let sealed = calls.handle(
+            &mut caps,
+            &b,
+            Op::VmoSeal as u64,
+            [factory, template, 0, 0, 0, 0],
+            &mut task,
+        );
+        assert_eq!(sealed.status, 0);
+        // Reuse the exact bytes so the source seal is the only changed precondition.
+        task.request(&mut caps, &b, Op::ProcLoad, load).unwrap();
+        let h = caps.store_mut().vm.platform();
+        assert_eq!(
+            h.leaves[&(CHILD, Page::from_address(dest).unwrap())].access,
+            Access::ReadWrite
+        );
+        assert!(h.unmapped(CHILD, SCRATCH));
+        let loaded = pool.remaining();
+        caps.revoke(0, template.try_into().unwrap(), &mut calls)
+            .unwrap();
+        let h = caps.store_mut().vm.platform();
+        assert!(h.unmapped(CHILD, dest));
+        assert!(!h.unmapped(CHILD, ENTRY));
+        assert_eq!(pool.remaining(), loaded + 1);
+        assert_eq!(caps.inspect(0, reader), Err(Error::Stale));
+        task.close(&mut caps, &b, p).unwrap();
+        caps.close(0, template.try_into().unwrap()).unwrap();
+        assert_eq!((b.used(), pool.remaining()), baseline);
+        return;
+    }
     let load = [p, DESC, 88, 0, 0, 0];
     assert_eq!(
         task.request(&mut caps, &other, Op::ProcLoad, load),

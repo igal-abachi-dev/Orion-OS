@@ -6,7 +6,7 @@ use crate::{
     mem::{Budget, Cost, ObjectId, Slab},
     vm::{MapGrant, Vm},
 };
-use quartz_abi::{CapId, Error, Kind, Rights, wire::Bootstrap};
+use quartz_abi::{CapId, Error, Kind, Rights};
 mod calls;
 mod child;
 pub use calls::{Calls, Reply};
@@ -144,19 +144,21 @@ pub fn load_into<'a, H: Platform>(
     Ok(())
 }
 
-/// Prepare one synthetic lab input. Only the sealed, read-execute handle
-/// is visible to the manager. Never give it the temporary write authority.
+/// Trusted boot provisioning. The manager gets a sealed segment with the
+/// final rights only. No write, factory, derivation or delegation handle.
 #[cfg(feature = "lab")]
-pub fn sample_code<'a, H: Platform>(
+pub fn boot_segment<'a, H: Platform>(
     caps: &mut Caps<'a, H>,
     b: &'a Budget<'a>,
     data: &[u8],
+    bytes: u64,
+    execute: bool,
 ) -> Checked<CapId> {
-    if data.is_empty() || data.len() > PAGE as usize {
+    if data.len() as u64 > bytes || (execute && data.is_empty()) {
         return Err(Error::Invalid);
     }
     let vm = &mut caps.store_mut().vm;
-    let id = vm.create(b, Rights::MANAGE, PAGE)?;
+    let id = vm.create(b, Rights::MANAGE, bytes)?;
     let result = (|| {
         let g = MapGrant::new(
             LAB,
@@ -164,14 +166,25 @@ pub fn sample_code<'a, H: Platform>(
             id,
             Rights::READ | Rights::WRITE | Rights::MAP,
         )?;
-        vm.map(g, SCRATCH, 0, PAGE, Access::ReadWrite)?;
-        let copy = vm.copy(b, LAB, SCRATCH, Buffer::ToUser(data));
-        vm.unmap(g, SCRATCH, PAGE)?;
+        vm.map(g, SCRATCH, 0, bytes, Access::ReadWrite)?;
+        let copy = data
+            .chunks(PAGE as usize)
+            .enumerate()
+            .try_for_each(|(i, chunk)| {
+                vm.copy(b, LAB, SCRATCH + i as u64 * PAGE, Buffer::ToUser(chunk))
+            });
+        vm.unmap(g, SCRATCH, bytes)?;
         copy?;
         vm.seal(id)
     })();
-    let handle =
-        result.and_then(|_| caps.grant(0, b, id, Rights::READ | Rights::MAP | Rights::EXECUTE));
+    let rights = Rights::READ
+        | Rights::MAP
+        | if execute {
+            Rights::EXECUTE
+        } else {
+            Rights::NONE
+        };
+    let handle = result.and_then(|_| caps.grant(0, b, id, rights));
     caps.store_mut().vm.close(id)?;
     handle
 }

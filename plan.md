@@ -177,7 +177,8 @@ Propose ABI v0 below. Preserve the blueprint’s numbers 0–25 and reserve expl
 | 0–3 | `CapDerive`, `CapGrant`, `CapClose`, `CapRevoke` | Subset rights only. Grant requires a consenting destination transfer slot. Close releases one reference. Revoke invalidates descendants. |
 | 4–10 | `EndpointCreate`, `IpcCall`, `IpcRecv`, `IpcReply`, `EventCreate`, `EventSignal`, `EventWait` | Quota-backed creation, distinct send and receive rights, one-shot replies and bounded deadlines. |
 | 11–15 | `VmoCreate`, `VmoClone`, `VmMap`, `VmUnmap`, `VmProtect` | Charge allocation and require both address-space and VMO authority. Respect the original protection ceiling. |
-| 16–21 | `ProcCreate`, `ThreadCreate`, `ThreadStart`, `ThreadExit`, `FutexWait`, `FutexWake` | Parent limits, suspended creation, validated initial state and no authority inherited by default. |
+| 16 | Retired `ProcCreate` | Always return `Unsupported`. Use 82–83. |
+| 17–21 | `ThreadCreate`, `ThreadStart`, `ThreadExit`, `FutexWait`, `FutexWake` | Parent limits, suspended creation, validated initial state and no authority inherited by default. |
 | 22–25 | `IrqBind`, `IrqAck`, `IommuMap`, `DebugLog` | Constrained IRQ, device group and DMA region. Logging is rate-limited and removable. |
 | 26–31 proposed | `IommuUnmap`, `TaskStop`, `TaskWait`, `ClockRead`, `DeviceControl`, `FaultReply` | Complete teardown, supervision, platform control and faults. Device operations are a closed typed list including safe port access and interrupt configuration. |
 | 64 extension | `VmoSeal` | [Explicit code authority](docs/decisions/abi-v0.md#code-authority-extension-user-d9) and permanent object sealing. Ordinary VMOs lack EXECUTE. Slots 32–63 stay reserved. |

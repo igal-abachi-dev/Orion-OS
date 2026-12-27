@@ -80,6 +80,10 @@ pub trait Translation {
 /// No allocation, retry or rollback. Return only after all relevant TLBs
 /// acknowledge invalidation. A ledger mismatch is a kernel invariant failure.
 pub trait RevokeTranslation: Translation {
+    /// Return a detached, empty private root. Fixed-root adapters refuse.
+    fn release_root(&mut self, _space: Space) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
     fn invalidate_live(&mut self, space: Space, page: Page, expected: Mapping);
 }
 

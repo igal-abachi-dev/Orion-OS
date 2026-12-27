@@ -1014,16 +1014,15 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | M1 BOOT | 13/13 | None in original scope |
 | M2 | 21/21, MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
 | Hardening | D1–D9, E1–E10, F1–F11, OPS-A1 and OPS-A4 | None (32/32) |
-| Additional hardening | 5/10, USER-G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks and G4 restricted boot | G5 in progress (host registry only), G8–G10 and G6 before resuming IPC-A3. |
+| Additional hardening | 7/10, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes and G8 ProcLoad migration | G9–G10 and G6 before resuming IPC-A3. |
 | M3 | 2/15, IPC-A1 thread state and IPC-A2 preemption | IPC-A3 events, time and wait sets, OPS-A5 crash diagnostics, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
-**Paused 2026-12-27 at USER-G5** G4 passed independent review, local CI and 16 QEMU checks including regressions. G5 is excluded from those results. The new host registry and both regressions pass. Normal boot still launches one restricted init. The lab still uses the parked parent and child dispatcher.
+**Checkpoint 2026-12-28** G5 passed two independent reviews, host and boot regressions and local CI. Bare boot uses the new dispatcher for one restricted init. The G5 lab admits two independently scheduled processes. G8 migrated child launch to operations 82 and 83. Supervised child launches still park the parent until G10.
 
 **Earlier checkpoint** [USER-E8](#user-e8) passed at 097762b. [USER-E10](#user-e10) and [IPC-A1](#ipc-a1) code were captured in 579cf20. Independent reviews passed. The owner authorized M3 and requested a stop before M4. Preserve local edits and check the working tree on resume. Run local locked tests only. No GitHub Actions, real media or hardware.
 
-- **Resume at** [USER-G5](#user-g5) after G4 at 0953e7d plus local changes. G5 two independent processes, G8 ProcLoad migration, G9 per-thread stacks and TLS, G10 budgeted dispatch and G6 scaling, including indexing, the remaining scan after cross-authority mapping removal, packed extended state and arena limits. Keep the M2 isolation and IPC-A1/A2 boot selectors green. Preserve local changes. Read AGENTS.md, register a failing test, review each card independently and update its evidence before moving on.
-- **G5 next step** Continue `kernel/core/src/task/registry.rs` and `kernel/core/tests/processes.rs`. Connect quota refill, service time and generation-checked context selection to `kernel/hal/x86_64/src/execution/` and the safe syscall path. Bind CSpace and budget to the selected process. Allocate charged private roots for registry spaces in `mmu/user/tables.rs`, switch away before retiring mappings and grants, then reap. Keep old launch fixtures for G8. Implement the registered G5 scenario in `xtask/src/qemu/boot/quartz.rs` and `user/init`. Require both real processes to progress before one faults, denial of a foreign grant, continued peer execution and baseline resources after every injected construction failure. Run the G5 boot command, earlier boot gates, full local CI and independent review before closing.
+- **Resume at** [USER-G9](#user-g9) after G8 at 47f620f plus local changes. G9 per-thread stacks and TLS, G10 budgeted dispatch and G6 scaling, including indexing, the remaining scan after cross-authority mapping removal, packed extended state and arena limits. Keep the M2 isolation and IPC-A1/A2 boot selectors green. Preserve local changes. Read AGENTS.md, register a failing test, review each card independently and update its evidence before moving on.
 - **Security review** Use synthetic denial tests only. The supplied threat examples motivate USER-G1, IPC-C6 and NET-C3. Ordinary handles cannot turn data into code. Interpreters can still process hostile data and authorized network grants can still be misused. M3 does not establish complete malware prevention. Verify release provenance, confined services, secret separation and egress later. See [ABI and security ownership](#abi-security-followup).
 - **G2 integration** Mappings retain their original issuers. For IPC-A3, B2 and C3, acquire a lineage hold for each pending transfer or wait and separately retain the object. Release the hold on its issuing directory on completion and teardown. On revoke, return every cancelled operation’s holds through Invalidate::cancelled_holds, including off-branch grants. G7 automatically retires matching holds. The G2 and G7 tests model these lifetimes. Real queues and delivery are still open.
 - **Remaining M3** A3 time, events and wait sets → B1 rendezvous, B2 grants, B3 cancellation, B4 inheritance, B5 measured handoff → C1 futex, C2 rings, C3 revocation, C4 restart, C6 seeded stress, C5 recovery gate. Include [OPS-A5](#ops-a5) after A3 and before C5. M4 has no implementation work in this pass.
@@ -1566,7 +1565,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-g5"></a>
 #### USER-G5 · Dispatch two independent processes from charged tables
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-G2](#user-g2), [USER-G4](#user-g4)
+**Priority** P0 · **Status** Done · **Depends on** [USER-G2](#user-g2), [USER-G4](#user-g4)
 
 - **Description** Give each process a private address space, caller identity, CSpace, budget and runnable context.
 - **How to implement** Replace LAB/CHILD scheduling assumptions with charged process and thread tables and a run queue. Start with one independently scheduled thread per process. Stage the launch migration under USER-G8.
@@ -1575,26 +1574,35 @@ The following map records the implementation requests and follow-up suggestions 
 - **Owner** Codex
 - **Started** 2026-12-27
 - **Evidence** 0953e7d+dirty · Windows 11, Rust 1.100.0 · `cargo test --locked --target-dir target/host-tests -p quartz-core --test processes` · 2026-12-27 PAUSED. Two host regressions passed after implementing safe Registry, charged process/thread slabs, scheduler admission rollback, context isolation and stale ID rejection on reuse. `cargo test --locked --target-dir target/host-tests -p quartz-core --quiet` PASS. Registered `cargo xtask test-boot --arch x86_64 --case USER-G5` RED (unknown isolation stage, no guest run). No independent G5 review or full CI yet. No external blocker. · `out/evidence/review/USER-G5.txt`
+- **Evidence** 47f620f+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-G5` · 2026-12-28 PASS on Windows Q35 TCG. Two independent Ring 3 init instances, private roots and process payers. Denied foreign close, peer #UD after both yielded, survivor completed 64 yields then exited 0. Per-reap refunds and successive boot heap failures verified. `out/runs/USER-G5/20261227T231538Z-22256-7d607274/logs/serial.log`. `cargo test --locked --target-dir target/host-tests -p quartz-core --test processes`, `cargo test --locked --target-dir target/host-tests -p quartz-core --test syscalls user_g5`, same boot command for USER-G4, USER-C5, IPC-A1, IPC-A2 and `cargo xtask ci` passed (`out/evidence/CI/20261227T231637Z/job.json`). Independent guardian and review approved after borrowing caller across live registry access, testing absent syscall precedence and checking immediate per-process refund. Bare boot admits one restricted init. Legacy launcher remains for G8. · `out/evidence/review/USER-G5.txt`
+
+- **Blocker** None.
 
 <a id="user-g8"></a>
 #### USER-G8 · Move child launches to ProcCreateEmpty and ProcLoad
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-G5](#user-g5)
+**Priority** P0 · **Status** Done · **Depends on** [USER-G5](#user-g5)
 
 - **Description** Keep the init bootstrap trusted and remove the secondary ELF parser from kernel launch.
 - **How to implement** Package approved segments and an authenticated layout in the boot image. Have the user manager plan launches via 82/83 with explicitly granted sealed executable VMOs, immutable data and fresh writable data per child. Keep CodeFactory away from init. Review any wire change independently and account for every startup grant. Retain the G1 check until migration passes, then retire 16 with Unsupported and never reuse it.
 - **Acceptance criteria** Migrate the legacy positive and negative boot cases, preserve their isolation evidence, reject altered images, unsealed code and overbroad grants. Verify revocation, budget rollback, private BSS and repeated launches. Confirm that the kernel parses only the bootstrap ELF.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-G8`
+- **Owner** Codex
+- **Started** 2026-12-28
+- **Evidence** 47f620f+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-G8` · 2026-12-28 PASS Windows Q35 TCG after retiring 16. 13 child reports and heartbeats including private initialized data and BSS, overbroad/altered request rejection. `out/runs/USER-G8/20261227T232352Z-56948-d44182e7/logs/serial.log`. Same boot command for USER-E8, USER-C5, USER-G5, USER-G4 passed. `cargo test --locked --target-dir target/host-tests -p quartz-core --test transactions` PASS 9 including unsealed template rejection and derived grant revocation. `cargo test --locked --target-dir target/host-tests -p xtask --test user user_g8`, `cargo test --locked --target-dir target/host-tests -p quartz-abi --test registry`, `cargo xtask ci` PASS `out/evidence/CI/20261227T232637Z/job.json`. Independent review and guardian approved. The host now pins the archive digest in the kernel. Trust in the kernel remains a separate TRUST gate. · `out/evidence/review/USER-G8.txt`
+- **Blocker** None.
 
 <a id="user-g9"></a>
 #### USER-G9 · Give each thread its own guarded stack and TLS
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-G8](#user-g8)
+**Priority** P0 · **Status** In progress · **Depends on** [USER-G8](#user-g8)
 
 - **Description** Support multiple independently scheduled threads in one process.
 - **How to implement** Reserve private stack extents with guard pages, TLS and saved register state. Charge and unwind each resource independently. Review ThreadCreate semantics and reject overlapping or foreign contexts.
 - **Acceptance criteria** Two threads in one process survive repeated preemption with independent TLS and register contents. Exercise guard faults, slot reuse, partial allocation failure and reclaim.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-G9`
+- **Owner** Codex
+- **Started** 2026-12-28
 
 <a id="user-g10"></a>
 #### USER-G10 · Replace dispatcher pass limits with budget enforcement

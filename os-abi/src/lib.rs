@@ -113,6 +113,10 @@ pub fn dispatch<T>(
     if flags != 0 {
         return Err(Error::Invalid);
     }
+    // Reserved tombstone. Preserve the original discriminant for diagnostics.
+    if op == Syscall::ProcCreate as u64 {
+        return Err(Error::Unsupported);
+    }
     handler(op.try_into()?).unwrap_or(Err(Error::Unsupported))
 }
 
@@ -238,4 +242,39 @@ pub mod task {
     /// Negotiated explicit stack top and TLS base in words five and six.
     pub const PRIVATE_CONTEXT: u64 = 1 << 32;
     pub const TERMINATE: u64 = 0;
+
+    /// Secondary x86 boot-profile contexts. Each slot owns 16 stack
+    /// pages, an unmapped page on either side, TLS and a runtime heap page.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ThreadLayout(u64);
+    impl ThreadLayout {
+        pub fn worker(index: u64) -> Result<Self, super::Error> {
+            if (1..=7).contains(&index) {
+                Ok(Self(index))
+            } else {
+                Err(super::Error::Invalid)
+            }
+        }
+        pub fn stack(self) -> u64 {
+            0x7000_0000 - self.0 * 0x20000
+        }
+        pub fn tls(self) -> u64 {
+            0x900000 + self.0 * 0x4000
+        }
+        pub fn decode(stack: u64, tls: u64) -> Result<Self, super::Error> {
+            let pair = Self::from_tls(tls)?;
+            if stack != pair.stack() {
+                return Err(super::Error::Invalid);
+            }
+            Ok(pair)
+        }
+        pub fn from_tls(tls: u64) -> Result<Self, super::Error> {
+            let pair =
+                Self::worker(tls.checked_sub(0x900000).ok_or(super::Error::Invalid)? / 0x4000)?;
+            if tls != pair.tls() {
+                return Err(super::Error::Invalid);
+            }
+            Ok(pair)
+        }
+    }
 }

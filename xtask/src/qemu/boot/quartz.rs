@@ -36,6 +36,7 @@ fn user_g4_exact_boot_outcomes() {
     for marker in [
         "[QZ:INIT] restricted exit=0",
         "[QZ:HALT] unqualified CPU",
+        "[QZ:PROCESSES] concurrent=2 foreign=denied fault=6 survivor=0 reclaimed rollback",
         "[QZ:SWITCH] entries=4096 cpuid=0 cr3=2048 invalidated",
     ] {
         let e = quartz_expectation("lab", &["[QZ:ENTRY]", marker]);
@@ -100,6 +101,9 @@ fn exact_trace(data: &str, e: &Expectation, build: &str) -> bool {
             || marker.starts_with("[QZ:HEARTBEAT]")
             || marker.starts_with("[QZ:DISPATCH]")
             || marker.starts_with("[QZ:SWITCH]")
+            || marker.starts_with("[QZ:PROCESSES]")
+            || marker.starts_with("[QZ:PROCLOAD]")
+            || marker.starts_with("[QZ:THREADS]")
             || marker == "[QZ:INIT] restricted exit=0"
             || marker == "[QZ:HALT] unqualified CPU"
             || marker == "[QZ:USER]";
@@ -290,7 +294,7 @@ fn check(
     let negative = matches!(variant, 29 | 30)
         || variant != 0
             && !case.starts_with("IPC-")
-            && case != "USER-G3"
+            && !matches!(case, "USER-G3" | "USER-G5" | "USER-G8" | "USER-G9")
             && variant != 18
             && !bare
             && !matches!(case, "USER-E6" | "USER-F10" | "USER-E1" | "USER-E4");
@@ -362,13 +366,13 @@ fn check(
             "MEM-C3" => 2,
             "MEM-C4" => 3,
             "USER-B3" => 4,
-            "USER-C1" | "IPC-A1" | "IPC-A2" | "USER-G3" => 5,
+            "USER-C1" | "IPC-A1" | "IPC-A2" | "USER-G3" | "USER-G5" | "USER-G9" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
             "USER-C4" => 8,
             "USER-F4" | "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6"
-            | "USER-E1" | "USER-F10" | "USER-E7" | "USER-C5" | "USER-E8" => 9,
+            | "USER-E1" | "USER-F10" | "USER-E7" | "USER-C5" | "USER-E8" | "USER-G8" => 9,
             _ => return Err("unknown isolation stage".into()),
         };
         elf[off + 70] = stage;
@@ -425,6 +429,17 @@ fn check(
                     .into(),
             );
         }
+        if case == "USER-G9" {
+            e.markers.push(
+                "[QZ:THREADS] shared-root tls registers preempt guard reused reclaimed".into(),
+            );
+        }
+        if case == "USER-G5" {
+            e.markers.push(
+                "[QZ:PROCESSES] concurrent=2 foreign=denied fault=6 survivor=0 reclaimed rollback"
+                    .into(),
+            );
+        }
         if case == "USER-G3" {
             e.markers
                 .push("[QZ:SWITCH] entries=4096 cpuid=0 cr3=2048 invalidated".into());
@@ -470,6 +485,10 @@ fn check(
         if stage >= 8 {
             e.markers
                 .push("[QZ:EXIT] normal stopped guard stale-reply reclaimed".into());
+        }
+        if case == "USER-G8" {
+            e.markers
+                .push("[QZ:PROCLOAD] sealed private-data retired=16".into());
         }
         if stage >= 9 {
             e.markers.push("[QZ:USER]".into());
@@ -794,6 +813,9 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],
+        "USER-G5" => &[31],
+        "USER-G8" => &[32],
+        "USER-G9" => &[33],
         "USER-E7" => &[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],

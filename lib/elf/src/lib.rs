@@ -40,34 +40,6 @@ pub struct Plan<'a> {
     len: usize,
 }
 impl<'a> Plan<'a> {
-    /// Canonical v0 rows relative to the archive containing this image.
-    pub fn archive_rows(&self, archive: &[u8]) -> Result<[[u64; 5]; MAX], Error> {
-        let mut segments = [[0u64; 5]; 8];
-        for (dst, s) in segments.iter_mut().zip(self.segments()) {
-            let offset = (s.data.as_ptr() as usize)
-                .checked_sub(archive.as_ptr() as usize)
-                .ok_or(Error::Invalid)?;
-            let end = offset.checked_add(s.data.len()).ok_or(Error::Invalid)?;
-            if !archive
-                .get(offset..end)
-                .is_some_and(|bytes| core::ptr::eq(bytes, s.data))
-            {
-                return Err(Error::Invalid);
-            }
-            *dst = [
-                s.address,
-                s.bytes,
-                offset as u64,
-                s.data.len() as u64,
-                match s.access {
-                    Access::Read => 1,
-                    Access::ReadWrite => 3,
-                    Access::ReadExecute => 5,
-                },
-            ];
-        }
-        Ok(segments)
-    }
     pub fn segments(&self) -> &[Segment<'a>] {
         &self.segments[..self.len]
     }
@@ -180,3 +152,5 @@ pub fn plan(data: &[u8], machine: Machine) -> Result<Plan<'_>, Error> {
     }
     Ok(plan)
 }
+
+pub mod package;

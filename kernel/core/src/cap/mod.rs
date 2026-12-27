@@ -360,6 +360,27 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         tree::close(&mut self.pages, key, |k| store.retains_issuer(Issuer(k)));
         Ok(())
     }
+    /// Called after cancelling pending operations and removing local mappings.
+    /// Preserve the generation directory and any externally retained issuers.
+    pub(crate) fn close_owner(&mut self, owner: usize) {
+        for i in 0..self.pages.len() {
+            if self.pages[i].owner != owner {
+                continue;
+            }
+            for k in 0..WIDTH {
+                if self.pages[i]
+                    .rows
+                    .get(k)
+                    .is_some_and(|row| row.entry.is_some())
+                {
+                    let key = Self::release(&mut self.store, &mut self.pages[i], k);
+                    let store = &self.store;
+                    tree::close(&mut self.pages, key, |k| store.retains_issuer(Issuer(k)));
+                }
+            }
+        }
+        self.collect_lineage();
+    }
     /// Acquire under the same exclusive access used to publish the resource.
     pub fn hold(&mut self, owner: usize, id: CapId) -> Result<LineageHold, Error> {
         let snapshot = self.inspect(owner, id)?;

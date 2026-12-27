@@ -117,6 +117,13 @@ impl Translation for Fake<'_> {
     }
 }
 impl RevokeTranslation for Fake<'_> {
+    fn release_root(&mut self, space: Space) -> Result<(), Error> {
+        if space == Space(3) {
+            Ok(())
+        } else {
+            Err(Error::Unsupported)
+        }
+    }
     fn invalidate_live(&mut self, space: Space, page: Page, expected: Mapping) {
         assert_eq!(space, Space(1));
         if let Some(b) = self.track {
@@ -187,7 +194,7 @@ fn user_e2_same_vmo_and_address_different_space_revoke() {
         .unwrap();
     let v = caps.grant(0, &b, id, Rights::MAP | Rights::READ).unwrap();
     let mut calls = Calls::default();
-    let mut task = Child::new(&[], ());
+    let mut task = Child::new(());
     let mut request = |op: Op, index: usize| {
         let (root, leaf) = handles[index];
         let args = if op == Op::CapRevoke {
@@ -273,7 +280,7 @@ fn user_d7_seeded_syscalls_preserve_authority_and_accounting() {
         caps.store_mut().release(bid);
         caps.store_mut().release(sid);
         let mut calls = Calls::default();
-        let mut child = Child::new(&[], ());
+        let mut child = Child::new(());
         let baseline = b.used();
         let mut seed = 0xa021bc392de384u64;
         let mut random = || {
@@ -381,7 +388,7 @@ fn user_d9_seal_requires_factory_and_preserves_revocation() {
         caps.store_mut().release(bid);
         caps.store_mut().release(sid);
         let mut calls = Calls::default();
-        let mut child = Child::new(&[], ());
+        let mut child = Child::new(());
 
         let factory = caps.store_mut().factory.insert(&b, ()).unwrap();
         let code = caps.grant(0, &b, factory, Rights::MANAGE).unwrap().raw();
@@ -511,7 +518,7 @@ fn user_f7_invalidate_every_leaf_before_releasing_either_authority() {
             let c = caps.derive(0, &b, branch, subset, None).unwrap();
             let sibling = caps.derive(0, &b, root, subset, None).unwrap();
             let mut calls = Calls::default();
-            let mut child = Child::new(&[], ());
+            let mut child = Child::new(());
             let args = |cap: quartz_abi::CapId, base| {
                 if by_space {
                     [cap.raw(), vmo.raw(), base, 0, 8192, 1]
@@ -619,7 +626,7 @@ fn user_f11_untrusted_ranges_and_pressure_leave_no_resources() {
         handle.raw()
     });
     let mut calls = Calls::default();
-    let mut child = Child::new(&[], ());
+    let mut child = Child::new(());
     let baseline = (b.used(), pool.remaining());
     let mut call = |op: Op, args| calls.handle(&mut caps, &b, op as u64, args, &mut child);
     let v = call(Op::VmoCreate, [budget, 4096, 0, 0, 0, 0]).words[0];
@@ -690,7 +697,7 @@ fn user_e10_bad_words_never_change_state() {
     let bid = caps.store_mut().budget.insert(&b, &b).unwrap();
     let id = caps.grant(0, &b, bid, Rights::MANAGE).unwrap();
     caps.store_mut().release(bid);
-    let mut child = Child::new(&[], ());
+    let mut child = Child::new(());
     let mut calls = Calls::default();
     let initial = b.used();
     for (op, reserved) in [
@@ -794,7 +801,7 @@ fn user_g2_close_cycles_and_live_dependencies() {
         }
     }
     let mut calls = Calls::default();
-    let mut child = Child::new(&[], ());
+    let mut child = Child::new(());
     for end in (0..128).map(|i| i % 2).chain([2]) {
         let a = c.derive(0, &b, root, rights, None).unwrap();
         let leaf = c.derive(0, &b, a, rights, None).unwrap();
@@ -850,4 +857,78 @@ fn user_g2_close_cycles_and_live_dependencies() {
     c.close(0, space).unwrap();
     drop(c);
     assert_eq!(b.used(), Cost::default());
+}
+
+#[test]
+fn user_g5_local_profile_rejects_foreign_and_missing_calls() {
+    use quartz_core::{sched::CpuQuota, task::Registry};
+    let q = CpuQuota::new(100, 100).unwrap();
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            tables: 128,
+            slots: 16,
+            threads: 2,
+            objects: 32,
+            pages: 64,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut caps =
+        Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &b, 1).unwrap();
+    let bid = caps.store_mut().budget.insert(&b, &b).unwrap();
+
+    let mut tasks = Registry::<(), 2>::default();
+    let a = tasks.admit(&b, &q, ()).unwrap();
+    let z = tasks.admit(&b, &q, ()).unwrap();
+    let handle = caps.grant(0, &b, bid, Rights::MANAGE).unwrap();
+    caps.store_mut().release(bid);
+    let mut calls = Calls::default();
+    let before = b.used();
+    for (op, expected) in [
+        (Op::ThreadStart, Error::Unsupported),
+        (Op::ProcLoad, Error::Unsupported),
+        (Op::CapClose, Error::Invalid),
+        (Op::ThreadYield, Error::Invalid),
+    ] {
+        let reply = calls.local(
+            &mut caps,
+            tasks.context(a).unwrap().0,
+            op as u64,
+            [handle.raw(), 1, 1, 1, 1, 1],
+        );
+        assert_eq!(reply.status, expected as u64);
+        assert_eq!(reply.words, [0; 4]);
+    }
+    let reply = calls.local(
+        &mut caps,
+        tasks.context(z).unwrap().0,
+        Op::VmoCreate as u64,
+        [handle.raw(), 4096, 0, 0, 0, 0],
+    );
+    assert_eq!(reply.status, Error::Denied as u64);
+    assert_eq!(b.used(), before);
+    let reply = calls.local(
+        &mut caps,
+        tasks.context(a).unwrap().0,
+        Op::VmoCreate as u64,
+        [handle.raw(), 4096, 0, 0, 0, 0],
+    );
+    assert_eq!(reply.status, 0);
+    assert!(caps.inspect(0, reply.words[0].try_into().unwrap()).is_ok());
+    assert!(caps.inspect(1, reply.words[0].try_into().unwrap()).is_err());
+
+    Calls::retire(&mut caps, tasks.context(a).unwrap().0).unwrap();
+    assert_eq!(b.used().slots, 0);
+    assert_eq!(b.used().pages, 0);
+    assert_eq!(caps.inspect(0, handle), Err(Error::Stale));
 }
