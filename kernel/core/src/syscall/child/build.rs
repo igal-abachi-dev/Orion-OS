@@ -83,7 +83,7 @@ pub(super) struct Construction<'c, 'a, H: Platform> {
 }
 impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
     pub(super) fn begin(caps: &'c mut Caps<'a, H>) -> Checked<Self> {
-        if !caps.store_mut().vm.platform().active(LAB) {
+        if !caps.empty(1) || !caps.store_mut().vm.platform().active(LAB) {
             return Err(Error::Busy);
         }
         Ok(Self {
@@ -93,6 +93,15 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
             switched: false,
         })
     }
+    fn self_wait(&mut self, b: &'a Budget<'a>, proc: ObjectId) -> Checked<CapId> {
+        let grant = self.caps.grant(1, b, proc, Rights::WAIT)?;
+        self.grant = Some(grant);
+        let cap = self.caps.inspect(1, grant)?;
+        if cap.object != proc || cap.rights != Rights::WAIT || cap.badge.is_some() {
+            return Err(Error::Denied);
+        }
+        Ok(grant)
+    }
     pub(super) fn commit(
         mut self,
         b: &'a Budget<'a>,
@@ -101,8 +110,7 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         let proc = self.caps.store_mut().processes.insert(b, false)?;
         let parent = publish(self.caps, b, proc, Rights::MANAGE | Rights::WAIT)?;
         self.parent = Some(parent);
-        let grant = self.caps.grant(1, b, proc, Rights::WAIT)?;
-        self.grant = Some(grant);
+        let grant = self.self_wait(b, proc)?;
         let vm = &mut self.caps.store_mut().vm;
         // A switch may report failure on readback after changing the root.
         self.switched = true;
@@ -178,7 +186,7 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
             return Err(Error::Denied);
         }
         if image.grant == quartz_abi::launch::SELF_WAIT {
-            self.grant = Some(self.caps.grant(1, b, proc.object, Rights::WAIT)?);
+            self.self_wait(b, proc.object)?;
         }
         self.switched = true;
         let vm = &mut self.caps.store_mut().vm;
@@ -249,6 +257,7 @@ impl<H: Platform> Drop for Construction<'_, '_, H> {
         if self.switched {
             self.restore();
             self.caps.store_mut().vm.retire_space(CHILD);
+            self.caps.collect_lineage();
         }
         if let Some(id) = self.grant.take() {
             self.caps.close(1, id).expect("reserved child slot");

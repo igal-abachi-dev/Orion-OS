@@ -1,6 +1,5 @@
-//! Unprivileged static loader. The kernel sees bounded mapping requests,
-//! never an ELF header for a child.
-use orion_elf::{Access, Machine, plan};
+//! The unprivileged manager selects only the boot-approved archive layout.
+use orion_elf::{Machine, plan};
 use orion_rt::calls;
 use quartz_abi::{Error, Rights};
 pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), orion_rt::CallError> {
@@ -19,22 +18,21 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), or
         .get("child")
         .ok_or(Error::Invalid)?;
     let plan = plan(binary, Machine::X86_64)?;
-    let mut segments = [[0u64; 5]; 8];
-    for (dst, s) in segments.iter_mut().zip(plan.segments()) {
-        let offset = (s.data.as_ptr() as usize)
-            .checked_sub(archive.as_ptr() as usize)
-            .ok_or(Error::Invalid)?;
-        *dst = [
-            s.address,
-            s.bytes,
-            offset as u64,
-            s.data.len() as u64,
-            match s.access {
-                Access::Read => 1,
-                Access::ReadWrite => 3,
-                Access::ReadExecute => 5,
-            },
-        ];
+    let segments = plan.archive_rows(archive)?;
+    #[cfg(feature = "lab")]
+    {
+        let mut altered = segments;
+        altered[0][2] = 0;
+        if calls::process(
+            authority,
+            budget,
+            &altered[..plan.segments().len()],
+            plan.entry,
+            Rights::WAIT.bits(),
+        ) != Err(Error::Denied.into())
+        {
+            return Err(Error::Denied.into());
+        }
     }
     let proc = |grant| {
         calls::process(

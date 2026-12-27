@@ -35,6 +35,7 @@ pub(crate) fn enter(
     // user references. Capture CR2 before another user instruction can run.
     unsafe {
         state.enter(f)?;
+        f.normalize_captured();
         if f.vector == 14 {
             let address: u64;
             asm!("mov {},cr2",out(reg)address,options(nostack));

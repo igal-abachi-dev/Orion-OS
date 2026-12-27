@@ -88,3 +88,26 @@ fn ipc_a2_reservations_and_authority() {
     assert!(!irq_overrun(0, 100));
     assert!(irq_overrun(100, 1_000_000));
 }
+
+#[test]
+fn ipc_a2_deferred_service_consumes_parent_and_child_once() {
+    let root = CpuQuota::new(8, 10).unwrap();
+    let q = root.child(5, 10).unwrap();
+    let bank = budget(1);
+    let mut s = Scheduler::<1>::new();
+    s.admit(0, &bank, &q, Band::Normal).unwrap();
+    assert_eq!(s.pick(0).unwrap().unwrap().id, 0);
+    assert_eq!(s.service(0, 0, 2), Err(Error::Busy));
+    s.finish(2, Switch::Yield).unwrap();
+    s.service(0, 2, 5).unwrap();
+    assert_eq!(s.service(0, 2, 5), Err(Error::Invalid));
+    assert_eq!(s.spent(0), Ok(5));
+    assert_eq!(root.slice(5), Ok(3));
+    assert_eq!(s.pick(5), Ok(None));
+    assert_eq!(s.pick(10).unwrap().unwrap().id, 0);
+    s.finish(11, Switch::Block).unwrap();
+    s.service(0, 11, 16).unwrap();
+    assert_eq!(s.overruns(), 1);
+    assert_eq!(s.spent(0), Ok(11));
+    assert_eq!(s.pick(100), Ok(None));
+}

@@ -394,8 +394,10 @@ fn check(
             e.markers.push("[QZ:CPU] tsd pce-off".into());
         }
         if case == "IPC-A2" {
-            e.markers
-                .push("[QZ:SCHED] preempt=32 workers=2 yield blocked stopped idle watchdog".into());
+            e.markers.push(
+                "[QZ:SCHED] preempt=32 workers=2 yield blocked stopped idle watchdog spurious"
+                    .into(),
+            );
         }
         if case == "IPC-A1" {
             e.markers.push(if variant == 22 {

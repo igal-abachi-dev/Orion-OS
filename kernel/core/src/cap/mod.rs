@@ -12,8 +12,18 @@ use tree::{Key, Node};
 /// and complete synchronously before the backing references are released.
 pub trait Invalidate<H: References> {
     fn transfers(&mut self, branch: Branch<'_>);
-    fn mappings(&mut self, branch: Branch<'_>, store: &mut H);
+    /// Return whether mappings were removed and other branches may be unpinned.
+    fn mappings(&mut self, branch: Branch<'_>, store: &mut H) -> bool;
     fn waits(&mut self, branch: Branch<'_>);
+}
+
+/// Identifies the immediate issuer of a resource's authority snapshot.
+#[derive(Clone, Copy)]
+pub struct Issuer(Key);
+impl Issuer {
+    pub fn matches(self, cap: &Resolved) -> bool {
+        self.0 == cap.issuer
+    }
 }
 
 /// One strong reference per live slot. Kernel object stores must keep the
@@ -21,6 +31,10 @@ pub trait Invalidate<H: References> {
 pub trait References {
     fn acquire(&mut self, id: ObjectId) -> Result<(), Error>;
     fn release(&mut self, id: ObjectId);
+    /// Check live resources that keep an issuer revocable after close.
+    fn retains_issuer(&self, _: Issuer) -> bool {
+        false
+    }
 }
 impl<T, const N: usize> References for Slab<'_, T, N> {
     fn acquire(&mut self, id: ObjectId) -> Result<(), Error> {
@@ -37,6 +51,15 @@ pub struct Resolved {
     pub badge: Option<u64>,
     key: Key,
     issuer: Key,
+}
+/// Keeps a queued transfer or wait revocable after its handle closes.
+/// The resource must own its backing reference separately.
+#[must_use = "release the lineage hold when the resource ends"]
+pub struct LineageHold(Resolved);
+impl LineageHold {
+    pub fn snapshot(&self) -> Resolved {
+        self.0
+    }
 }
 struct Entry<'a> {
     cap: Resolved,
@@ -90,6 +113,13 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
     /// Kernel construction only. Never release references owned by slots.
     pub fn store_mut(&mut self) -> &mut H {
         &mut self.store
+    }
+    /// Check a fresh process before publishing any startup grants.
+    pub(crate) fn empty(&self, owner: usize) -> bool {
+        self.pages
+            .iter()
+            .filter(|p| p.owner == owner)
+            .all(|p| p.rows.iter().all(|row| row.entry.is_none()))
     }
     /// Trusted bootstrap insertion. No rights are inferred from the object type.
     pub fn grant(
@@ -320,8 +350,33 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         let (i, k) = self.find(owner, id)?;
         let page = &mut self.pages[i];
         let key = Self::release(&mut self.store, page, k);
-        tree::close(&mut self.pages, key);
+        let store = &self.store;
+        tree::close(&mut self.pages, key, |k| store.retains_issuer(Issuer(k)));
         Ok(())
+    }
+    /// Acquire under the same exclusive access used to publish the resource.
+    pub fn hold(&mut self, owner: usize, id: CapId) -> Result<LineageHold, Error> {
+        let snapshot = self.inspect(owner, id)?;
+        tree::hold(&mut self.pages, snapshot.issuer)?;
+        Ok(LineageHold(snapshot))
+    }
+    /// Release on the directory that issued the hold. Its issuer may have
+    /// been reclaimed during revocation or root closure.
+    pub fn release_hold(&mut self, hold: LineageHold) {
+        let store = &self.store;
+        tree::release_hold(&mut self.pages, hold.0.issuer, |k| {
+            store.retains_issuer(Issuer(k))
+        });
+    }
+    pub(crate) fn collect_snapshot(&mut self, cap: Resolved) {
+        let store = &self.store;
+        tree::collect_issuer(&mut self.pages, cap.issuer, |k| {
+            store.retains_issuer(Issuer(k))
+        });
+    }
+    pub(crate) fn collect_lineage(&mut self) {
+        let store = &self.store;
+        tree::collect(&mut self.pages, |k| store.retains_issuer(Issuer(k)));
     }
     pub fn revoke(
         &mut self,
@@ -333,11 +388,15 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         cap.rights.require(Rights::REVOKE)?;
         let branch = tree::mark(&mut self.pages, cap.key);
         hooks.transfers(branch);
-        hooks.mappings(branch, &mut self.store);
+        let unmapped = hooks.mappings(branch, &mut self.store);
         hooks.waits(branch);
-        Ok(tree::drain(&mut self.pages, cap.key, |page, k| {
+        let count = tree::drain(&mut self.pages, cap.key, |page, k| {
             Self::release(&mut self.store, page, k);
-        }))
+        });
+        if unmapped {
+            self.collect_lineage();
+        }
+        Ok(count)
     }
     fn release(store: &mut H, page: &mut HandlePage<'a>, k: usize) -> Key {
         let entry = page.rows[k].entry.take().expect("indexed live slot");

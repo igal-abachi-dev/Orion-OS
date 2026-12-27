@@ -56,11 +56,14 @@ fn launch<'a>(
     trace: &mut Trace,
     #[cfg(feature = "lab")] corrupt: Option<usize>,
 ) -> Checked<()> {
-    let image = quartz_boot::archive::Archive::parse(archive)
-        .map_err(|_| Error::Invalid)?
-        .get("init")
-        .ok_or(Error::Invalid)?;
+    let files = quartz_boot::archive::Archive::parse(archive).map_err(|_| Error::Invalid)?;
+    let image = files.get("init").ok_or(Error::Invalid)?;
     let plan = orion_elf::plan(image, orion_elf::Machine::X86_64)?;
+    let child_plan = orion_elf::plan(
+        files.get("child").ok_or(Error::Invalid)?,
+        orion_elf::Machine::X86_64,
+    )?;
+    let rows = child_plan.archive_rows(archive)?;
     let mut vm = Memory::new(pool, user);
 
     for s in plan.segments() {
@@ -108,7 +111,8 @@ fn launch<'a>(
         parent,
         state: Run::Parent,
         calls: syscall::Calls::default(),
-        child: syscall::Child::new(archive, Default::default()),
+        child: syscall::Child::new(archive, Default::default())
+            .with_plan(child_plan.entry, &rows[..child_plan.segments().len()]),
         caps: Caps::with_directory(Inventory::new(vm), b, 1)?,
     };
     let caps = &mut kernel.caps;
@@ -174,6 +178,26 @@ fn launch<'a>(
         &boot.encode()?,
         Access::Read,
     )?;
+    let expected = [
+        Some((Kind::Budget, Rights::MANAGE)),
+        Some((Kind::AddressSpace, Rights::MAP)),
+        #[cfg(feature = "lab-log")]
+        (handoff::stage() >= 6).then_some((Kind::Debug, Rights::WRITE)),
+        #[cfg(feature = "lab")]
+        (handoff::fault() == 18)
+            .then_some((Kind::Vmo, Rights::READ | Rights::MAP | Rights::EXECUTE)),
+        (handoff::stage() >= 7).then_some((Kind::Process, Rights::MANAGE)),
+    ];
+    let grants = expected.into_iter().flatten();
+    if grants.clone().count() != boot.count as usize {
+        return Err(Error::Denied);
+    }
+    for (raw, expected) in boot.handles.iter().zip(grants) {
+        let cap = caps.inspect(0, CapId::try_from(*raw)?)?;
+        if (cap.object.kind(), cap.rights) != expected || cap.badge.is_some() {
+            return Err(Error::Denied);
+        }
+    }
     if b.used().slots != boot.count
         || caps
             .lookup(
@@ -265,11 +289,7 @@ impl<'a> Kernel<'a, '_, '_> {
                     Err(Error::Quota)
                 } else {
                     let vm = &caps.store_mut().vm;
-                    vm.platform()
-                        .switch(CHILD)
-                        .and_then(|_| {
-                            schedule::run_single(&mut queue, 1, vm, CHILD, frame, &mut child_state)
-                        })
+                    schedule::run_single(&mut queue, 1, vm, CHILD, frame, &mut child_state)
                         .and_then(|address| {
                             *remaining -= 1;
                             #[cfg(feature = "lab")]
@@ -306,7 +326,10 @@ impl<'a> Kernel<'a, '_, '_> {
                         })
                 };
                 let result = match outcome {
-                    Ok(None) => continue,
+                    Ok(None) => {
+                        queue.service(1, queue.boundary(), crate::timer::now())?;
+                        continue;
+                    }
                     Ok(Some(death)) => Ok(death),
                     Err(e) => Err(e),
                 };
@@ -324,6 +347,7 @@ impl<'a> Kernel<'a, '_, '_> {
                     );
                     f.rax = e as u64;
                 }
+                queue.service(1, queue.boundary(), crate::timer::now())?;
                 queue.park(1)?;
                 queue.wake(0)?;
                 *state = Run::Parent;
@@ -354,6 +378,7 @@ impl<'a> Kernel<'a, '_, '_> {
             if f.rax == quartz_abi::Syscall::ThreadExit as u64 && f.args()[1..] != [0; 5] {
                 trace.failure(parent, f.rax, Error::Invalid, crate::timer::trace_tick());
                 reply(f, Error::Invalid as u64, [0; 4]);
+                queue.service(0, queue.boundary(), crate::timer::now())?;
                 pass += 1;
                 continue;
             }
@@ -381,9 +406,11 @@ impl<'a> Kernel<'a, '_, '_> {
                         parked += 1;
                     }
                 }
+                queue.service(0, queue.boundary(), crate::timer::now())?;
                 pass += 1;
                 continue;
             }
+            queue.service(0, queue.boundary(), crate::timer::now())?;
             #[cfg(not(feature = "lab"))]
             return Ok(());
             #[cfg(feature = "lab")]

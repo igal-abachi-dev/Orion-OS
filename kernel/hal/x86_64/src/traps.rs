@@ -110,6 +110,11 @@ pub unsafe fn install() {
                 },
             );
             #[cfg(feature = "lab")]
+            if vector == 255 && crate::handoff::fault() == 23 {
+                // Inject a spurious interrupt from the scheduler fixture.
+                IDT[vector] |= 3 << 45;
+            }
+            #[cfg(feature = "lab")]
             if i == 3 && matches!(crate::handoff::fault(), 19..=22) {
                 // Only the isolated context test may issue INT3 from CPL3.
                 IDT[vector] |= 3 << 45;
@@ -183,7 +188,7 @@ extern "C" fn handler(vector: u64, error: u64, rip: u64) {
         return;
     }
     if vector == 48 {
-        super::timer::interrupt();
+        super::timer::interrupt(error);
         return;
     }
     if vector == 3 && !RETURNED.swap(true, Ordering::Relaxed) {

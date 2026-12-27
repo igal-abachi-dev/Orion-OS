@@ -44,6 +44,7 @@ pub(super) struct Node {
     slot: Option<u16>,
     marked: bool,
     issued: bool,
+    holds: u32,
 }
 impl Node {
     pub(super) const EMPTY: Self = Self {
@@ -55,6 +56,7 @@ impl Node {
         slot: None,
         marked: false,
         issued: false,
+        holds: 0,
     };
     pub(super) fn free(&self) -> bool {
         self.ticket == 0
@@ -140,14 +142,77 @@ fn free(pages: &mut [HandlePage<'_>], i: u32) {
     }
 }
 
-pub(super) fn close(pages: &mut [HandlePage<'_>], key: Key) {
+fn current(pages: &[HandlePage<'_>], key: Key) -> bool {
+    let i = key.index as usize;
+    pages
+        .get(i / WIDTH)
+        .and_then(|p| p.rows.get(i % WIDTH))
+        .is_some_and(|node| node.node.ticket == key.ticket)
+}
+
+pub(super) fn hold(pages: &mut [HandlePage<'_>], key: Key) -> Result<(), Error> {
+    // Root closure may promote a live handle whose old issuer is gone.
+    if current(pages, key) {
+        let n = node(pages, key.index);
+        n.holds = n.holds.checked_add(1).ok_or(Error::Quota)?;
+    }
+    Ok(())
+}
+
+pub(super) fn release_hold(pages: &mut [HandlePage<'_>], key: Key, retained: impl Fn(Key) -> bool) {
+    if current(pages, key) {
+        node(pages, key.index).holds -= 1;
+        prune(pages, key.index, retained);
+    }
+}
+
+fn prune(pages: &mut [HandlePage<'_>], mut i: u32, retained: impl Fn(Key) -> bool) {
+    while i != NIL {
+        let n = get(pages, i);
+        if n.slot.is_some()
+            || n.first != NIL
+            || n.holds != 0
+            || (n.issued
+                && retained(Key {
+                    index: i,
+                    ticket: n.ticket,
+                }))
+        {
+            break;
+        }
+        free(pages, i);
+        i = n.parent;
+    }
+}
+
+pub(super) fn collect_issuer(
+    pages: &mut [HandlePage<'_>],
+    key: Key,
+    retained: impl Fn(Key) -> bool,
+) {
+    if current(pages, key) {
+        prune(pages, key.index, retained);
+    }
+}
+
+pub(super) fn collect(pages: &mut [HandlePage<'_>], retained: impl Fn(Key) -> bool) {
+    for page in 0..pages.len() {
+        for row in 0..WIDTH {
+            let Some(n) = pages[page].rows.get(row).map(|r| r.node) else {
+                break;
+            };
+            if !n.free() && n.slot.is_none() && n.first == NIL {
+                prune(pages, (page * WIDTH + row) as u32, &retained);
+            }
+        }
+    }
+}
+
+pub(super) fn close(pages: &mut [HandlePage<'_>], key: Key, retained: impl Fn(Key) -> bool) {
     let n = node(pages, key.index);
     n.slot = None;
     if n.parent != NIL {
-        // A closed issuer anchors even a closed child's outstanding mappings.
-        if !n.issued {
-            free(pages, key.index);
-        }
+        prune(pages, key.index, retained);
         return;
     }
     // No authority above this root remains. Promote live descendants and
@@ -216,7 +281,6 @@ pub(super) fn drain<'a>(
         free(pages, i);
         i = n.parent;
     }
-    node(pages, root.index).issued = false;
     count
 }
 

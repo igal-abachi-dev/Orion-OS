@@ -34,6 +34,7 @@ pub const TOP: u64 = 0x6000_0000;
 
 pub struct Child<'a, 'm, H: Platform, E> {
     archive: &'m [u8],
+    approved: Option<(u64, &'m [[u64; 5]])>,
     process: Option<ObjectId>,
     bound: Option<&'a Budget<'a>>,
     thread: Option<ObjectId>,
@@ -52,6 +53,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
     pub fn new(archive: &'m [u8], evidence: E) -> Self {
         Self {
             archive,
+            approved: None,
             process: None,
             bound: None,
             thread: None,
@@ -66,6 +68,11 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
             evidence,
             _platform: core::marker::PhantomData,
         }
+    }
+    /// Installed by trusted boot code only. Without a plan v0 stays disabled.
+    pub fn with_plan(mut self, entry: u64, rows: &'m [[u64; 5]]) -> Self {
+        self.approved = Some((entry, rows));
+        self
     }
     // The process and thread each have exactly one management handle. The
     // child receives only a separate WAIT reference to its process.
@@ -100,6 +107,7 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         // unconsumed dispatch frame before returning its resources.
         self.start = None;
         caps.store_mut().vm.retire_space(CHILD);
+        caps.collect_lineage();
         if let Some(grant) = self.grant.take() {
             caps.close(1, grant).expect("exclusive bootstrap grant");
         }
@@ -340,6 +348,16 @@ impl<'a, 'm, H: Platform, E: Observer<H>> Child<'a, 'm, H, E> {
         caps.store_mut()
             .vm
             .copy(b, LAB, addr, Buffer::FromUser(snapshot))?;
+        let (pc, rows) = self.approved.ok_or(Error::Denied)?;
+        if pc != entry
+            || rows.len() != count as usize
+            || !snapshot
+                .iter()
+                .copied()
+                .eq(rows.iter().flatten().flat_map(|v| v.to_le_bytes()))
+        {
+            return Err(Error::Denied);
+        }
         let image = build::plan(self.archive, snapshot, entry)?;
         let (proc, parent, grant) = Construction::begin(caps)?.commit(b, &image)?;
         self.process = Some(proc);

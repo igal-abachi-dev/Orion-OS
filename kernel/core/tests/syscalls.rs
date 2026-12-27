@@ -331,6 +331,10 @@ fn user_d7_seeded_syscalls_preserve_authority_and_accounting() {
 }
 
 #[test]
+fn user_g1_seal_and_stale_factory() {
+    user_d9_seal_requires_factory_and_preserves_revocation()
+}
+#[test]
 fn user_d9_seal_requires_factory_and_preserves_revocation() {
     assert_eq!(Op::VmoSeal as u64, 64);
     assert_eq!(Op::try_from(64), Ok(Op::VmoSeal));
@@ -425,12 +429,20 @@ fn user_d9_seal_requires_factory_and_preserves_revocation() {
         let rx = call(Op::VmoSeal, seal);
         assert_eq!(rx.status, 0);
         let rx = rx.words[0];
+        assert_eq!(call(Op::VmoSeal, seal).status, Error::Busy as u64);
         assert_eq!(call(Op::VmProtect, map(obj, 3)).status, denied);
         assert_eq!(call(Op::VmUnmap, map(obj, 0)).status, 0);
         assert_eq!(call(Op::VmMap, map(obj, 3)).status, denied);
         assert_eq!(call(Op::VmMap, map(rx, 3)).status, denied);
         assert_eq!(call(Op::VmMap, map(rx, 5)).status, 0);
         assert_eq!(call(Op::CapClose, close(code)).status, 0);
+        let fresh = call(Op::VmoCreate, [budget.raw(), 4096, 0, 0, 0, 0]);
+        assert_eq!(fresh.status, 0);
+        assert_eq!(
+            call(Op::VmoSeal, [code, fresh.words[0], 0, 0, 0, 0]).status,
+            Error::Stale as u64
+        );
+        assert_eq!(call(Op::VmMap, map(fresh.words[0], 5)).status, denied);
         assert_eq!(call(Op::CapRevoke, close(obj)).status, 0);
         assert_eq!(call(Op::CapClose, close(rx)).status, Error::Stale as u64);
         assert_eq!(call(Op::VmMap, map(obj, 3)).status, denied);
@@ -735,4 +747,107 @@ fn user_e10_bad_words_never_change_state() {
         child.syscall(&caps, Op::ThreadExit as u64, [17, 0, 0, 0, 0, 0]),
         Ok(quartz_core::task::Death::Exit(17))
     );
+}
+
+#[test]
+fn user_g2_close_cycles_and_live_dependencies() {
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            tables: 32,
+            slots: 12,
+            pages: 8,
+            objects: 4,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut c =
+        Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &b, 1).unwrap();
+    let sid = c.store_mut().space.insert(&b, LAB).unwrap();
+    let obj = c.store_mut().vm.create(&b, Rights::MANAGE, 4096).unwrap();
+    let rights = Rights::MAP | Rights::REVOKE | Rights::DERIVE;
+    let space = c.grant(0, &b, sid, rights).unwrap();
+    let rights = rights | Rights::READ;
+    let root = c.grant(0, &b, obj, rights).unwrap();
+    c.store_mut().release(sid);
+    c.store_mut().release(obj);
+    let sibling = c.derive(0, &b, root, rights, None).unwrap();
+    let base = b.used();
+    for reverse in [false, true] {
+        for _ in 0..65_538 {
+            let a = c.derive(0, &b, root, rights, None).unwrap();
+            let leaf = c.derive(0, &b, a, rights, None).unwrap();
+            for h in if reverse { [leaf, a] } else { [a, leaf] } {
+                c.close(0, h).unwrap();
+            }
+            assert_eq!(c.inspect(0, leaf), Err(Error::Stale));
+            assert_eq!(b.used(), base);
+        }
+    }
+    let mut calls = Calls::default();
+    let mut child = Child::new(&[], ());
+    for end in (0..128).map(|i| i % 2).chain([2]) {
+        let a = c.derive(0, &b, root, rights, None).unwrap();
+        let leaf = c.derive(0, &b, a, rights, None).unwrap();
+        let space_branch = (end == 1).then(|| {
+            let issuer = c
+                .derive(0, &b, space, Rights::MAP | Rights::DERIVE, None)
+                .unwrap();
+            let leaf = c.derive(0, &b, issuer, Rights::MAP, None).unwrap();
+            (issuer, leaf)
+        });
+        let map = [
+            space_branch.map_or(space, |(_, leaf)| leaf).raw(),
+            leaf.raw(),
+            0x3000000,
+            0,
+            4096,
+            1,
+        ];
+        assert_eq!(
+            calls
+                .handle(&mut c, &b, Op::VmMap as u64, map, &mut child)
+                .status,
+            0
+        );
+        c.close(0, leaf).unwrap();
+        c.close(0, a).unwrap();
+        if let Some((issuer, leaf)) = space_branch {
+            c.close(0, issuer).unwrap();
+            c.close(0, leaf).unwrap();
+        }
+        assert_eq!(c.store_mut().vm.platform().leaves.len(), 1);
+        if end == 0 {
+            let unmap = [space.raw(), root.raw(), 0x3000000, 0, 4096, 0];
+            assert_eq!(
+                calls
+                    .handle(&mut c, &b, Op::VmUnmap as u64, unmap, &mut child)
+                    .status,
+                0
+            );
+        } else if end == 1 {
+            assert_eq!(c.revoke(0, space, &mut calls), Ok(0));
+        } else {
+            assert_eq!(c.revoke(0, root, &mut calls), Ok(1));
+            assert_eq!(c.inspect(0, sibling), Err(Error::Stale));
+        }
+        assert!(c.store_mut().vm.platform().leaves.is_empty());
+        if end != 2 {
+            assert_eq!(b.used(), base);
+            assert!(c.inspect(0, sibling).is_ok());
+        }
+    }
+    c.close(0, root).unwrap();
+    c.close(0, space).unwrap();
+    drop(c);
+    assert_eq!(b.used(), Cost::default());
 }

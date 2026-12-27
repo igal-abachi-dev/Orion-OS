@@ -111,9 +111,9 @@ fn sample() -> Result<u32> {
     }
     Ok(ticks)
 }
-pub fn interrupt() {
+pub fn interrupt(start: u64) {
     if TICKS.load(Ordering::Relaxed) >= 3 {
-        disarm(true);
+        disarm(Some(start));
         return;
     }
     let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -198,7 +198,10 @@ fn cycles() -> u64 {
     (u64::from(hi) << 32) | u64::from(lo)
 }
 pub(crate) fn now() -> u64 {
-    let since = cycles().saturating_sub(ORIGIN.load(Ordering::Relaxed));
+    nanos(cycles())
+}
+fn nanos(sample: u64) -> u64 {
+    let since = sample.saturating_sub(ORIGIN.load(Ordering::Relaxed));
     let ns = u128::from(since) * 10_000_000 / u128::from(SCALE.load(Ordering::Relaxed));
     ns.min(u128::from(u64::MAX)) as u64
 }
@@ -207,13 +210,12 @@ pub(crate) fn arm(ns: u64) {
     write(Output::Timer, 48);
     write(Output::Initial, ticks.clamp(1, u128::from(u32::MAX)) as u64);
 }
-pub(crate) fn disarm(fired: bool) {
-    let start = now();
+pub(crate) fn disarm(stamp: Option<u64>) {
     write(Output::Timer, 0x10030);
     write(Output::Initial, 0);
-    if fired {
+    if let Some(start) = stamp {
         write(Output::Eoi, 0);
-        watchdog(start, now());
+        watchdog(nanos(start), now());
     }
 }
 fn watchdog(start: u64, end: u64) {
@@ -240,5 +242,5 @@ pub(crate) fn idle_until(at: u64) {
     unsafe {
         asm!("sti", "hlt", "cli", options(nostack));
     }
-    disarm(false);
+    disarm(None);
 }

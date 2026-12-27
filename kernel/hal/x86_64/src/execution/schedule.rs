@@ -22,13 +22,25 @@ fn run(
     f: &mut ring::Frame,
     state: &mut xstate::State<'_>,
     slice: Slice,
-) -> Checked<u64> {
+) -> Checked<(u64, bool)> {
     vm.platform().switch(space)?;
     f.flags |= 1 << 9;
     timer::arm(slice.ns);
-    let result = entry::enter(vm, space, f, state);
-    timer::disarm(result.is_ok() && f.vector == 48);
-    result
+    let mut spurious = false;
+    let result = loop {
+        let trap = entry::enter(vm, space, f, state);
+        if trap.is_err() || f.vector != 255 {
+            break trap;
+        }
+        // No EOI and no new time slice. Revalidate PC, SP and flags.
+        spurious = true;
+    };
+    let fired = result.is_ok() && f.vector == 48;
+    timer::disarm(fired.then_some(f.error));
+    if fired {
+        f.error = 0;
+    }
+    result.map(|addr| (addr, spurious))
 }
 pub(super) fn yielded(f: &mut ring::Frame) -> bool {
     if f.vector != ring::SYSCALL || f.rax != quartz_abi::Syscall::ThreadYield as u64 {
@@ -64,7 +76,7 @@ pub(super) fn run_single(
             },
         )?;
         if !timer_irq {
-            return result;
+            return result.map(|(addr, _)| addr);
         }
     }
 }
@@ -89,10 +101,12 @@ pub(super) fn prove<'a>(
         queue.admit(i, b, &quotas[i], Band::Normal)?;
         vm.platform().switch(space)?;
         // First task spins without any syscall. Second yields once then spins.
-        // mov eax,87 / syscall / inc rbx / jmp -5
-        let code = [0xb8, 87, 0, 0, 0, 0x0f, 0x05, 0x48, 0xff, 0xc3, 0xeb, 0xfb];
+        // int 255 / mov eax,87 / syscall / inc rbx / jmp -5
+        let code = [
+            0xcd, 0xff, 0xb8, 87, 0, 0, 0, 0x0f, 0x05, 0x48, 0xff, 0xc3, 0xeb, 0xfb,
+        ];
         if i == 0 {
-            frames[i].pc += 7;
+            frames[i].pc += 9;
         }
         load_into(
             &mut vm,
@@ -114,18 +128,14 @@ pub(super) fn prove<'a>(
     }
     let mut irq = [0u32; 2];
     let mut yields = 0;
+    let mut spurious = false;
     let mut blocked = 0;
     while irq[0] + irq[1] < 32 {
         let slice = pick(&mut queue)?;
         let i = slice.id;
         let f = &mut frames[i];
-        run(&vm, spaces[i], f, &mut states[i], slice)?;
-        serial::line(format_args!(
-            "[QZ:SLICE] task={i} vec={} flags={} progressed={}",
-            f.vector,
-            f.flags,
-            f.rbx != 0
-        ));
+        spurious |= run(&vm, spaces[i], f, &mut states[i], slice)?.1;
+
         let why = if f.vector == 48 {
             irq[i] += 1;
             if i == 1 && blocked == 0 && irq[i] >= 3 {
@@ -151,6 +161,7 @@ pub(super) fn prove<'a>(
         }
     }
     if irq.iter().any(|&n| n < 4)
+        || !spurious
         || yields != 1
         || blocked != u64::MAX
         || frames.iter().any(|f| f.rbx == 0)
@@ -172,7 +183,7 @@ pub(super) fn prove<'a>(
     }
     vm.platform().switch(LAB)?;
     serial::line(format_args!(
-        "[QZ:SCHED] preempt=32 workers=2 yield blocked stopped idle watchdog"
+        "[QZ:SCHED] preempt=32 workers=2 yield blocked stopped idle watchdog spurious"
     ));
     Ok(())
 }

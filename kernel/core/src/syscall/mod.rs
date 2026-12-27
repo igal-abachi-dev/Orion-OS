@@ -54,6 +54,9 @@ impl<H: Platform> References for Inventory<'_, H> {
             _ => Err(Error::Denied),
         }
     }
+    fn retains_issuer(&self, issuer: crate::cap::Issuer) -> bool {
+        self.vm.retains_issuer(issuer)
+    }
     fn release(&mut self, id: ObjectId) {
         match id.kind() {
             Kind::Budget => self.budget.release(id),

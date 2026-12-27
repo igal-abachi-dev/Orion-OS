@@ -200,6 +200,29 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         }
         Ok(wake)
     }
+    /// Debit a serialized service interval before returning to selection.
+    /// The dispatcher binds deferred work to its original payer even if
+    /// that worker is already parked. Never charge an idle interval.
+    pub fn service(&mut self, id: usize, start: u64, end: u64) -> Result<()> {
+        if self.running.is_some() {
+            return Err(Error::Busy);
+        }
+        if start < self.through {
+            return Err(Error::Invalid);
+        }
+        let w = self.get_mut(id)?;
+        let late = w.quota.account(start, end)?;
+        w.spent = w.spent.saturating_add(end - start);
+        if late {
+            self.late = self.late.saturating_add(1);
+        }
+        self.through = end;
+        Ok(())
+    }
+    /// Last serialized CPU boundary, including the return from a trap.
+    pub fn boundary(&self) -> u64 {
+        self.through
+    }
     /// Accounting is committed before publishing any new eligibility.
     pub fn finish(&mut self, now: u64, why: Switch) -> Result<()> {
         let id = self.running.ok_or(Error::Invalid)?;

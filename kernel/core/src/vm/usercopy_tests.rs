@@ -217,3 +217,23 @@ fn mem_c4_error_and_abandoned_window_release_pins() {
         },
     )
 }
+
+#[test]
+fn user_g1_seal_checks_all_cpu_and_device_writers() {
+    fixture(2, Mock::default(), |m, g, b| {
+        let (id, frame) = m.last_frame_for_test(g).unwrap();
+        assert_eq!(m.seal(id), Err(Error::Busy));
+        m.protect(g, A, 8192, Access::Read).unwrap();
+        m.device_test().dma_write(b, frame).unwrap();
+        assert_eq!(m.seal(id), Err(Error::Busy));
+        m.device_test().dma_end(b, frame).unwrap();
+        m.seal(id).unwrap();
+        assert_eq!(m.seal(id), Err(Error::Busy));
+        assert_eq!(m.protect(g, A, 8192, Access::ReadWrite), Err(Error::Denied));
+        let foreign = MapGrant::new(Space(2), R::MAP, id, R::READ | R::MAP | R::WRITE).unwrap();
+        assert_eq!(
+            m.map(foreign, A, 0, 4096, Access::ReadWrite),
+            Err(Error::Denied)
+        );
+    })
+}

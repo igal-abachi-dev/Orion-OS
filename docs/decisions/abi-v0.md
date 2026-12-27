@@ -40,9 +40,32 @@ returns Unsupported before any handler runs. No startup grants change.
 | 81 | `IpcReplyRecv` | One-shot reply followed by a bounded receive |
 | 84 | `ObjectQuery` | Authorized handle metadata |
 | 85–86 | `WaitSetCreate`, `WaitSetControl` | Reusable wait registration |
-| 87 | `ThreadYield` | Voluntary scheduling point |
 | 88–90 | `PagerCreate`, `VmoCreatePaged`, `PagerSupply` | File pager |
 | 91 | `VmoRestrict` | Irreversible restrictions |
+
+## Scheduling extensions (IPC-A2)
+
+Operation 87 ThreadYield is callable. Six zero inputs yield the calling
+thread to the ready queue tail. Return zero with cleared outputs on the
+next dispatch. Nonzero inputs are Invalid. There is no target handle,
+priority change or budget refund. A sole eligible caller may run again.
+
+ThreadCreate word four bit 32 (PRIVATE_CONTEXT) requires words five and
+six to match the guarded stack top and TLS base allocated privately by the
+kernel for this suspended process (0x60000000, 0x801000). Zero words and
+no flag preserve v0. No shared mapping is eligible. Reject unrecognized
+flags, misalignment, overlap, other addresses and a duplicate initial
+thread. The current construction profile permits one thread per root.
+Independent stack and TLS pairs must be provisioned before admitting more.
+
+68 remains reserved. Its proposed ThreadSetPriority request takes the
+thread handle, record address and byte count. Snapshot five little-endian
+u64 fields (version 1, size 40, band, weight, CPU mask). Require MANAGE on
+the target and its admission ceiling. Bands 0–3 are ordinary, display,
+audio and input. Each elevated reservation is limited to a quarter of its
+period. Weight 1–256 is a future hint, never permission to raise priority.
+Only mask 1 is valid on this BSP. Require online compatible CPUs before
+migration. Revalidate authority before activation.
 
 ## Pre-scheduler validation (USER-E10)
 
@@ -168,9 +191,12 @@ ProcCreate takes manager and budget handles, the address and count of
 load descriptors, entry PC and the requested child process rights.
 Each descriptor is five little-endian u64 words holding destination,
 memory bytes, source offset in the immutable archive, file bytes and
-access. The process manager plans the ELF in user mode. The kernel
-snapshots at most eight descriptors and independently checks each range
-and protection. The initial child profile allows a single WAIT handle
+access. The process manager plans the ELF in user mode. Boot independently
+plans the immutable child entry in the supplied archive. The kernel compares
+the entry PC and every byte of the snapshot (at most eight descriptors)
+against that exact plan before construction. No plan means Denied. This
+binds the request to boot content. Release signing remains a TRUST gate.
+The initial child profile allows a single WAIT handle
 to its own process. It gets no archive or device capabilities.
 
 ThreadCreate takes a suspended process, the validated entry PC, a

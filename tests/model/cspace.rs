@@ -5,7 +5,9 @@ use quartz_core::{cap::*, mem::*};
 
 struct Empty;
 impl<H: References> Invalidate<H> for Empty {
-    fn mappings(&mut self, _: Branch<'_>, _: &mut H) {}
+    fn mappings(&mut self, _: Branch<'_>, _: &mut H) -> bool {
+        false
+    }
     fn transfers(&mut self, _: Branch<'_>) {}
     fn waits(&mut self, _: Branch<'_>) {}
 }

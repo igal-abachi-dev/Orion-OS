@@ -3,8 +3,10 @@ use quartz_core::{cap::*, mem::*};
 #[derive(Default)]
 struct Hooks([Vec<Resolved>; 3]);
 impl<H: References> Invalidate<H> for Hooks {
-    fn mappings(&mut self, b: Branch<'_>, _: &mut H) {
-        self.0[0].retain(|c| !b.contains(c))
+    fn mappings(&mut self, b: Branch<'_>, _: &mut H) -> bool {
+        let before = self.0[0].len();
+        self.0[0].retain(|c| !b.contains(c));
+        before != self.0[0].len()
     }
     fn transfers(&mut self, b: Branch<'_>) {
         self.0[1].retain(|c| !b.contains(c))

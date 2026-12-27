@@ -187,7 +187,10 @@ fn exercise_finish(
             ENTRY,
             R::WAIT.bits(),
         ];
-        let mut task = Child::new(&[0xaa, 0xbb], ());
+        let mut task = Child::new(&[0xaa, 0xbb], ()).with_plan(
+            ENTRY,
+            &[[ENTRY, 4096, 0, 1, 5], [ENTRY + 4096, 4096, 1, 1, 3]],
+        );
         let baseline = (b.used(), pool.remaining());
         let mut fail = if failures { 1 } else { 0 };
         let process = loop {
@@ -351,6 +354,13 @@ fn user_f6_delivery_is_independent_of_reason_and_execution() {
 
 #[test]
 fn user_e4_empty_process_load_rollback_and_revoke() {
+    load_and_revoke(false)
+}
+#[test]
+fn user_g1_only_approved_archive_descriptors_and_sealed_procload() {
+    load_and_revoke(true)
+}
+fn load_and_revoke(check_archive: bool) {
     let pool = Pool::new(
         Bitmap::seed(
             Box::leak(Box::new([0; 8])),
@@ -391,6 +401,41 @@ fn user_e4_empty_process_load_rollback_and_revoke() {
         caps.store_mut().release(o);
         id.raw()
     });
+    if check_archive {
+        let baseline = (b.used(), pool.remaining());
+        let approved = [[ENTRY, 4096, 0, 2, 5], [ENTRY + 4096, 4096, 2, 1, 3]];
+        let mut task = Child::new(&[0xaa, 0xbb, 0xcc, 0xdd], ()).with_plan(ENTRY, &approved);
+        for (index, value, count, entry) in [
+            (2, 1, 2, ENTRY),
+            (3, 1, 2, ENTRY),
+            (1, 4095, 2, ENTRY),
+            (5, ENTRY + 8192, 2, ENTRY),
+            (9, 1, 2, ENTRY),
+            (9, 5, 2, ENTRY),
+            (9, 3, 1, ENTRY),
+            (9, 3, 3, ENTRY),
+            (9, 3, 2, ENTRY + 1),
+        ] {
+            let mut rows = [approved[0], approved[1], [ENTRY + 8192, 4096, 0, 1, 1]];
+            rows[index / 5][index % 5] = value;
+            let bytes: Vec<_> = rows
+                .into_iter()
+                .flatten()
+                .flat_map(u64::to_le_bytes)
+                .collect();
+            caps.store_mut()
+                .vm
+                .copy(&b, LAB, DESC, Buffer::ToUser(&bytes))
+                .unwrap();
+            let request = [authority, budget, DESC, count, entry, R::WAIT.bits()];
+            assert_eq!(
+                task.request(&mut caps, &b, Op::ProcCreate, request),
+                Err(Error::Denied)
+            );
+            assert_eq!((b.used(), pool.remaining()), baseline);
+            assert!(caps.store_mut().vm.platform().active(LAB));
+        }
+    }
     let mut task = Child::new(&[], ());
     let mut calls = Calls::default();
     let code = calls

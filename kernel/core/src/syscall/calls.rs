@@ -35,8 +35,8 @@ pub struct Calls {
     observed: u64,
 }
 impl<H: Platform> Invalidate<Inventory<'_, H>> for Calls {
-    fn mappings(&mut self, branch: Branch<'_>, store: &mut Inventory<'_, H>) {
-        store.vm.revoke_branch(branch);
+    fn mappings(&mut self, branch: Branch<'_>, store: &mut Inventory<'_, H>) -> bool {
+        store.vm.revoke_branch(branch)
     }
     // No queued transfers or waits before the IPC subsystem starts.
     fn waits(&mut self, _: Branch<'_>) {}
@@ -200,8 +200,10 @@ impl Calls {
                     vm.user_region(g, y, n)?;
                     if op == Op::VmProtect {
                         vm.protect(g, y, n, access()?)?
-                    } else {
-                        vm.unmap(g, y, n)?;
+                    } else if let Some(authorities) = vm.unmap_authority(g, y, n)? {
+                        for cap in authorities {
+                            caps.collect_snapshot(cap);
+                        }
                     }
                 }
             }

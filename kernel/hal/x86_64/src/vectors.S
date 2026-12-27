@@ -18,6 +18,16 @@ qz_common:
     .irp reg,rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
     push \reg
     .endr
+    cmp qword ptr [rsp + 120],48
+    jne .Lsource
+    # Timestamp before the entry barrier and extended-state save. Timer
+    # interrupts have no hardware error word. Use the synthetic slot.
+    lfence
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov [rsp + 128],rax
+.Lsource:
     test byte ptr [rsp + 144],3
     jz .Lkernel
     # Keep fatal IST vectors on their emergency stacks even from CPL3.
@@ -33,6 +43,9 @@ qz_common:
     lfence
     jmp .Ldispatch
 .Lkernel:
+    # A user-origin spurious vector still requires a checked return.
+    cmp qword ptr [rsp + 120],255
+    je .Lrestore
     # Only a supervisor data #PF at our exact REP may recover. r8..r9
     # bounds the user operand. Check the live cursor and access direction
     # too, so a kernel-side fault still follows the ordinary fatal path.

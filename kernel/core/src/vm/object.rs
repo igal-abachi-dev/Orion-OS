@@ -117,6 +117,18 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
             Err(Error::Denied)
         }
     }
+    #[cfg(test)]
+    pub(super) fn last_frame_for_test(
+        &self,
+        g: MapGrant,
+    ) -> Result<(ObjectId, crate::hal::Frame), Error> {
+        let frames = &self.objects.get(g.id, Kind::Vmo)?.backing.frames;
+        Ok((g.id, *frames.last().ok_or(Error::Invalid)?))
+    }
+    #[cfg(test)]
+    pub(super) fn device_test(&mut self) -> &mut Aliases<'a, M> {
+        &mut self.aliases
+    }
     pub(crate) fn can_seal(&self, id: ObjectId) -> Result<(), Error> {
         let obj = self.objects.get(id, Kind::Vmo)?;
         if obj.sealed.get() {
@@ -296,10 +308,19 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         Ok(())
     }
     pub fn unmap(&mut self, g: MapGrant, base: u64, bytes: u64) -> Result<(), Error> {
+        self.unmap_authority(g, base, bytes).map(|_| ())
+    }
+    pub(crate) fn unmap_authority(
+        &mut self,
+        g: MapGrant,
+        base: u64,
+        bytes: u64,
+    ) -> Result<Option<[crate::cap::Resolved; 2]>, Error> {
         let k = self.region(g, base, bytes)?;
+        let authority = self.regions[k].as_ref().and_then(|r| r.authority);
         self.remove(k)?;
         self.trim();
-        Ok(())
+        Ok(authority)
     }
     // Store the authorizing handles alongside the exact address-space extent.
     pub(crate) fn user_region(&self, g: MapGrant, base: u64, bytes: u64) -> Result<(), Error> {
@@ -317,10 +338,19 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     pub fn has_user_regions(&self) -> bool {
         self.regions.iter().flatten().any(|r| r.authority.is_some())
     }
-    pub(crate) fn revoke_branch(&mut self, branch: crate::cap::Branch<'_>)
+    pub(crate) fn retains_issuer(&self, issuer: crate::cap::Issuer) -> bool {
+        self.regions
+            .iter()
+            .flatten()
+            .filter_map(|r| r.authority.as_ref())
+            .flatten()
+            .any(|cap| issuer.matches(cap))
+    }
+    pub(crate) fn revoke_branch(&mut self, branch: crate::cap::Branch<'_>) -> bool
     where
         H: crate::hal::RevokeTranslation,
     {
+        let mut removed = false;
         for k in 0..self.regions.len() {
             if self.regions[k]
                 .as_ref()
@@ -328,9 +358,11 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
                 .is_some_and(|caps| caps.iter().any(|c| branch.contains(c)))
             {
                 self.retire(k);
+                removed = true;
             }
         }
         self.trim();
+        removed
     }
     /// Called after the space is quiescent. Teardown and rollback must not
     /// leave partially detached regions on a recoverable unmap failure.
