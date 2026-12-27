@@ -95,6 +95,8 @@ pub enum X86Model {
     Turin,
     GraniteRapids,
     NoXsave,
+    Unqualified,
+    NoArchCaps,
 }
 impl X86Model {
     pub fn name(self) -> &'static str {
@@ -104,6 +106,8 @@ impl X86Model {
             Self::Milan => "EPYC-Milan-v4,x2apic=on",
             Self::Turin => "EPYC-Turin-v2,x2apic=on",
             Self::GraniteRapids => "GraniteRapids-v7",
+            Self::NoArchCaps => "max,vendor=GenuineIntel,arch-capabilities=off",
+            Self::Unqualified => "max,vendor=OrionLabTest",
             Self::NoXsave => "max,xsave=off,avx=off",
         }
     }

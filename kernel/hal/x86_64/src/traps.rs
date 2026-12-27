@@ -5,6 +5,7 @@ pub mod ring;
 pub(crate) mod xstate;
 use super::{halt, serial};
 use core::arch::{asm, global_asm};
+#[cfg(feature = "lab")]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 // SAFETY: Stubs normalize the 64-bit hardware stack, save all integer
@@ -39,6 +40,7 @@ static mut GDT: [u64; 7] = [
 ];
 static mut IDT: [u128; 256] = [0; 256];
 static mut TSS: [u8; 104] = [0; 104];
+#[cfg(feature = "lab")]
 static RETURNED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn ist_guards() -> [u64; 3] {
@@ -115,7 +117,7 @@ pub unsafe fn install() {
                 IDT[vector] |= 3 << 45;
             }
             #[cfg(feature = "lab")]
-            if i == 3 && matches!(crate::handoff::fault(), 19..=22) {
+            if i == 3 && matches!(crate::handoff::fault(), 19..=22 | 24..=26) {
                 // Only the isolated context test may issue INT3 from CPL3.
                 IDT[vector] |= 3 << 45;
             }
@@ -127,7 +129,9 @@ pub unsafe fn install() {
     unsafe {
         asm!("lgdt [{gd}]","push 8","lea rax,[rip+2f]","push rax","retfq","2:",
     "mov ax,16","mov ds,ax","mov es,ax","mov ss,ax","mov ax,24","ltr ax",
-    "lidt [{id}]","int3",gd=in(reg)&gdt,id=in(reg)&idt,out("rax") _);
+    "lidt [{id}]",gd=in(reg)&gdt,id=in(reg)&idt,out("rax") _);
+        #[cfg(feature = "lab")]
+        asm!("int3");
     }
     // SAFETY: The BSP owns the just-installed tables with interrupts
     // masked. Read packed IST fields unaligned and check the live IDT/TR.
@@ -146,9 +150,11 @@ pub unsafe fn install() {
             }
         }
     }
+    #[cfg(feature = "lab")]
     if !RETURNED.load(Ordering::Relaxed) {
         halt();
     }
+    #[cfg(feature = "lab")]
     serial::line(format_args!("[QZ:RESUME]"));
     #[cfg(feature = "lab")]
     if super::handoff::fault() == 2 {
@@ -191,6 +197,7 @@ extern "C" fn handler(vector: u64, error: u64, rip: u64) {
         super::timer::interrupt(error);
         return;
     }
+    #[cfg(feature = "lab")]
     if vector == 3 && !RETURNED.swap(true, Ordering::Relaxed) {
         serial::line(format_args!("[QZ:TRAP] vector=3"));
         return;

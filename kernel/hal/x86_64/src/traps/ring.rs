@@ -52,9 +52,34 @@ pub(super) unsafe fn segments([ds, es, fs, gs]: [u16; 4], tls: u64) {
         write(0xc0000100, tls);
     }
 }
+#[cfg(not(feature = "lab"))]
+pub(crate) fn qualified() -> bool {
+    let max = __cpuid(0).eax;
+    if max < 1 {
+        return false;
+    }
+    let controls = quartz_boot::speculation::detect(|leaf| {
+        let r = core::arch::x86_64::__cpuid_count(leaf, 0);
+        [r.eax, r.ebx, r.ecx, r.edx]
+    });
+    let edx = if max >= 7 {
+        core::arch::x86_64::__cpuid_count(7, 0).edx
+    } else {
+        0
+    };
+    quartz_boot::speculation::shared_root_allowed(controls.vendor, __cpuid(1).eax, edx, || {
+        let (lo, hi): (u32, u32);
+        // SAFETY: CPL0. Policy invokes this closure only for Intel with
+        // CPUID.7.0:EDX[29] advertising IA32_ARCH_CAPABILITIES.
+        unsafe {
+            asm!("rdmsr",in("ecx")0x10au32,out("eax")lo,out("edx")hi,options(nostack));
+        }
+        (u64::from(hi) << 32) | u64::from(lo)
+    })
+}
 /// # Safety
 /// BSP only, interrupts masked, GDT, TSS and IDT installed.
-pub unsafe fn install() -> Result<(), Error> {
+pub(crate) unsafe fn install() -> Result<super::xstate::Cpu, Error> {
     if __cpuid(0x80000001).edx & (1 << 11) == 0 {
         return Err(Error::Unsupported);
     }
@@ -89,9 +114,7 @@ pub unsafe fn install() -> Result<(), Error> {
         return Err(Error::Denied);
     }
     // SAFETY: Masked BSP, TS/MP confirmed above.
-    unsafe {
-        super::xstate::install()?;
-    }
+    let cpu = unsafe { super::xstate::install()? };
     #[cfg(feature = "lab")]
     if matches!(crate::handoff::fault(), 13..=15) {
         crate::serial::line(format_args!(
@@ -114,7 +137,7 @@ pub unsafe fn install() -> Result<(), Error> {
             "[QZ:CPU] tsd pce-off policy={mask} ticks64={ticks}"
         ));
     }
-    Ok(())
+    Ok(cpu)
 }
 #[cfg(feature = "lab")]
 // SAFETY: Matched by the lab-only qz_sample assembly using the SysV ABI.

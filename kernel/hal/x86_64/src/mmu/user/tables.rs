@@ -4,6 +4,7 @@ use quartz_core::mem::TableFrames;
 
 pub(crate) struct Setup {
     hw: Hardware,
+    pub(super) cpu: Option<crate::traps::xstate::Cpu>,
     ledger: &'static mut [u64],
 }
 impl Setup {
@@ -14,6 +15,7 @@ impl Setup {
     ) -> Checked<User<'a>> {
         Ok(User {
             hw: &mut self.hw,
+            cpu: self.cpu.as_ref(),
             frames: TableFrames::new(pool, budget, self.ledger)?,
             #[cfg(feature = "lab")]
             fault_copy: core::cell::Cell::new(None),
@@ -264,6 +266,7 @@ pub(super) fn setup(mut t: Tables, state: &'static State) -> Checked<(Setup, Poo
     }
     Ok((
         Setup {
+            cpu: None,
             ledger,
             hw: Hardware {
                 direct: state.info.direct_map.0,

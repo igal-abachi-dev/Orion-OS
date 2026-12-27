@@ -111,6 +111,9 @@ impl<'a, T, const N: usize> Slab<'a, T, N> {
             .and_then(Option::as_mut)
             .ok_or(Error::Stale)
     }
+    pub(crate) fn get_mut(&mut self, id: ObjectId) -> Result<&mut T, Error> {
+        Ok(&mut self.live(id)?.value)
+    }
     pub fn retain(&mut self, id: ObjectId) -> Result<(), Error> {
         let e = self.live(id)?;
         e.refs = e.refs.checked_add(1).ok_or(Error::Quota)?;

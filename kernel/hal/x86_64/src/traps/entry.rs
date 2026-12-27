@@ -18,7 +18,7 @@ pub(crate) fn enter(
     if !f.valid() {
         return Err(Error::Invalid);
     }
-    let (_, _, flags) = controls();
+    let (_, cr4, flags) = controls();
     if !vm.platform().active(space) || flags & ((1 << 9) | (1 << 18)) != 0 {
         return Err(Error::Denied);
     }
@@ -34,7 +34,7 @@ pub(crate) fn enter(
     // IF/AC clear, checked root and effective leaves, exclusive VM, no live
     // user references. Capture CR2 before another user instruction can run.
     unsafe {
-        state.enter(f)?;
+        state.enter(f, vm.platform().cpu()?, cr4)?;
         f.normalize_captured();
         if f.vector == 14 {
             let address: u64;

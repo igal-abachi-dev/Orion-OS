@@ -33,6 +33,12 @@ impl Layout {
     pub const fn bytes(self) -> usize {
         if self.avx { 832 } else { 576 }
     }
+    /// Check the destination profile and live controls before XRSTOR.
+    /// Read XCR0 only after confirming that OSXSAVE is active.
+    pub fn can_restore(self, local: Option<Self>, cr4: u64, xcr0: impl FnOnce() -> u64) -> bool {
+        const REQUIRED: u64 = (1 << 18) | (1 << 10) | (1 << 9);
+        local == Some(self) && cr4 & REQUIRED == REQUIRED && xcr0() == u64::from(self.mask())
+    }
     pub fn compatible(self, local: Self, xcr0: u64, active: u32) -> bool {
         self == local && xcr0 == u64::from(self.mask()) && active as usize == self.bytes()
     }

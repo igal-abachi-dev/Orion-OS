@@ -89,7 +89,8 @@ pub(super) fn prove<'a>(
 ) -> Checked<()> {
     let mut vm = Memory::new(pool, user);
     let mut frames = [ring::Frame::new(0x400000, STACK, 0, 0); 2];
-    let mut states = [xstate::State::new(b)?, xstate::State::new(b)?];
+    let cpu = vm.platform().cpu()?;
+    let mut states = [xstate::State::new(b, cpu)?, xstate::State::new(b, cpu)?];
     let root = CpuQuota::new(20_000_000, 20_000_000)?;
     let quotas = [
         root.child(5_000_000, 20_000_000)?,

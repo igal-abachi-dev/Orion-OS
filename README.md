@@ -14,7 +14,7 @@ isolated snapshots and publish them only after approval.
 
 | Area | Demonstrated behavior | Current limit |
 | --- | --- | --- |
-| UEFI boot | Limine handoff, console, traps and local timer on QEMU | The bare profile stops at `[QZ:BOOT]`. Paging and init currently run in the lab profile. |
+| UEFI boot | Limine handoff, console, traps and local timer on QEMU | The bare build enables paging and runs a restricted init with zero startup handles on qualified CPUs. Init exits and the BSP halts. |
 | Memory | Private address spaces, stack guards, fault-aware copies, budgets and per-frame W^X | Bounded metadata arena, eager mappings and two user roots |
 | Capabilities | Local generation-checked handles, attenuation, badges and synchronous revocation of descendant mappings | No general IPC handle transfer yet |
 | Processes | Ring 3 init starts a child, observes faults and reclaims resources | The legacy launch path parks the parent and permits one child at a time |
@@ -39,6 +39,7 @@ cargo xtask ci
 cargo xtask test-boot --arch x86_64 --case USER-C5
 cargo xtask test-boot --arch x86_64 --case IPC-A1
 cargo xtask test-boot --arch x86_64 --case IPC-A2
+cargo xtask test-boot --arch x86_64 --case USER-G4
 ```
 
 Use synthetic data and QEMU only. Boot tests write their run artifacts

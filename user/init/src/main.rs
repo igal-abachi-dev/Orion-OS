@@ -14,7 +14,13 @@ fn main(mut thread: Thread, scenario: u64) -> ! {
     core::hint::black_box(&thread);
     #[cfg(not(feature = "lab"))]
     {
-        let _ = scenario;
+        if scenario != 0
+            || thread.boot.count != 0
+            || thread.boot.ipc_page != 0
+            || !thread.archive().is_empty()
+        {
+            abort()
+        }
         orion_rt::calls::exit(0)
     }
     #[cfg(feature = "lab")]

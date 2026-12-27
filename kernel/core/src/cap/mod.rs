@@ -15,6 +15,12 @@ pub trait Invalidate<H: References> {
     /// Return whether mappings were removed and other branches may be unpinned.
     fn mappings(&mut self, branch: Branch<'_>, store: &mut H) -> bool;
     fn waits(&mut self, branch: Branch<'_>);
+    /// Drain the holds of cancelled operations, including any additional
+    /// authorities outside the branch. Use the existing queue storage.
+    /// The directory retires matching holds even if a hook dropped them.
+    fn cancelled_holds(&mut self) -> impl Iterator<Item = LineageHold> {
+        core::iter::empty()
+    }
 }
 
 /// Identifies the immediate issuer of a resource's authority snapshot.
@@ -364,9 +370,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
     /// been reclaimed during revocation or root closure.
     pub fn release_hold(&mut self, hold: LineageHold) {
         let store = &self.store;
-        tree::release_hold(&mut self.pages, hold.0.issuer, |k| {
-            store.retains_issuer(Issuer(k))
-        });
+        tree::release_hold(&mut self.pages, hold.0, |k| store.retains_issuer(Issuer(k)));
     }
     pub(crate) fn collect_snapshot(&mut self, cap: Resolved) {
         let store = &self.store;
@@ -393,6 +397,9 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         let count = tree::drain(&mut self.pages, cap.key, |page, k| {
             Self::release(&mut self.store, page, k);
         });
+        for hold in hooks.cancelled_holds() {
+            self.release_hold(hold);
+        }
         if unmapped {
             self.collect_lineage();
         }

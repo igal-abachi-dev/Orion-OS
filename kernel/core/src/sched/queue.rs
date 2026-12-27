@@ -273,6 +273,13 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         w.phase = Phase::Dying;
         Ok(())
     }
+    pub(crate) fn reap(&mut self, id: usize) -> Result<()> {
+        if !matches!(self.get(id)?.phase, Phase::Dying) {
+            return Err(Error::Busy);
+        }
+        self.workers[id] = None;
+        Ok(())
+    }
     pub fn spent(&self, id: usize) -> Result<u64> {
         Ok(self.get(id)?.spent)
     }

@@ -9,18 +9,38 @@ use quartz_core::{
     syscall::TLS,
 };
 
+#[cfg(feature = "lab")]
+pub(crate) static QUERIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn query(leaf: u32, sub: u32) -> core::arch::x86_64::CpuidResult {
+    #[cfg(feature = "lab")]
+    QUERIES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    __cpuid_count(leaf, sub)
+}
+
+/// Owned by the executing CPU's setup. A resumed CPU must reinstall its
+/// controls before binding a VM. This token cannot move between CPUs.
+pub(crate) struct Cpu {
+    layout: Option<Layout>,
+    _local: core::marker::PhantomData<*mut ()>,
+}
+
 fn profile() -> Option<Layout> {
     Layout::detect(|leaf, sub| {
-        let c = __cpuid_count(leaf, sub);
+        let c = query(leaf, sub);
         [c.eax, c.ebx, c.ecx, c.edx]
     })
 }
 
 /// # Safety
 /// Called once on the masked boot CPU, with CR0.TS and MP already set.
-pub(super) unsafe fn install() -> Result<(), Error> {
-    let Some(layout) = profile() else {
-        return Ok(());
+pub(super) unsafe fn install() -> Result<Cpu, Error> {
+    let cpu = Cpu {
+        layout: profile(),
+        _local: core::marker::PhantomData,
+    };
+    let Some(layout) = cpu.layout else {
+        return Ok(cpu);
     };
     // SAFETY: XSAVE and FXSAVE enumerated. Enable OSXSAVE, OSFXSR and
     // OSXMMEXCPT. Native x87 faults, no emulation. Retain TS until restore.
@@ -29,26 +49,23 @@ pub(super) unsafe fn install() -> Result<(), Error> {
             "mov rax,cr4","or rax,0x40600","mov cr4,rax",out("rax")_, options(nostack));
         asm!("xsetbv",in("ecx")0u32,in("edx")0u32,in("eax")layout.mask(),options(nostack));
     }
-    check(layout)
-}
-fn check(expected: Layout) -> Result<(), Error> {
-    let local = profile().ok_or(Error::Unsupported)?;
-    if __cpuid_count(1, 0).ecx & (1 << 27) == 0 {
+    if query(1, 0).ecx & (1 << 27) == 0 {
         return Err(Error::Unsupported);
     }
+    let active = profile().ok_or(Error::Unsupported)?;
+    if !layout.compatible(active, xcr0(), query(13, 0).ebx) {
+        return Err(Error::Denied);
+    }
+    Ok(cpu)
+}
+
+fn xcr0() -> u64 {
     let (lo, hi): (u32, u32);
     // SAFETY: OSXSAVE is live on this CPU and XCR0 is architectural.
     unsafe {
         asm!("xgetbv",in("ecx")0u32,out("eax")lo,out("edx")hi,options(nostack));
     }
-    if !expected.compatible(
-        local,
-        u64::from(lo) | (u64::from(hi) << 32),
-        __cpuid_count(13, 0).ebx,
-    ) {
-        return Err(Error::Denied);
-    }
-    Ok(())
+    u64::from(lo) | (u64::from(hi) << 32)
 }
 
 #[repr(align(64))]
@@ -61,7 +78,7 @@ pub(crate) struct State<'a> {
     _charge: Charge<'a>,
 }
 impl<'a> State<'a> {
-    pub(crate) fn new(b: &'a Budget<'a>) -> Result<Self, Error> {
+    pub(crate) fn new(b: &'a Budget<'a>, cpu: &Cpu) -> Result<Self, Error> {
         // Fixed slot, charged even on the trapped fallback. The selected
         // standard image uses only the CPU-validated 576 or 832 byte prefix.
         let charge = b.charge(Cost {
@@ -70,7 +87,7 @@ impl<'a> State<'a> {
         })?;
         let mut s = Self {
             area: Area([0; 832]),
-            layout: profile(),
+            layout: cpu.layout,
             selectors: [0; 4],
             fs: TLS,
             _charge: charge,
@@ -97,9 +114,17 @@ impl<'a> State<'a> {
     /// # Safety
     /// Same contract as Frame::enter. The BSP stays masked across this
     /// transition. No foreign image can enter this private slot.
-    pub(super) unsafe fn enter(&mut self, f: &mut ring::Frame) -> Result<(), Error> {
-        if let Some(layout) = self.layout {
-            check(layout)?;
+    pub(super) unsafe fn enter(
+        &mut self,
+        f: &mut ring::Frame,
+        cpu: &Cpu,
+        cr4: u64,
+    ) -> Result<(), Error> {
+        if self
+            .layout
+            .is_some_and(|layout| !layout.can_restore(cpu.layout, cr4, xcr0))
+        {
+            return Err(Error::Denied);
         }
         // SAFETY: Only fixed GDT data/readable code or null selectors
         // previously accepted at CPL3. No LDT, WRFSBASE or WRGSBASE.

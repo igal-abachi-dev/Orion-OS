@@ -82,12 +82,12 @@ pub unsafe fn start(base: *const [u64; 3], requests: *const boot::Requests) -> !
         if drawn { "ready" } else { "serial" }
     ));
     serial::line(format_args!("[QZ:BOOT]"));
-    if handoff::stage() != 0 {
+    if !cfg!(feature = "lab") || handoff::stage() != 0 {
         // SAFETY: All APs parked, BSP IF clear after timer proof, descriptor
         // tables resident and boot metadata copied to the linked image.
         let result = unsafe { mmu::activate(state) }.and_then(|tables| {
-            if handoff::stage() >= 2 {
-                mmu::prove(tables, state)
+            if !cfg!(feature = "lab") || handoff::stage() >= 2 {
+                mmu::start_user(tables, state)
             } else {
                 Ok(())
             }

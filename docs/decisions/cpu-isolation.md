@@ -42,8 +42,11 @@ a stronger isolation claim.
 
 The private, 64-byte aligned slot is bounded at 832 bytes and charged
 one metadata page before use. CPUID leaf 0xD selects the active standard
-image (576 bytes for x87/SSE, 832 with AVX). Check OSXSAVE, XCR0 and
-the active length against the thread profile on entry. Reject incompatible
+image (576 bytes for x87/SSE, 832 with AVX). CPU installation checks the
+active length after XSETBV. Bind the resulting CPU-local profile to the
+executing adapter. Reinstall it after resume and independently on every
+destination CPU. Each restore checks the thread layout against that local
+profile and checks live CR4 controls before reading XCR0. Reject incompatible
 destinations. Initialize the control words, empty x87 tags and zero payload
 even on reuse. Clear x87 pointers with FNINIT before restoring. See the
 [Intel SDM, chapter 13](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf#page=336)
@@ -57,3 +60,29 @@ preemption and real CPU migration require separate evidence. No change
 to predictor policy or direct clock access. AVX-512 and AMX remain disabled.
 CET requires checked shadow-stack mappings, an entry and unwind contract,
 compatible binaries and context support before EVOLVE-A2 can enable it.
+
+## USER-G3 single-CPU invalidation
+
+Read CR3 before selection and skip the write only for an identical root with
+PCID and global pages disabled. The local page-table adapter invalidates
+changed addresses and detached tables synchronously. Changing roots flushes
+inactive translations. Revisit this contract before PCID or AP user entry.
+The lab counts XSAVE CPUID queries and user-root CR3 writes across paired
+returns and tests same-address remapping with the old frame still retained.
+
+## Restricted init on shared supervisor roots
+
+The bare build requires SMEP, SMAP and an accepted RDCL policy before user
+entry. The policy trusts CPU identification and the hypervisor supplying it.
+For Intel, CPUID.7.0:EDX[29] must advertise IA32_ARCH_CAPABILITIES before
+Quartz reads MSR 0x10a and requires RDCL_NO (bit zero).
+[Intel architectural enumeration](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/technical-documentation/cpuid-enumeration-and-architectural-msrs.html)
+
+The AMD path uses a bounded list of Zen families (17h, 19h, 1Ah) based on
+AMD's documented variant 3 behavior. Other families and unknown vendors
+halt before Ring 3 pending qualification or reviewed KPTI.
+[AMD guidance on speculative execution, page 3](https://docs.amd.com/api/khub/documents/vbhMWnxkkda5Mz6LirjB_Q/content#page=3)
+
+The synthetic lab can exercise older and incomplete feature profiles. The
+bare init receives an empty bootstrap record and private runtime pages.
+Its successful exit terminates the current boot sequence.

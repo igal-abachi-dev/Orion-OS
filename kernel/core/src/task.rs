@@ -1,9 +1,11 @@
-//! One cooperative task. The owner serializes transitions and tears down
+//! Task lifecycle and scheduling. The owner serializes transitions and tears down
 //! mappings only after leaving the task's stack and address space.
+mod registry;
 use quartz_abi::{
     CapId, Error, Rights,
     task::{FAULT, STOPPED},
 };
+pub use registry::{Caller, Dispatch, Registry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Death {

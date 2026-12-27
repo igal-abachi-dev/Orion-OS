@@ -7,7 +7,7 @@ use super::{
 use core::arch::{asm, x86_64::__cpuid};
 type Result<T> = core::result::Result<T, &'static str>;
 pub(crate) mod user;
-pub use user::prove;
+pub use user::start_user;
 const PAGE: u64 = 4096;
 const HUGE: u64 = 512 * PAGE;
 const PS: u64 = 128;

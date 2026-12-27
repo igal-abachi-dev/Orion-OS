@@ -4,21 +4,29 @@ use super::*;
 mod copy;
 use crate::execution;
 pub(crate) use copy::controls;
-use quartz_abi::{Error, Rights};
+use quartz_abi::Error;
+#[cfg(feature = "lab")]
+use quartz_abi::Rights;
 use quartz_core::{
     hal::{Access, Frame, Frames, Mapping, Page, Space, Translation},
-    mem::{Bitmap, Budget, Cost, Pool},
+    mem::{Bitmap, Budget, Pool},
+};
+#[cfg(feature = "lab")]
+use quartz_core::{
+    mem::Cost,
     vm::{MapGrant, Vm},
 };
 
 type Checked<T> = core::result::Result<T, Error>;
 const LAB: Space = Space(1);
 const CHILD: Space = Space(2);
+#[cfg(feature = "lab")]
 const A: u64 = 0x400000;
 mod tables;
 pub(crate) use tables::Setup;
 pub(crate) struct User<'a> {
     hw: &'a mut tables::Hardware,
+    cpu: Option<&'a crate::traps::xstate::Cpu>,
     frames: quartz_core::mem::TableFrames<'a, 'static>,
     #[cfg(feature = "lab")]
     fault_copy: core::cell::Cell<Option<Space>>,
@@ -48,7 +56,12 @@ impl quartz_core::syscall::Platform for &mut User<'_> {
     }
 }
 
+#[cfg(feature = "lab")]
+pub(crate) static RELOADS: AtomicU64 = AtomicU64::new(0);
 impl User<'_> {
+    pub(crate) fn cpu(&self) -> Checked<&crate::traps::xstate::Cpu> {
+        self.cpu.ok_or(Error::Denied)
+    }
     #[cfg(feature = "lab")]
     pub(crate) fn has_init_leaf(&self) -> bool {
         self.leaf(A).is_some()
@@ -70,6 +83,18 @@ impl User<'_> {
     }
     fn activate(&self, s: Space) -> Checked<()> {
         let root = self.root(s)?;
+        let (active, cr4, _) = controls();
+        // PCID and global translations require separate invalidation policy.
+        if cr4 & ((1 << 17) | (1 << 7)) != 0 {
+            return Err(Error::Denied);
+        }
+        // Every changed leaf and detached table is invalidated synchronously.
+        // Check the actual hardware root, including after a failed switch.
+        if active == root {
+            return Ok(());
+        }
+        #[cfg(feature = "lab")]
+        RELOADS.fetch_add(1, Ordering::Relaxed);
         // SAFETY: Only two arena-owned roots, sharing the entire supervisor
         // half including this stack. PCID and PGE disabled, BSP exclusively
         // owns both spaces. Reload flushes all translations before use.
@@ -94,6 +119,7 @@ impl User<'_> {
                 Access::ReadExecute => RX,
             })
     }
+    #[cfg(feature = "lab")]
     fn leaf(&self, va: u64) -> Option<u64> {
         self.leaf_in(LAB, va)
     }
@@ -156,11 +182,32 @@ impl quartz_core::hal::UserAccess for &mut User<'_> {
         (**self).transfer(s, a, b)
     }
 }
-pub fn prove(t: Tables, state: &'static State) -> Result<()> {
+pub fn start_user(t: Tables, state: &'static State) -> Result<()> {
     let (mut setup, pool) = tables::setup(t, state).map_err(|_| "user pool")?;
     #[cfg(feature = "lab")]
+    {
+        prove(&mut setup, &pool)?;
+        if handoff::stage() < 4 {
+            return Ok(());
+        }
+    }
+    #[cfg(not(feature = "lab"))]
+    {
+        if !crate::traps::ring::qualified() {
+            return Err("unqualified CPU");
+        }
+        copy::enable().map_err(|_| "copy controls")?;
+    }
+    // SAFETY: Unique private tables after GDT/TSS/IDT install, BSP masked.
+    setup.cpu = Some(unsafe { crate::traps::ring::install() }.map_err(|_| "ring controls")?);
+    execution::boot(&mut setup, &pool, state)
+}
+
+#[cfg(feature = "lab")]
+fn prove(setup: &mut Setup, pool: &Pool<'static>) -> Result<()> {
+    #[cfg(feature = "lab")]
     if handoff::fault() == 16 {
-        table_probe(&mut setup, &pool).map_err(|_| "table probe")?;
+        table_probe(setup, pool).map_err(|_| "table probe")?;
         serial::line(format_args!(
             "[QZ:TABLES] 645 shared quota rollback reclaimed"
         ));
@@ -177,8 +224,8 @@ pub fn prove(t: Tables, state: &'static State) -> Result<()> {
         Cost::default(),
     )
     .map_err(|_| "budget")?;
-    let mut user = setup.bind(&pool, &b).map_err(|_| "table owner")?;
-    let mut vm = Vm::<_, 4, 4, 8>::new(&pool, &mut user);
+    let mut user = setup.bind(pool, &b).map_err(|_| "table owner")?;
+    let mut vm = Vm::<_, 4, 4, 8>::new(pool, &mut user);
     let result = (|| -> Checked<()> {
         let id = vm.create(&b, Rights::MANAGE, 2 * PAGE)?;
         let g = MapGrant::new(
@@ -244,16 +291,11 @@ pub fn prove(t: Tables, state: &'static State) -> Result<()> {
         return Err("stale translation");
     }
     if handoff::stage() >= 3 {
+        copy::enable().map_err(|_| "copy controls")?;
         copy::prove(&mut vm, &b).map_err(|_| "copy proof")?;
         serial::line(format_args!(
             "[QZ:COPY] cross-page bounds permissions busy released ac-clear fixup cross-root"
         ));
-    }
-    drop(vm);
-    if handoff::stage() >= 4 {
-        // SAFETY: Unique private tables after GDT/TSS/IDT install, BSP masked.
-        unsafe { crate::traps::ring::install() }.map_err(|_| "ring controls")?;
-        execution::boot(&mut setup, &pool, state)?;
     }
     Ok(())
 }

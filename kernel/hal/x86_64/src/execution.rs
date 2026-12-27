@@ -30,9 +30,12 @@ use quartz_core::sched::{Band, CpuQuota, Scheduler, Switch};
 #[cfg(feature = "lab")]
 mod contexts;
 mod schedule;
-use quartz_abi::{CapId, Kind, wire::Bootstrap};
+use quartz_abi::wire::Bootstrap;
+#[cfg(feature = "lab")]
+use quartz_abi::{CapId, Kind};
+#[cfg(feature = "lab")]
+use quartz_core::cap::References;
 use quartz_core::{
-    cap::References,
     syscall::{self, ARCHIVE, BOOT, Inventory, SCRATCH, STACK, STACK_BYTES, TLS, TOP, load_into},
     task::Death,
 };
@@ -59,10 +62,12 @@ fn launch<'a>(
     let files = quartz_boot::archive::Archive::parse(archive).map_err(|_| Error::Invalid)?;
     let image = files.get("init").ok_or(Error::Invalid)?;
     let plan = orion_elf::plan(image, orion_elf::Machine::X86_64)?;
+    #[cfg(feature = "lab")]
     let child_plan = orion_elf::plan(
         files.get("child").ok_or(Error::Invalid)?,
         orion_elf::Machine::X86_64,
     )?;
+    #[cfg(feature = "lab")]
     let rows = child_plan.archive_rows(archive)?;
     let mut vm = Memory::new(pool, user);
 
@@ -92,6 +97,7 @@ fn launch<'a>(
         Access::ReadWrite,
     )?;
     install(&mut vm, b, TLS, PAGE, &[], Access::ReadWrite)?;
+    #[cfg(feature = "lab")]
     install(
         &mut vm,
         b,
@@ -111,107 +117,127 @@ fn launch<'a>(
         parent,
         state: Run::Parent,
         calls: syscall::Calls::default(),
+        #[cfg(not(feature = "lab"))]
+        child: syscall::Child::new(&[], Default::default()),
+        #[cfg(feature = "lab")]
         child: syscall::Child::new(archive, Default::default())
             .with_plan(child_plan.entry, &rows[..child_plan.segments().len()]),
         caps: Caps::with_directory(Inventory::new(vm), b, 1)?,
     };
     let caps = &mut kernel.caps;
-    let budget = caps.store_mut().budget.insert(b, b)?;
-    let space = caps.store_mut().space.insert(b, LAB)?;
-    let mut boot = Bootstrap::new();
-    boot.archive_base = ARCHIVE;
-    boot.archive_size = archive.len() as u64;
-    for (id, rights) in [(budget, Rights::MANAGE), (space, Rights::MAP)] {
-        let cap = match caps.grant(0, b, id, rights) {
-            Err(Error::Quota) if boot.count == 1 && b.used().slots == 1 => {
-                return Err(Error::Cancelled);
+    #[cfg(feature = "lab")]
+    {
+        let budget = caps.store_mut().budget.insert(b, b)?;
+        let space = caps.store_mut().space.insert(b, LAB)?;
+        let mut boot = Bootstrap::new();
+        boot.archive_base = ARCHIVE;
+        boot.archive_size = archive.len() as u64;
+        for (id, rights) in [(budget, Rights::MANAGE), (space, Rights::MAP)] {
+            let cap = match caps.grant(0, b, id, rights) {
+                Err(Error::Quota) if boot.count == 1 && b.used().slots == 1 => {
+                    return Err(Error::Cancelled);
+                }
+                other => other?,
+            };
+            caps.store_mut().release(id);
+            boot.handles[boot.count as usize] = cap.raw();
+            boot.count += 1;
+        }
+        if handoff::stage() >= 6 {
+            boot.ipc_page = TLS + PAGE;
+            install(
+                &mut caps.store_mut().vm,
+                b,
+                boot.ipc_page,
+                PAGE,
+                &[],
+                Access::ReadWrite,
+            )?;
+            #[cfg(feature = "lab-log")]
+            {
+                let id = caps.store_mut().debug.insert(b, ())?;
+                boot.handles[2] = caps.grant(0, b, id, Rights::WRITE)?.raw();
+                caps.store_mut().release(id);
+                boot.count += 1;
             }
-            other => other?,
-        };
-        caps.store_mut().release(id);
-        boot.handles[boot.count as usize] = cap.raw();
-        boot.count += 1;
-    }
-    if handoff::stage() >= 6 {
-        boot.ipc_page = TLS + PAGE;
+        }
+        #[cfg(feature = "lab")]
+        if handoff::fault() == 18 {
+            // Synthetic Ring 3 program. Read the typed SELF_WAIT handle from
+            // bootstrap +32, attempt stop and device control, then exit 42.
+            let sample = [
+                // Clear TLS and argument before the single-word TaskStop.
+                0x31, 0xf6, 0x31, 0xd2, 0x48, 0x8b, 0x5f, 0x20, 0x48, 0x89, 0xdf, 0xb8, 27, 0, 0, 0,
+                0x0f, 0x05, 0x48, 0x89, 0xdf, 0xb8, 30, 0, 0, 0, 0x0f, 0x05, 0xbf, 42, 0, 0, 0,
+                0xb8, 19, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+            ];
+            kernel.parent.rdx = 4;
+            boot.handles[boot.count as usize] = syscall::sample_code(caps, b, &sample)?.raw();
+            boot.count += 1;
+        }
+        if handoff::stage() >= 7 {
+            let manager = caps.store_mut().processes.insert(b, true)?;
+            boot.handles[boot.count as usize] = caps.grant(0, b, manager, Rights::MANAGE)?.raw();
+            caps.store_mut().release(manager);
+            boot.count += 1;
+        }
         install(
             &mut caps.store_mut().vm,
             b,
-            boot.ipc_page,
+            BOOT,
             PAGE,
-            &[],
-            Access::ReadWrite,
+            &boot.encode()?,
+            Access::Read,
         )?;
-        #[cfg(feature = "lab-log")]
-        {
-            let id = caps.store_mut().debug.insert(b, ())?;
-            boot.handles[2] = caps.grant(0, b, id, Rights::WRITE)?.raw();
-            caps.store_mut().release(id);
-            boot.count += 1;
-        }
-    }
-    #[cfg(feature = "lab")]
-    if handoff::fault() == 18 {
-        // Synthetic Ring 3 program. Read the typed SELF_WAIT handle from
-        // bootstrap +32, attempt stop and device control, then exit 42.
-        let sample = [
-            // Clear TLS and argument before the single-word TaskStop.
-            0x31, 0xf6, 0x31, 0xd2, 0x48, 0x8b, 0x5f, 0x20, 0x48, 0x89, 0xdf, 0xb8, 27, 0, 0, 0,
-            0x0f, 0x05, 0x48, 0x89, 0xdf, 0xb8, 30, 0, 0, 0, 0x0f, 0x05, 0xbf, 42, 0, 0, 0, 0xb8,
-            19, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+        let expected = [
+            Some((Kind::Budget, Rights::MANAGE)),
+            Some((Kind::AddressSpace, Rights::MAP)),
+            #[cfg(feature = "lab-log")]
+            (handoff::stage() >= 6).then_some((Kind::Debug, Rights::WRITE)),
+            #[cfg(feature = "lab")]
+            (handoff::fault() == 18)
+                .then_some((Kind::Vmo, Rights::READ | Rights::MAP | Rights::EXECUTE)),
+            (handoff::stage() >= 7).then_some((Kind::Process, Rights::MANAGE)),
         ];
-        kernel.parent.rdx = 4;
-        boot.handles[boot.count as usize] = syscall::sample_code(caps, b, &sample)?.raw();
-        boot.count += 1;
-    }
-    if handoff::stage() >= 7 {
-        let manager = caps.store_mut().processes.insert(b, true)?;
-        boot.handles[boot.count as usize] = caps.grant(0, b, manager, Rights::MANAGE)?.raw();
-        caps.store_mut().release(manager);
-        boot.count += 1;
-    }
-    install(
-        &mut caps.store_mut().vm,
-        b,
-        BOOT,
-        PAGE,
-        &boot.encode()?,
-        Access::Read,
-    )?;
-    let expected = [
-        Some((Kind::Budget, Rights::MANAGE)),
-        Some((Kind::AddressSpace, Rights::MAP)),
-        #[cfg(feature = "lab-log")]
-        (handoff::stage() >= 6).then_some((Kind::Debug, Rights::WRITE)),
-        #[cfg(feature = "lab")]
-        (handoff::fault() == 18)
-            .then_some((Kind::Vmo, Rights::READ | Rights::MAP | Rights::EXECUTE)),
-        (handoff::stage() >= 7).then_some((Kind::Process, Rights::MANAGE)),
-    ];
-    let grants = expected.into_iter().flatten();
-    if grants.clone().count() != boot.count as usize {
-        return Err(Error::Denied);
-    }
-    for (raw, expected) in boot.handles.iter().zip(grants) {
-        let cap = caps.inspect(0, CapId::try_from(*raw)?)?;
-        if (cap.object.kind(), cap.rights) != expected || cap.badge.is_some() {
+        let grants = expected.into_iter().flatten();
+        if grants.clone().count() != boot.count as usize {
+            return Err(Error::Denied);
+        }
+        for (raw, expected) in boot.handles.iter().zip(grants) {
+            let cap = caps.inspect(0, CapId::try_from(*raw)?)?;
+            if (cap.object.kind(), cap.rights) != expected || cap.badge.is_some() {
+                return Err(Error::Denied);
+            }
+        }
+        if b.used().slots != boot.count
+            || caps
+                .lookup(
+                    0,
+                    CapId::try_from(boot.handles[1])?,
+                    Kind::AddressSpace,
+                    Rights::MAP,
+                )?
+                .object
+                != space
+        {
             return Err(Error::Denied);
         }
     }
-    if b.used().slots != boot.count
-        || caps
-            .lookup(
-                0,
-                CapId::try_from(boot.handles[1])?,
-                Kind::AddressSpace,
-                Rights::MAP,
-            )?
-            .object
-            != space
+    #[cfg(not(feature = "lab"))]
     {
-        return Err(Error::Denied);
+        if b.used().slots != 0 || !caps.store_mut().vm.platform().unmapped(LAB, ARCHIVE) {
+            return Err(Error::Denied);
+        }
+        install(
+            &mut caps.store_mut().vm,
+            b,
+            BOOT,
+            PAGE,
+            &Bootstrap::new().encode()?,
+            Access::Read,
+        )?;
     }
-    if handoff::stage() >= 5 {
+    if !cfg!(feature = "lab") || handoff::stage() >= 5 {
         kernel.dispatch(
             b,
             trace,
@@ -270,8 +296,9 @@ impl<'a> Kernel<'a, '_, '_> {
         queue.admit(0, b, &parent_quota, Band::Normal)?;
         queue.admit(1, b, &child_quota, Band::Normal)?;
         queue.park(1)?;
-        let mut parent_state = xstate::State::new(b)?;
-        let mut child_state = xstate::State::new(b)?;
+        let cpu = caps.store_mut().vm.platform().cpu()?;
+        let mut parent_state = xstate::State::new(b, cpu)?;
+        let mut child_state = xstate::State::new(b, cpu)?;
         #[cfg(feature = "lab")]
         if handoff::fault() < 19 {
             // M2 explicitly verifies the no-vector child policy (#NM).
@@ -412,7 +439,11 @@ impl<'a> Kernel<'a, '_, '_> {
             }
             queue.service(0, queue.boundary(), crate::timer::now())?;
             #[cfg(not(feature = "lab"))]
-            return Ok(());
+            return if f.rdi == 0 {
+                Ok(())
+            } else {
+                Err(Error::Invalid)
+            };
             #[cfg(feature = "lab")]
             {
                 let expected = if pass == 0 {
@@ -492,7 +523,7 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
         let build = serial::build_id().ok_or("trace build id")?;
         let mut trace = Trace::new(build, 0);
         let baseline = pool.remaining();
-        if matches!(handoff::fault(), 19..=22) {
+        if matches!(handoff::fault(), 19..=22 | 24..=26) {
             let b = boot_budget(INIT_SLOTS)?;
             {
                 let mut user = setup.bind(pool, &b).map_err(|_| "context tables")?;
@@ -568,6 +599,8 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
     {
         let b = boot_budget(INIT_SLOTS)?;
         let mut user = setup.bind(pool, &b).map_err(|_| "table owner")?;
-        launch(&mut user, pool, &b, bytes, &mut Trace::new(0, 0)).map_err(|_| "init load")
+        launch(&mut user, pool, &b, bytes, &mut Trace::new(0, 0)).map_err(|_| "init load")?;
+        crate::serial::line(format_args!("[QZ:INIT] restricted exit=0"));
+        Ok(())
     }
 }

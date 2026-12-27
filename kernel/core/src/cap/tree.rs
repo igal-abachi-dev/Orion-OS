@@ -37,6 +37,8 @@ const NIL: u32 = u32::MAX;
 #[derive(Clone, Copy)]
 pub(super) struct Node {
     ticket: u64,
+    // Child tickets below this boundary were cancelled by an earlier revoke.
+    holds_from: u64,
     parent: u32,
     first: u32,
     next: u32,
@@ -49,6 +51,7 @@ pub(super) struct Node {
 impl Node {
     pub(super) const EMPTY: Self = Self {
         ticket: 0,
+        holds_from: 0,
         parent: NIL,
         first: NIL,
         next: NIL,
@@ -159,8 +162,13 @@ pub(super) fn hold(pages: &mut [HandlePage<'_>], key: Key) -> Result<(), Error> 
     Ok(())
 }
 
-pub(super) fn release_hold(pages: &mut [HandlePage<'_>], key: Key, retained: impl Fn(Key) -> bool) {
-    if current(pages, key) {
+pub(super) fn release_hold(
+    pages: &mut [HandlePage<'_>],
+    cap: Resolved,
+    retained: impl Fn(Key) -> bool,
+) {
+    let key = cap.issuer;
+    if current(pages, key) && cap.key.ticket >= get(pages, key.index).holds_from {
         node(pages, key.index).holds -= 1;
         prune(pages, key.index, retained);
     }
@@ -263,6 +271,12 @@ pub(super) fn drain<'a>(
     root: Key,
     mut release: impl FnMut(&mut HandlePage<'a>, usize),
 ) -> usize {
+    // All holds issued by this live root refer to its revoked children.
+    // Descendant issuers disappear during drain. Exclusive directory access
+    // prevents a new child until after the monotonic ticket boundary is read.
+    let issuer = node(pages, root.index);
+    issuer.holds = 0;
+    issuer.holds_from = NEXT.load(Ordering::Relaxed);
     let mut i = root.index;
     let mut count = 0;
     loop {

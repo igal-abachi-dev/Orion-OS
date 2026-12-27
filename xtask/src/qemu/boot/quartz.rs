@@ -32,6 +32,26 @@ fn boot_c6_missing_or_foreign_stage_cannot_close_gate() {
 }
 
 #[test]
+fn user_g4_exact_boot_outcomes() {
+    for marker in [
+        "[QZ:INIT] restricted exit=0",
+        "[QZ:HALT] unqualified CPU",
+        "[QZ:SWITCH] entries=4096 cpuid=0 cr3=2048 invalidated",
+    ] {
+        let e = quartz_expectation("lab", &["[QZ:ENTRY]", marker]);
+        let data = format!("[QZ:ENTRY] build=aa run=lab\n{marker} build=aa run=lab\n");
+        assert!(exact_trace(&data, &e, "aa"));
+        for extra in ["1", " extra"] {
+            assert!(!exact_trace(
+                &data.replace(marker, &format!("{marker}{extra}")),
+                &e,
+                "aa"
+            ));
+        }
+    }
+}
+
+#[test]
 fn user_f11_reject_unstamped_panic_output() {
     let e = quartz_expectation(
         "lab",
@@ -79,6 +99,9 @@ fn exact_trace(data: &str, e: &Expectation, build: &str) -> bool {
             || marker.starts_with("[QZ:PANIC]")
             || marker.starts_with("[QZ:HEARTBEAT]")
             || marker.starts_with("[QZ:DISPATCH]")
+            || marker.starts_with("[QZ:SWITCH]")
+            || marker == "[QZ:INIT] restricted exit=0"
+            || marker == "[QZ:HALT] unqualified CPU"
             || marker == "[QZ:USER]";
         if isolation_record && line.strip_suffix(&suffix) != Some(marker.as_str()) {
             return false;
@@ -259,15 +282,18 @@ fn check(
     variant: u8,
     previous: &mut Option<LayoutSample>,
 ) -> Result<(), String> {
-    let bare = matches!(
-        case,
-        "USER-D2" | "USER-F3" | "USER-F4" | "USER-E8" | "OPS-A4" | "USER-F11"
-    ) && variant == 9;
-    let negative = variant != 0
-        && !case.starts_with("IPC-")
-        && variant != 18
-        && !bare
-        && !matches!(case, "USER-E6" | "USER-F10" | "USER-E1" | "USER-E4");
+    let bare = case == "USER-G4"
+        || matches!(
+            case,
+            "USER-D2" | "USER-F3" | "USER-F4" | "USER-E8" | "OPS-A4" | "USER-F11"
+        ) && variant == 9;
+    let negative = matches!(variant, 29 | 30)
+        || variant != 0
+            && !case.starts_with("IPC-")
+            && case != "USER-G3"
+            && variant != 18
+            && !bare
+            && !matches!(case, "USER-E6" | "USER-F10" | "USER-E1" | "USER-E4");
     let isolation = !bare && !case.starts_with("BOOT-");
     let out = root.join("out/runs");
     let run = RunRoot::create(&out, case)?;
@@ -281,7 +307,7 @@ fn check(
             && !matches!(case, "USER-C1")
             && variant != 8,
     )?;
-    if matches!(case, "USER-F3" | "USER-F4" | "USER-E8") {
+    if matches!(case, "USER-F3" | "USER-F4" | "USER-E8" | "USER-G4") {
         for needle in [
             "[QZ:DISPATCH]",
             "load fault injection",
@@ -336,7 +362,7 @@ fn check(
             "MEM-C3" => 2,
             "MEM-C4" => 3,
             "USER-B3" => 4,
-            "USER-C1" | "IPC-A1" | "IPC-A2" => 5,
+            "USER-C1" | "IPC-A1" | "IPC-A2" | "USER-G3" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
@@ -398,6 +424,10 @@ fn check(
                 "[QZ:SCHED] preempt=32 workers=2 yield blocked stopped idle watchdog spurious"
                     .into(),
             );
+        }
+        if case == "USER-G3" {
+            e.markers
+                .push("[QZ:SWITCH] entries=4096 cpuid=0 cr3=2048 invalidated".into());
         }
         if case == "IPC-A1" {
             e.markers.push(if variant == 22 {
@@ -483,7 +513,13 @@ fn check(
                 crate::hashing::sha256_hex(&image::live::programs(!bare)?)
             );
         }
-        if case >= "BOOT-C3" {
+        if bare {
+            e.panic_patterns.extend([
+                "[QZ:TRAP]".into(),
+                "[QZ:RESUME]".into(),
+                "[QZ:FAULT]".into(),
+            ]);
+        } else if case >= "BOOT-C3" {
             e.markers
                 .extend(["[QZ:TRAP] vector=3".into(), "[QZ:RESUME]".into()]);
             if negative && case == "BOOT-C3" {
@@ -508,7 +544,7 @@ fn check(
             }
         }
         if case >= "BOOT-C5" {
-            if negative {
+            if negative && !bare {
                 stamp_fault(&mut elf, 4);
                 e.markers.push("[QZ:DISPLAY] serial".into());
             } else {
@@ -517,6 +553,16 @@ fn check(
         }
         if bare || case == "BOOT-C6" {
             e.markers.push("[QZ:BOOT]".into());
+        }
+        if bare {
+            e.markers.push("[QZ:MMU] rx ro-nx rw-nx wp".into());
+            if matches!(variant, 29 | 30) {
+                e.panic_patterns.retain(|p| p != "[QZ:HALT]");
+                e.panic_patterns.push("[QZ:INIT]".into());
+                e.markers.push("[QZ:HALT] unqualified CPU".into());
+            } else {
+                e.markers.push("[QZ:INIT] restricted exit=0".into());
+            }
         }
         (image::live::package(root, &run, &elf, !bare)?, e)
     } else if negative {
@@ -535,10 +581,13 @@ fn check(
     use crate::qemu::argv::X86Model;
     let plan = Plan {
         x86_model: match variant {
-            13 | 19 => X86Model::Milan,
-            14 | 20 => X86Model::Turin,
-            15 | 21 => X86Model::GraniteRapids,
+            13 | 19 | 24 | 27 => X86Model::Milan,
+            14 | 20 | 25 | 28 => X86Model::Turin,
+            15 | 21 | 26 => X86Model::GraniteRapids,
             22 => X86Model::NoXsave,
+            29 => X86Model::Unqualified,
+            30 => X86Model::NoArchCaps,
+            _ if bare => X86Model::Milan,
             _ => X86Model::Max,
         },
         root,
@@ -663,7 +712,7 @@ fn check(
                 ("USER-F8", _) => "nested-ist",
                 ("OPS-A4" | "USER-F11", _) if bare => "bare-no-panic-detail",
                 ("OPS-A4" | "USER-F11", _) => "lab-panic-location",
-                ("USER-F10" | "IPC-A1", _) => plan.x86_model.name(),
+                ("USER-F10" | "IPC-A1" | "USER-G3" | "USER-G4", _) => plan.x86_model.name(),
                 ("IPC-A2", _) => "timer-preemption",
                 ("USER-E7", _) => "cpu-domain-controls",
                 ("USER-E6", _) if !repeat => "kernel-layout-baseline",
@@ -743,6 +792,8 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "USER-F10" => &[13, 14, 15],
         "IPC-A1" => &[19, 20, 21, 22],
         "IPC-A2" => &[23],
+        "USER-G3" => &[24, 25, 26],
+        "USER-G4" => &[27, 28, 29, 30],
         "USER-E7" => &[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],

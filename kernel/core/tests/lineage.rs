@@ -207,3 +207,123 @@ fn user_g2_promoted_handle_holds_ignore_vacant_and_reused_issuers() {
         assert_eq!(b.used(), base);
     }
 }
+
+#[derive(Default)]
+struct Pending {
+    transfer: Option<LineageHold>,
+    wait: Option<LineageHold>,
+}
+
+impl<H: References> Invalidate<H> for Pending {
+    fn transfers(&mut self, branch: Branch<'_>) {
+        if self
+            .transfer
+            .as_ref()
+            .is_some_and(|h| branch.contains(&h.snapshot()))
+        {
+            self.transfer = None;
+        }
+    }
+    fn mappings(&mut self, _: Branch<'_>, _: &mut H) -> bool {
+        false
+    }
+    fn waits(&mut self, branch: Branch<'_>) {
+        if self
+            .wait
+            .as_ref()
+            .is_some_and(|h| branch.contains(&h.snapshot()))
+        {
+            self.wait = None;
+        }
+    }
+}
+
+#[test]
+fn user_g7_dequeued_resources_and_late_release_after_reissue() {
+    let b = budget();
+    let mut store = Slab::<_, 1>::new(Kind::Event);
+    let object = store.insert(&b, ()).unwrap();
+    let mut caps = CSpaces::<_, 2, 64>::with_directory(store, &b, 1).unwrap();
+    let r = R::DERIVE | R::GRANT | R::REVOKE;
+    let root = caps.grant(0, &b, object, r).unwrap();
+    let base = b.used();
+    for round in 0..500 {
+        let issuer = caps.derive_to(0, 1, &b, root, r).unwrap();
+        let leaf = caps.derive(1, &b, issuer, r, None).unwrap();
+        let mut queue = Pending {
+            transfer: Some(caps.hold(1, leaf).unwrap()),
+            wait: Some(caps.hold(1, leaf).unwrap()),
+        };
+        let late = caps.hold(1, leaf).unwrap();
+        if round % 2 == 0 {
+            caps.close(1, leaf).unwrap();
+        }
+        assert_eq!(caps.revoke(1, issuer, &mut queue), Ok(round % 2));
+        assert!(queue.transfer.is_none() && queue.wait.is_none());
+        assert_eq!(caps.revoke(1, issuer, &mut queue), Ok(0));
+        let next = caps.derive(1, &b, issuer, r, None).unwrap();
+        let live = caps.hold(1, next).unwrap();
+        caps.close(1, next).unwrap();
+        caps.close(1, issuer).unwrap();
+        caps.release_hold(late);
+        assert_eq!(b.used().tables, base.tables + 1);
+        caps.release_hold(live);
+        assert_eq!(b.used(), base, "round {round}");
+    }
+}
+
+#[test]
+fn user_g7_cancelled_bundle_releases_only_its_own_sibling_hold() {
+    struct Bundle {
+        grants: [Option<LineageHold>; 2],
+        cancelled: bool,
+    }
+    impl<H: References> Invalidate<H> for Bundle {
+        fn transfers(&mut self, branch: Branch<'_>) {
+            self.cancelled = self
+                .grants
+                .iter()
+                .flatten()
+                .any(|h| branch.contains(&h.snapshot()));
+        }
+        fn mappings(&mut self, _: Branch<'_>, _: &mut H) -> bool {
+            false
+        }
+        fn waits(&mut self, _: Branch<'_>) {}
+        fn cancelled_holds(&mut self) -> impl Iterator<Item = LineageHold> {
+            let cancelled = self.cancelled;
+            self.grants
+                .iter_mut()
+                .filter(move |_| cancelled)
+                .filter_map(Option::take)
+        }
+    }
+    let b = budget();
+    let mut store = Slab::<_, 1>::new(Kind::Event);
+    let object = store.insert(&b, ()).unwrap();
+    let mut caps = CSpaces::<_, 2, 64>::with_directory(store, &b, 1).unwrap();
+    let r = R::DERIVE | R::GRANT | R::REVOKE;
+    let root = caps.grant(0, &b, object, r).unwrap();
+    let other = caps.grant(0, &b, object, r).unwrap();
+    let base = b.used();
+    for _ in 0..500 {
+        let a = caps.derive_to(0, 1, &b, root, r).unwrap();
+        let sibling = caps.derive_to(0, 1, &b, other, r).unwrap();
+        let leaf = caps.derive(1, &b, sibling, r, None).unwrap();
+        let wait = caps.hold(1, leaf).unwrap();
+        let mut op = Bundle {
+            grants: [
+                Some(caps.hold(1, a).unwrap()),
+                Some(caps.hold(1, leaf).unwrap()),
+            ],
+            cancelled: false,
+        };
+        caps.close(1, sibling).unwrap();
+        caps.close(1, leaf).unwrap();
+        assert_eq!(caps.revoke(0, root, &mut op), Ok(1));
+        assert!(op.cancelled && op.grants.iter().all(Option::is_none));
+        assert_eq!(b.used().tables, base.tables + 1);
+        caps.release_hold(wait);
+        assert_eq!(b.used(), base);
+    }
+}

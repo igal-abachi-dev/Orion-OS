@@ -9,6 +9,24 @@ pub struct Controls {
     pub vendor: Vendor,
     pub mask: u8,
 }
+/// Shared supervisor mappings require a trusted CPUID source and a known
+/// RDCL policy. Unknown families stay closed pending qualification or KPTI.
+pub fn shared_root_allowed(
+    vendor: Vendor,
+    signature: u32,
+    leaf7_edx: u32,
+    arch_capabilities: impl FnOnce() -> u64,
+) -> bool {
+    match vendor {
+        Vendor::Intel => leaf7_edx & (1 << 29) != 0 && arch_capabilities() & 1 != 0,
+        Vendor::Amd => {
+            let base = (signature >> 8) & 15;
+            let extended = (signature >> 20) & 255;
+            base == 15 && matches!(base + extended, 0x17 | 0x19 | 0x1a)
+        }
+        Vendor::Other => false,
+    }
+}
 /// Every read uses subleaf zero. Vendor strings are EBX, EDX, ECX.
 pub fn detect(mut read: impl FnMut(u32) -> [u32; 4]) -> Controls {
     let [max, b, c, d] = read(0);

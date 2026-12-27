@@ -16,7 +16,7 @@ pub(crate) fn controls() -> (u64, u64, u64) {
     }
     (root, cr4, flags)
 }
-fn enable() -> Checked<()> {
+pub(super) fn enable() -> Checked<()> {
     let features = if __cpuid(0).eax >= 7 {
         __cpuid(7).ebx
     } else {
@@ -28,6 +28,10 @@ fn enable() -> Checked<()> {
     }
     if features & (1 << 7) != 0 {
         mask |= SMEP
+    }
+    #[cfg(not(feature = "lab"))]
+    if mask != (SMEP | SMAP) {
+        return Err(Error::Unsupported);
     }
     let (_, cr4, flags) = controls();
     if flags & (1 << 18) != 0 {
@@ -105,6 +109,7 @@ impl UserAccess for User<'_> {
 /// Copy a bounded snapshot between independently verified address spaces.
 /// Requires the caller to authorize both endpoints. Never keep a user
 /// pointer across a CR3 switch. A failed source cannot modify the target.
+#[cfg(feature = "lab")]
 pub(super) fn between<const O: usize, const P: usize, const M: usize>(
     vm: &mut Vm<'_, '_, &mut User<'_>, O, P, M>,
     b: &Budget<'_>,
@@ -131,11 +136,11 @@ pub(super) fn between<const O: usize, const P: usize, const M: usize>(
     result
 }
 
+#[cfg(feature = "lab")]
 pub(super) fn prove<'a>(
     vm: &mut Vm<'a, '_, &mut User<'_>, 4, 4, 8>,
     b: &'a Budget<'a>,
 ) -> Checked<()> {
-    enable()?;
     let id = vm.create(b, Rights::MANAGE, 8192)?;
     let g = MapGrant::new(
         LAB,
