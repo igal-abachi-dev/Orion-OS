@@ -32,7 +32,6 @@ kernel/core/src/vm/object.rs Page::from_address(self.base+i*PAGE).expect("valida
 kernel/core/src/vm/object.rs letr=self.regions[k].take().expect("liveregion");
 kernel/core/src/vm/object.rs self.remove(i).expect("invalidatebeforereleasingframes");
 kernel/core/src/vm/object.rs self.restore(&r,j).expect("restoremapping");
-kernel/hal/x86_64/src/execution.rs .expect("restoreparentroot");
 kernel/hal/x86_64/src/execution/checks.rs u64::from_le_bytes(bytes[i*8..i*8+8].try_into().expect("heartbeatword"))
 kernel/hal/x86_64/src/mmu/user.rs .expect("liveleafunderexclusiveVMlock");
 kernel/hal/x86_64/src/mmu/user.rs letold=self.encode(Some(expected)).expect("owneduserframe");

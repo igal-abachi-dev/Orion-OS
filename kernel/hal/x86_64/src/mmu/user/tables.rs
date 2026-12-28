@@ -120,6 +120,11 @@ impl<'a> User<'a> {
         });
         Ok(())
     }
+    #[cfg(feature = "lab")]
+    pub(crate) fn empty_root(&self, s: Space) -> bool {
+        self.root(s)
+            .is_ok_and(|p| (0..256).all(|i| self.load(p, i << 39, 39) == Ok(0)))
+    }
     pub(super) fn detach(&mut self, s: Space) -> Checked<()> {
         let index = Self::index(s)?;
         let p = self.root(s)?;

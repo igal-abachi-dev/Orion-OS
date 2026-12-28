@@ -1014,7 +1014,7 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | M1 BOOT | 13/13 | None in original scope |
 | M2 | 21/21, MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
 | Hardening | D1–D9, E1–E10, F1–F11, OPS-A1 and OPS-A4 | None (32/32) |
-| Additional hardening | 7/10, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes and G8 ProcLoad migration | G9–G10 and G6 before resuming IPC-A3. |
+| Additional hardening | 8/10, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes, G8 ProcLoad migration and G9 workers | G10 and G6 before resuming IPC-A3. |
 | M3 | 2/15, IPC-A1 thread state and IPC-A2 preemption | IPC-A3 events, time and wait sets, OPS-A5 crash diagnostics, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
@@ -1022,7 +1022,7 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 
 **Earlier checkpoint** [USER-E8](#user-e8) passed at 097762b. [USER-E10](#user-e10) and [IPC-A1](#ipc-a1) code were captured in 579cf20. Independent reviews passed. The owner authorized M3 and requested a stop before M4. Preserve local edits and check the working tree on resume. Run local locked tests only. No GitHub Actions, real media or hardware.
 
-- **Resume at** [USER-G9](#user-g9) after G8 at 47f620f plus local changes. G9 per-thread stacks and TLS, G10 budgeted dispatch and G6 scaling, including indexing, the remaining scan after cross-authority mapping removal, packed extended state and arena limits. Keep the M2 isolation and IPC-A1/A2 boot selectors green. Preserve local changes. Read AGENTS.md, register a failing test, review each card independently and update its evidence before moving on.
+- **Resume at** [USER-G10](#user-g10) after G9 at b16b062 plus local changes. G10 budgeted dispatch and G6 scaling, including indexing, the remaining scan after cross-authority mapping removal, packed extended state and arena limits. Keep the M2 isolation and IPC-A1/A2 boot selectors green. Preserve local changes. Read AGENTS.md, register a failing test, review each card independently and update its evidence before moving on.
 - **Security review** Use synthetic denial tests only. The supplied threat examples motivate USER-G1, IPC-C6 and NET-C3. Ordinary handles cannot turn data into code. Interpreters can still process hostile data and authorized network grants can still be misused. M3 does not establish complete malware prevention. Verify release provenance, confined services, secret separation and egress later. See [ABI and security ownership](#abi-security-followup).
 - **G2 integration** Mappings retain their original issuers. For IPC-A3, B2 and C3, acquire a lineage hold for each pending transfer or wait and separately retain the object. Release the hold on its issuing directory on completion and teardown. On revoke, return every cancelled operation’s holds through Invalidate::cancelled_holds, including off-branch grants. G7 automatically retires matching holds. The G2 and G7 tests model these lifetimes. Real queues and delivery are still open.
 - **Remaining M3** A3 time, events and wait sets → B1 rendezvous, B2 grants, B3 cancellation, B4 inheritance, B5 measured handoff → C1 futex, C2 rings, C3 revocation, C4 restart, C6 seeded stress, C5 recovery gate. Include [OPS-A5](#ops-a5) after A3 and before C5. M4 has no implementation work in this pass.
@@ -1595,24 +1595,28 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-g9"></a>
 #### USER-G9 · Give each thread its own guarded stack and TLS
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-G8](#user-g8)
+**Priority** P0 · **Status** Done · **Depends on** [USER-G8](#user-g8)
 
 - **Description** Support multiple independently scheduled threads in one process.
-- **How to implement** Reserve private stack extents with guard pages, TLS and saved register state. Charge and unwind each resource independently. Review ThreadCreate semantics and reject overlapping or foreign contexts.
+- **How to implement** Reserve private stack extents with guard pages, TLS and saved register state. Charge and unwind each resource independently. Review ThreadCreate semantics and reject overlapping or foreign contexts. Scope TLS and heap lifetimes to entry. Bound each paying budget’s share of registry slots, including suspended workers. Normal exit retires one thread. A fault stops all siblings and retires the process.
 - **Acceptance criteria** Two threads in one process survive repeated preemption with independent TLS and register contents. Exercise guard faults, slot reuse, partial allocation failure and reclaim.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-G9`
 - **Owner** Codex
 - **Started** 2026-12-28
+- **Evidence** b16b062+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-G9` · 2026-12-28 PASS QEMU TCG out/runs/20261228T063238Z-61376-2c11959f and cargo xtask ci out/evidence/CI/20261228T063315Z/job.json. PASS cargo test --locked --target-dir target/host-tests -p quartz-core --test processes, cargo test --locked --target-dir target/host-tests -p quartz-core --test transactions user_g9 and cargo test --locked --target-dir target/host-tests -p orion-rt --doc. Four slots per paying budget maximum, worker exit preserves siblings, faults retire the whole process. Independent review and guardian approved. · `out/evidence/review/USER-G9.txt`
+- **Blocker** None.
 
 <a id="user-g10"></a>
 #### USER-G10 · Replace dispatcher pass limits with budget enforcement
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-G9](#user-g9)
+**Priority** P0 · **Status** In progress · **Depends on** [USER-G9](#user-g9)
 
 - **Description** Complete multi-process scheduling and remove the 192/64 script ceilings from real execution.
-- **How to implement** Move script limits into the lab fixtures. Enforce refillable CPU quotas and resource limits across blocking, cancellation, faults and teardown.
-- **Acceptance criteria** Three processes and two threads in one process make independent progress past both script limits. Block one, stop another and fault a third without stale authority, register leakage or leaked budget.
+- **How to implement** Remove the old lab-only Kernel::dispatch and its 192/64 pass limits. Route ProcCreateEmpty, ProcLoad and supervised starts through the same registry and scheduling loop as bare init. Keep zero ambient authority. Enforce refillable CPU quotas and resource limits across blocking, cancellation, faults and teardown.
+- **Acceptance criteria** Re-run the full 13-child isolation suite through the production dispatcher, with no test-only alternate scheduler. Three processes and two threads in one process make independent progress past both script limits. Block one, stop another and fault a third without stale authority, register leakage or leaked budget.
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-G10`
+- **Owner** Codex
+- **Started** 2026-12-28
 
 <a id="user-g6"></a>
 #### USER-G6 · Index mappings, aliases and caller-local handles

@@ -61,7 +61,11 @@ impl Translation for Machine {
 }
 impl RevokeTranslation for Machine {
     fn invalidate_live(&mut self, s: Space, p: Page, m: Mapping) {
-        assert_eq!(self.current.get(), LAB);
+        if s == Space(3) {
+            assert_eq!(self.current.get(), s)
+        } else {
+            assert_eq!(self.current.get(), LAB)
+        }
         assert_eq!(self.leaves.remove(&(s, p)), Some(m));
     }
 }
@@ -665,4 +669,140 @@ fn load_and_revoke(check_archive: bool, private: bool) {
         .unwrap();
     task.close(&mut caps, &b, p).unwrap();
     assert_eq!(b.used().slots + 1, baseline.0.slots);
+}
+
+#[test]
+fn user_g9_worker_failure_rolls_back_only_private_extents() {
+    use quartz_abi::task::{PRIVATE_CONTEXT, ThreadLayout};
+    use quartz_core::{sched::CpuQuota, task::Registry};
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            tables: 128,
+            pages: 64,
+            objects: 16,
+            threads: 2,
+            slots: 2,
+            pinned: 4,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let quota = CpuQuota::new(100, 100).unwrap();
+    let mut tasks = Registry::<(), 4>::default();
+    let leader = tasks.admit(&b, &quota, ()).unwrap();
+    let space = tasks.caller(leader).unwrap().space();
+    let h = Machine {
+        current: Cell::new(space),
+        leaves: BTreeMap::new(),
+        bytes: BTreeMap::new(),
+        next: Cell::new(0),
+        fail: Cell::new(0),
+    };
+    let mut vm = Vm::new(&pool, h);
+    load_into(&mut vm, &b, space, ENTRY, 4096, &[], Access::ReadExecute).unwrap();
+    let mut caps = Caps::with_directory(Inventory::new(vm), &b, 1).unwrap();
+    let manager = tasks.grant_workers(leader, &mut caps, ENTRY).unwrap();
+    let layout = ThreadLayout::worker(1).unwrap();
+    let args = [
+        manager.raw(),
+        ENTRY,
+        1,
+        PRIVATE_CONTEXT,
+        layout.stack(),
+        layout.tls(),
+    ];
+    let base = (b.used(), pool.remaining());
+    let mut stale = args;
+    stale[0] += 1 << 32;
+    stale[3] = 0;
+    assert_eq!(
+        tasks.worker_call(
+            leader,
+            &mut caps,
+            Op::ThreadCreate as u64,
+            stale,
+            |_, _, _| unreachable!()
+        ),
+        Some(Err(Error::Invalid))
+    );
+    for (index, value) in [(1, ENTRY + 1), (3, 0), (4, STACK), (5, TLS)] {
+        let mut bad = args;
+        bad[index] = value;
+        assert!(
+            tasks
+                .worker_call(
+                    leader,
+                    &mut caps,
+                    Op::ThreadCreate as u64,
+                    bad,
+                    |_, _, _| panic!("bad layout reached HAL")
+                )
+                .unwrap()
+                .is_err()
+        );
+    }
+    for step in 1..=256 {
+        let h = caps.store_mut().vm.platform();
+        h.next.set(0);
+        h.fail.set(step);
+        let result = tasks
+            .worker_call(
+                leader,
+                &mut caps,
+                Op::ThreadCreate as u64,
+                args,
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        let h = caps.store_mut().vm.platform();
+        h.fail.set(0);
+        if let Ok(raw) = result {
+            assert!(step > 60);
+            assert_eq!(h.leaves.len(), 19);
+            assert_eq!(
+                tasks.worker_call(
+                    leader,
+                    &mut caps,
+                    Op::CapClose as u64,
+                    [raw, 0, 0, 0, 0, 0],
+                    |_, _, _| unreachable!()
+                ),
+                Some(Ok(0))
+            );
+            assert_eq!((b.used(), pool.remaining()), base);
+            break;
+        }
+        assert_ne!(step, 256);
+        assert_eq!(h.leaves.len(), 1);
+        assert_eq!((b.used(), pool.remaining()), base);
+        assert!(tasks.last(leader).unwrap());
+    }
+    let pressure = b
+        .charge(Cost {
+            slots: 1,
+            ..Cost::default()
+        })
+        .unwrap();
+    assert_eq!(
+        tasks.worker_call(
+            leader,
+            &mut caps,
+            Op::ThreadCreate as u64,
+            args,
+            |_, _, _| Ok(())
+        ),
+        Some(Err(Error::Quota))
+    );
+    drop(pressure);
+    assert_eq!((b.used(), pool.remaining()), base);
+    assert!(tasks.last(leader).unwrap());
 }

@@ -50,13 +50,36 @@ thread to the ready queue tail. Return zero with cleared outputs on the
 next dispatch. Nonzero inputs are Invalid. There is no target handle,
 priority change or budget refund. A sole eligible caller may run again.
 
-ThreadCreate word four bit 32 (PRIVATE_CONTEXT) requires words five and
-six to match the guarded stack top and TLS base allocated privately by the
-kernel for this suspended process (0x60000000, 0x801000). Zero words and
-no flag preserve v0. No shared mapping is eligible. Reject unrecognized
-flags, misalignment, overlap, other addresses and a duplicate initial
-thread. The current construction profile permits one thread per root.
-Independent stack and TLS pairs must be provisioned before admitting more.
+ThreadCreate word four bit 32 (PRIVATE_CONTEXT) selects an explicit
+stack top and TLS base in words five and six. For the initial supervised
+child those values remain 0x60000000 and 0x801000. Zero words without
+the flag preserve that initial context. Additional threads use the
+following local profile.
+
+### Local workers (USER-G9)
+
+The local worker path accepts ThreadCreate only with an explicit
+non-delegatable MANAGE handle for this process, its bound runtime entry,
+a user argument, PRIVATE_CONTEXT alone, and one matching pair from
+ThreadLayout. The G9 fixture explicitly grants this handle. Bare init
+receives none. A layout index i in 1–7 selects stack top
+0x70000000 − i × 0x20000 and TLS base 0x900000 + i × 0x4000. The stack
+grows down for 16 pages. TLS and a private runtime heap occupy one page
+each. Unmapped guards surround both ranges. All pages are zeroed RW/NX.
+These are separate allocations within one shared address space. Siblings
+can access the same mappings and share handles, budget and CPU quota.
+
+The new thread starts suspended and gets a separate register and extended
+state image. ThreadStart needs MANAGE on its returned thread handle, five
+zero words and a live executable entry. It queues the worker once. A second
+start is Busy while live and Stale after reap. Closing a suspended thread's
+only handle cancels construction. Closing a running thread's handle leaves
+it running. Normal thread exit releases its context. The last started
+thread also abandons pending workers and tears down the process.
+An unhandled fault stops every sibling before retiring the address space.
+Other processes retain their own mappings, grants and scheduling state.
+The BSP registry caps each paying budget at four of its eight slots,
+including suspended workers and any other processes billed to that budget.
 
 68 remains reserved. Its proposed ThreadSetPriority request takes the
 thread handle, record address and byte count. Snapshot five little-endian
@@ -205,7 +228,9 @@ grant instead. Bare init receives no archive, handles or IPC page.
 
 ThreadCreate takes a suspended process, the validated entry PC, a
 user argument and the supervision flag described below.
-ThreadStart takes its thread handle and performs a cooperative handoff.
+ThreadStart parks the supervisor until the registered child exits or faults.
+The child is preemptible and has its own refilling quota under the common
+CPU limit. Both threads pay for their syscall work.
 Reuse of the same start handle returns Busy.
 
 ## Versioned process construction (USER-E4)
@@ -250,7 +275,7 @@ and transfer policy. Neither extension accepts a raw space index.
 
 ## Task completion and fault supervision
 
-ABI v0 keeps the registered operation numbers. The initial cooperative
+ABI v0 keeps the registered operation numbers. The initial supervision
 profile supports one child at a time. ThreadCreate word three is a
 user-selected argument (initial child RDX) and word four is zero or
 SUPERVISE (1). Only the process manager with MANAGE may request supervision.

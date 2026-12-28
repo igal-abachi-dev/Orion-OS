@@ -1,4 +1,4 @@
-//! Freestanding single-thread bootstrap. No environment or implicit handles.
+//! Freestanding thread bootstrap. No environment or implicit handles.
 #![no_std]
 use core::alloc::Layout;
 use quartz_abi::wire::Bootstrap;
@@ -51,12 +51,21 @@ struct Storage([u8; 4096]);
 static mut HEAP: Storage = Storage([0; 4096]);
 
 /// Explicit per-thread state, passed to the application without globals.
-pub struct Thread {
+/// TLS and heap allocations expire with this thread's entry callback.
+/// ```compile_fail
+/// fn leak(t: orion_rt::Thread<'_>) -> &'static mut [u8;4096] { t.tls }
+/// ```
+/// ```compile_fail
+/// fn leak(mut t: orion_rt::Thread<'_>) -> &'static mut [u8] {
+///     t.heap.allocate(core::alloc::Layout::new::<u8>()).unwrap()
+/// }
+/// ```
+pub struct Thread<'thread> {
     pub boot: Bootstrap,
     archive: &'static [u8],
     ipc: Option<core::ptr::NonNull<[u64; 4]>>,
-    pub tls: &'static mut [u8; 4096],
-    pub heap: Heap<'static>,
+    pub tls: &'thread mut [u8; 4096],
+    pub heap: Heap<'thread>,
 }
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 fn initial_record(bytes: &[u8]) -> Result<(Bootstrap, bool), quartz_abi::Error> {
@@ -71,9 +80,9 @@ fn initial_record(bytes: &[u8]) -> Result<(Bootstrap, bool), quartz_abi::Error> 
     }
     Ok((record, true))
 }
-impl Thread {
+impl Thread<'_> {
     /// # Safety
-    /// Called once on initial entry. The loader supplies distinct aligned,
+    /// Called once on each thread's initial entry. The loader supplies distinct aligned,
     /// immutable bootstrap and exclusive zeroed TLS pages for this thread.
     /// V1 also supplies a private zeroed heap immediately after the TLS page.
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -91,16 +100,24 @@ impl Thread {
         // SAFETY: Loader contract above. Read only the single bootstrap page.
         let bytes = unsafe { core::slice::from_raw_parts(boot as *const u8, 4096) };
         let (boot, typed) = initial_record(bytes).unwrap_or_else(|_| abort());
-        let storage = if typed {
+        let storage = if quartz_abi::task::ThreadLayout::from_tls(tls).is_ok() {
+            if boot.ipc_page != 0 {
+                abort()
+            }
+            (tls + 4096) as *mut u8
+        } else if typed {
             if tls != 0x801000 {
                 abort()
             }
             0x802000 as *mut u8
+        } else if tls != 0x801000 {
+            abort()
         } else {
             (&raw mut HEAP).cast::<u8>()
         };
-        // SAFETY: Entry runs once. V0 owns the private BSS. V1 uses the
-        // loader's private heap outside every supplied VMO, boot and TLS.
+        // SAFETY: The initial V0 thread alone uses the BSS heap. V1 and
+        // secondary threads use a separate RW page reserved beside their
+        // exclusive TLS page until that thread has stopped permanently.
         let heap = Heap::new(unsafe { core::slice::from_raw_parts_mut(storage, 4096) });
         // SAFETY: The thread has exclusive access to its complete private TLS page.
         let tls = unsafe { &mut *(tls as *mut [u8; 4096]) };
@@ -207,16 +224,16 @@ macro_rules! entry {
         #[used]
         #[unsafe(link_section = ".rodata.identity")]
         #[unsafe(no_mangle)]
-        pub static ORION_MAIN: fn($crate::Thread, u64) -> ! = $main;
+        pub static ORION_MAIN: for<'thread> fn($crate::Thread<'thread>, u64) -> ! = $main;
     };
 }
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 unsafe extern "Rust" {
-    static ORION_MAIN: fn(Thread, u64) -> !;
+    static ORION_MAIN: for<'thread> fn(Thread<'thread>, u64) -> !;
 }
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 unsafe extern "C" fn start(boot: u64, tls: u64, scenario: u64) -> ! {
-    // SAFETY: _start is called once by the loader with disjoint reserved
+    // SAFETY: Each _start receives its own disjoint reserved
     // pages. The entry macro defines the sole immutable callback.
     unsafe { ORION_MAIN(Thread::initial(boot, tls), scenario) }
 }
@@ -302,5 +319,40 @@ fn user_e10_unknown_register_status_is_lossless() {
     );
     for code in [10, 17, 1 << 63, u64::MAX] {
         assert_eq!(CallError::status(code), Err(CallError::Other(code)));
+    }
+}
+
+/// Busy rendezvous for the single-CPU preemption probe. Neither participant
+/// can finish without a timer interrupt while both have live register state.
+#[cfg(all(feature = "lab", target_arch = "x86_64", target_os = "none"))]
+pub fn preemption_probe(peer: &core::sync::atomic::AtomicU64, round: u64, tag: u64) {
+    // SAFETY: The shared aligned AtomicU64 outlives this loop. An aligned
+    // x86 load supplies acquire ordering. FS addresses this worker's live
+    // TLS page. R12 and flags are clobbered, no memory is written.
+    unsafe {
+        core::arch::asm!(
+            "mov r12, {tag}",
+            "2:",
+            "cmp r12, {tag}",
+            "jne 3f",
+            "cmp qword ptr fs:[16], r12",
+            "jne 3f",
+            "cmp qword ptr [{peer}], {round}",
+            "jae 4f",
+            "pause",
+            "jmp 2b",
+            "3:","ud2",
+            "4:",
+            tag=in(reg)tag,peer=in(reg)peer.as_ptr(),round=in(reg)round,
+            out("r12") _,options(nostack)
+        )
+    }
+}
+#[cfg(all(feature = "lab", target_arch = "x86_64", target_os = "none"))]
+pub fn worker_guard_probe(layout: quartz_abi::task::ThreadLayout) -> ! {
+    // SAFETY: Terminal lab read of a reserved lower guard. No Rust pointer
+    // is formed. Unexpected success immediately raises a distinct #UD.
+    unsafe {
+        core::arch::asm!("mov al,byte ptr [{}]","ud2",in(reg)layout.stack()-0x10001,options(noreturn,nostack))
     }
 }

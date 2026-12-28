@@ -75,6 +75,7 @@ pub(crate) struct State<'a> {
     layout: Option<Layout>,
     selectors: [u16; 4],
     fs: u64,
+    tls: u64,
     _charge: Charge<'a>,
 }
 impl<'a> State<'a> {
@@ -90,14 +91,25 @@ impl<'a> State<'a> {
             layout: cpu.layout,
             selectors: [0; 4],
             fs: TLS,
+            tls: TLS,
             _charge: charge,
         };
         s.reset();
         Ok(s)
     }
+    pub(crate) fn worker(
+        b: &'a Budget<'a>,
+        cpu: &Cpu,
+        layout: quartz_abi::task::ThreadLayout,
+    ) -> Result<Self, Error> {
+        let mut state = Self::new(b, cpu)?;
+        state.tls = layout.tls();
+        state.fs = state.tls;
+        Ok(state)
+    }
     pub(crate) fn reset(&mut self) {
         self.selectors = [0; 4];
-        self.fs = TLS;
+        self.fs = self.tls;
         self.area.0.fill(0);
         self.area.0[..2].copy_from_slice(&0x37fu16.to_le_bytes());
         self.area.0[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
@@ -164,7 +176,7 @@ impl<'a> State<'a> {
         }
         self.selectors = [ds, es, fs, gs];
         self.fs = u64::from(lo) | (u64::from(hi) << 32);
-        if !matches!(self.fs, 0 | TLS)
+        if (self.fs != 0 && self.fs != self.tls)
             || !self
                 .selectors
                 .iter()

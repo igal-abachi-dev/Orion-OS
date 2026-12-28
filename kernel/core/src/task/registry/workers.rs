@@ -55,14 +55,14 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
     ) -> Checked<u64> {
         let c = self.caller(caller)?;
         let [raw, entry, _, flags, stack, tls] = args;
-        let cap = caps.lookup(c.owner, raw.try_into()?, Kind::Process, Rights::MANAGE)?;
-        if c.authority != Some((cap.object, entry)) {
-            return Err(Error::Denied);
-        }
         if flags != PRIVATE_CONTEXT {
             return Err(Error::Invalid);
         }
         let pair = ThreadLayout::decode(stack, tls)?;
+        let cap = caps.lookup(c.owner, raw.try_into()?, Kind::Process, Rights::MANAGE)?;
+        if c.authority != Some((cap.object, entry)) {
+            return Err(Error::Denied);
+        }
         let (space, owner, b) = (c.space(), c.owner, c.budget);
         let vm = &mut caps.store_mut().vm;
         executable(vm, space, entry)?;
@@ -151,6 +151,28 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
             })()),
             _ => None,
         }
+    }
+    /// Cancel an admitted group between dispatches. The caller must
+    /// retire its mappings and grants before reaping the final thread.
+    pub fn stop_group(&mut self, id: ObjectId) -> Checked<()> {
+        if self.ready.running() {
+            return Err(Error::Busy);
+        }
+        self.ready.stop(self.thread(id)?.slot)?;
+        self.fault_group(id)
+    }
+    /// A fault invalidates the whole process. The faulting thread is
+    /// already stopped. Remove siblings from scheduling before dropping
+    /// mappings and grants together in the caller's retirement path.
+    pub fn fault_group(&mut self, id: ObjectId) -> Checked<()> {
+        let process = self.thread(id)?.process;
+        for sibling in self.slots.into_iter().flatten() {
+            if sibling != id && self.thread(sibling)?.process == process {
+                self.ready.stop(self.thread(sibling)?.slot)?;
+                self.reap(sibling)?;
+            }
+        }
+        Ok(())
     }
     /// Only after leaving the user stack. The last started thread also
     /// abandons suspended workers which no surviving caller can start.

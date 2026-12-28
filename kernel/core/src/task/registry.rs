@@ -102,6 +102,17 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
             .position(Option::is_none)
             .ok_or(Error::Quota)?;
         let caller = self.processes.get(process, Kind::Process)?;
+        // A payer cannot occupy the whole shared run queue, even by
+        // creating more processes or leaving workers suspended.
+        let mut used = 0;
+        for &id in self.slots.iter().flatten() {
+            if core::ptr::eq(self.caller(id)?.budget, caller.budget) {
+                used += 1;
+            }
+        }
+        if used >= N.div_ceil(2) {
+            return Err(Error::Quota);
+        }
         let thread = self.threads.insert(
             caller.budget,
             Thread {
@@ -194,6 +205,16 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
     }
     pub fn finish(&mut self, now: u64, why: Switch) -> Result<(), Error> {
         self.ready.finish(now, why)
+    }
+    pub fn park(&mut self, id: ObjectId) -> Result<(), Error> {
+        self.ready.park(self.thread(id)?.slot)
+    }
+    pub fn wake(&mut self, id: ObjectId) -> Result<(), Error> {
+        let thread = self.thread(id)?;
+        if !thread.started {
+            return Err(Error::Denied);
+        }
+        self.ready.wake(thread.slot)
     }
     pub fn next_ready(&self, now: u64) -> Result<Option<u64>, Error> {
         self.ready.next_ready(now)

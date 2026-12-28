@@ -887,7 +887,7 @@ fn user_g5_local_profile_rejects_foreign_and_missing_calls() {
         Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &b, 1).unwrap();
     let bid = caps.store_mut().budget.insert(&b, &b).unwrap();
 
-    let mut tasks = Registry::<(), 2>::default();
+    let mut tasks = Registry::<(), 4>::default();
     let a = tasks.admit(&b, &q, ()).unwrap();
     let z = tasks.admit(&b, &q, ()).unwrap();
     let handle = caps.grant(0, &b, bid, Rights::MANAGE).unwrap();

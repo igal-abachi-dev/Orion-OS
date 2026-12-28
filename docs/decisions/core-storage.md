@@ -26,9 +26,19 @@ USER-E9 checks rounding, overflow, DMA exhaustion, cleanup and the source invent
 ## Process admission and teardown (USER-G5)
 
 The BSP dispatcher has eight scheduling slots. Bare boot admits one restricted init.
-The lab admits two instances of the same boot image with private roots, frames,
-registers, budgets and caller-local handles. The legacy launch fixture remains
-separate pending the ProcLoad migration.
+The same registry schedules the two-process G5 lab, G9 workers, G10's
+three-process group and the 13 supervised launches. Each process has its
+own root, frames and local handle namespace. The supervisor and its one
+outstanding child share a paying budget and have distinct refillable CPU
+quotas. The supervisor parks by generation-checked thread ID. Completion
+reaps the registered child before waking the supervisor. The child root
+is reserved for reuse until manager teardown. Its leaves and the child's
+handles must be gone when the final management handle closes.
+
+G10 exercises the same loop twice. The first group runs three processes,
+including two threads sharing a root. The second runs the full supervision
+suite with 256 voluntary yields each from the manager and its first child.
+The former pass counters have no role in dispatch or eligibility.
 
 The process budget pays for process and context slab rows, a thread charge,
 the extended-state reservation, a root reservation, range-based lower table
@@ -43,4 +53,3 @@ leaves, releasing the empty root, closing local slots and reaping the thread.
 The G5 lab checks each payer immediately at reap. It also fails each successive
 heap request during boot group creation and checks all budgets and physical
 frames after rollback. The synthetic failure switch is absent from bare builds.
-

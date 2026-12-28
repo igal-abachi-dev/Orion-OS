@@ -91,6 +91,7 @@ fn user_g9_thread_slots_are_independent_of_process_identity() {
     use quartz_abi::task::ThreadLayout;
     let b = bank(12, 32, 4);
     let q = CpuQuota::new(100, 100).unwrap();
+    let peers = bank(12, 32, 4);
     let mut tasks = Registry::<u64, 4>::default();
     let leader = tasks.admit(&b, &q, 1).unwrap();
     let pair = ThreadLayout::worker(1).unwrap();
@@ -102,7 +103,7 @@ fn user_g9_thread_slots_are_independent_of_process_identity() {
     let used = b.used();
     assert_eq!(tasks.suspend_new(leader, pair, 3), Err(Error::Busy));
     assert_eq!(used, b.used());
-    let other = tasks.admit(&b, &q, 4).unwrap();
+    let other = tasks.admit(&peers, &q, 4).unwrap();
     assert_eq!(tasks.start(other, worker), Err(Error::Denied));
     assert_eq!(tasks.start(leader, worker), Ok(()));
     assert_eq!(tasks.start(leader, worker), Err(Error::Busy));
@@ -110,7 +111,7 @@ fn user_g9_thread_slots_are_independent_of_process_identity() {
     tasks.finish(1, Switch::Exit).unwrap();
     assert!(!tasks.last(leader).unwrap());
     tasks.reap(leader).unwrap();
-    let replacement = tasks.admit(&b, &q, 5).unwrap();
+    let replacement = tasks.admit(&peers, &q, 5).unwrap();
     assert_ne!(tasks.context(replacement).unwrap().0.owner(), owner);
     assert_eq!(tasks.context(worker).unwrap().0.owner(), owner);
     assert_eq!(tasks.start(leader, worker), Err(Error::Stale));
@@ -123,4 +124,135 @@ fn user_g9_thread_slots_are_independent_of_process_identity() {
     tasks.reap(worker).unwrap();
     drop(tasks);
     assert_eq!(b.used(), Cost::default());
+}
+
+#[test]
+fn user_g9_one_budget_cannot_consume_the_global_queue() {
+    use quartz_abi::task::ThreadLayout;
+    let greedy = bank(64, 128, 64);
+    let independent = bank(2, 8, 1);
+    let quota = CpuQuota::new(100, 100).unwrap();
+    let mut tasks = Registry::<(), 8>::default();
+    let leader = tasks.admit(&greedy, &quota, ()).unwrap();
+    for index in 1..=3 {
+        tasks
+            .suspend_new(leader, ThreadLayout::worker(index).unwrap(), ())
+            .unwrap();
+    }
+    let full = greedy.used();
+    assert_eq!(
+        tasks.suspend_new(leader, ThreadLayout::worker(4).unwrap(), ()),
+        Err(Error::Quota)
+    );
+    assert_eq!(tasks.admit(&greedy, &quota, ()), Err(Error::Quota));
+    assert_eq!(greedy.used(), full);
+    tasks.admit(&independent, &quota, ()).unwrap();
+}
+
+#[test]
+fn user_g9_fault_stops_started_and_pending_siblings_only() {
+    use quartz_abi::task::ThreadLayout;
+    let b = bank(16, 32, 8);
+    let peer = bank(2, 8, 1);
+    let q = CpuQuota::new(100, 100).unwrap();
+    let mut tasks = Registry::<u64, 8>::default();
+    let leader = tasks.admit(&b, &q, 1).unwrap();
+    let worker = tasks
+        .suspend_new(leader, ThreadLayout::worker(1).unwrap(), 2)
+        .unwrap();
+    tasks.start(leader, worker).unwrap();
+    let pending = tasks
+        .suspend_new(leader, ThreadLayout::worker(2).unwrap(), 3)
+        .unwrap();
+    let independent = tasks.admit(&peer, &q, 4).unwrap();
+    assert_eq!(tasks.pick(0).unwrap().unwrap().thread, leader);
+    tasks.finish(1, Switch::Yield).unwrap();
+    assert_eq!(tasks.pick(1).unwrap().unwrap().thread, worker);
+    tasks.finish(2, Switch::Exit).unwrap();
+    tasks.fault_group(worker).unwrap();
+    assert!(tasks.last(worker).unwrap());
+    for id in [leader, pending] {
+        assert!(matches!(tasks.context(id), Err(Error::Stale)))
+    }
+    tasks.reap(worker).unwrap();
+    assert_eq!(b.used(), Cost::default());
+    assert_eq!(tasks.pick(2).unwrap().unwrap().thread, independent);
+}
+
+#[test]
+fn user_g10_blocked_parent_survives_refill_and_rejects_stale_wake() {
+    let b = bank(12, 20, 3);
+    let root = CpuQuota::new(10, 10).unwrap();
+    let a = root.child(4, 10).unwrap();
+    let q = root.child(3, 10).unwrap();
+    let mut tasks = Registry::<u64, 8>::default();
+    let parent = tasks.admit(&b, &a, 7).unwrap();
+    assert_eq!(tasks.pick(0).unwrap().unwrap().thread, parent);
+    tasks.finish(1, Switch::Yield).unwrap();
+    tasks.park(parent).unwrap();
+    let child = tasks.admit(&b, &q, 9).unwrap();
+    assert_eq!(tasks.pick(1).unwrap().unwrap().thread, child);
+    tasks.finish(4, Switch::Yield).unwrap();
+    assert!(tasks.pick(4).unwrap().is_none());
+    assert_eq!(tasks.pick(10).unwrap().unwrap().thread, child);
+    tasks.finish(11, Switch::Exit).unwrap();
+    tasks.reap(child).unwrap();
+    tasks.wake(parent).unwrap();
+    assert_eq!(tasks.wake(parent), Err(Error::Busy));
+    assert_eq!(tasks.pick(11).unwrap().unwrap().thread, parent);
+    tasks.finish(12, Switch::Exit).unwrap();
+    tasks.reap(parent).unwrap();
+    let replacement = tasks.admit(&b, &a, 8).unwrap();
+    tasks.park(replacement).unwrap();
+    assert_eq!(tasks.wake(parent), Err(Error::Stale));
+    assert!(tasks.pick(13).unwrap().is_none());
+    drop(tasks);
+    assert_eq!(b.used(), Cost::default());
+}
+
+#[test]
+fn user_g10_block_stop_fault_in_one_registry() {
+    let banks = [bank(8, 16, 3), bank(8, 16, 3), bank(8, 16, 3)];
+    let root = CpuQuota::new(90, 100).unwrap();
+    let quotas = banks.each_ref().map(|_| root.child(30, 100).unwrap());
+    let mut tasks = Registry::<[u64; 4], 8>::default();
+    let [survivor, stop, fault] = [0, 1, 2].map(|i| {
+        tasks
+            .admit(&banks[i], &quotas[i], [i as u64 + 1; 4])
+            .unwrap()
+    });
+    let worker = tasks
+        .suspend_new(
+            fault,
+            quartz_abi::task::ThreadLayout::worker(1).unwrap(),
+            [4; 4],
+        )
+        .unwrap();
+    tasks.start(fault, worker).unwrap();
+    assert_eq!(tasks.pick(0).unwrap().unwrap().thread, survivor);
+    tasks.context(survivor).unwrap().1[2] = 77;
+    tasks.finish(2, Switch::Block).unwrap();
+    tasks.stop_group(stop).unwrap();
+    tasks.reap(stop).unwrap();
+    tasks.service(survivor, 3).unwrap();
+    assert_eq!(tasks.pick(3).unwrap().unwrap().thread, fault);
+    tasks.finish(5, Switch::Exit).unwrap();
+    tasks.fault_group(fault).unwrap();
+    tasks.service(fault, 7).unwrap();
+    tasks.reap(fault).unwrap();
+    assert!(tasks.pick(7).unwrap().is_none());
+    for stale in [stop, fault, worker] {
+        assert_eq!(tasks.wake(stale), Err(Error::Stale));
+        assert!(matches!(tasks.context(stale), Err(Error::Stale)));
+    }
+    assert_eq!(banks[1].used(), Cost::default());
+    assert_eq!(banks[2].used(), Cost::default());
+    assert_eq!(quotas[2].slice(7).unwrap(), 26);
+    assert_eq!(root.slice(7).unwrap(), 83);
+    tasks.wake(survivor).unwrap();
+    assert_eq!(tasks.pick(7).unwrap().unwrap().thread, survivor);
+    assert_eq!(*tasks.context(survivor).unwrap().1, [1, 1, 77, 1]);
+    tasks.finish(8, Switch::Exit).unwrap();
+    tasks.reap(survivor).unwrap();
+    assert_eq!(banks[0].used(), Cost::default());
 }

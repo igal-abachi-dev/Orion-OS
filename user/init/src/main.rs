@@ -4,7 +4,7 @@
 use orion_rt::{Thread, abort};
 orion_rt::entry!(main);
 const NAME: [u8; 5] = *b"init\0";
-fn main(mut thread: Thread, scenario: u64) -> ! {
+fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
     let label = thread
         .heap
         .allocate(core::alloc::Layout::new::<[u8; 5]>())
@@ -25,6 +25,16 @@ fn main(mut thread: Thread, scenario: u64) -> ! {
     }
     #[cfg(feature = "lab")]
     {
+        if matches!(scenario, 0x60..=0x65) {
+            workers::run(thread, scenario)
+        }
+        if scenario == 0x70 {
+            if thread.boot.count != 0 {
+                abort()
+            }
+            workers::progress();
+            orion_rt::calls::exit(0)
+        }
         if scenario >= 0x50 {
             use orion_rt::calls;
             if !thread.archive().is_empty() || thread.boot.ipc_page != 0 {
@@ -64,3 +74,6 @@ fn main(mut thread: Thread, scenario: u64) -> ! {
 }
 #[cfg(feature = "lab")]
 mod manager;
+
+#[cfg(feature = "lab")]
+mod workers;

@@ -6,7 +6,7 @@ use orion_rt::{Thread, abort, calls};
 use quartz_abi::Error;
 orion_rt::entry!(child);
 const NAME: [u8; 6] = *b"child\0";
-fn child(mut thread: Thread, _mode: u64) -> ! {
+fn child(mut thread: Thread<'_>, _mode: u64) -> ! {
     let name = thread
         .heap
         .allocate(core::alloc::Layout::new::<[u8; 6]>())
@@ -32,7 +32,15 @@ fn child(mut thread: Thread, _mode: u64) -> ! {
             abort()
         }
         #[cfg(feature = "lab")]
-        orion_rt::fault_probe(_mode);
+        if _mode == 10 {
+            for _ in 0..256 {
+                if calls::yield_now() != Ok(0) {
+                    abort()
+                }
+            }
+        } else {
+            orion_rt::fault_probe(_mode);
+        }
     }
     calls::exit(42)
 }

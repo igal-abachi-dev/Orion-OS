@@ -265,6 +265,9 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         self.ticket = ticket;
         Ok(())
     }
+    pub(crate) fn running(&self) -> bool {
+        self.running.is_some()
+    }
     pub fn stop(&mut self, id: usize) -> Result<()> {
         let w = self.get_mut(id)?;
         if matches!(w.phase, Phase::Running(_)) {

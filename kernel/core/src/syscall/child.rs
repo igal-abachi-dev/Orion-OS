@@ -33,6 +33,8 @@ pub struct Start {
 pub const TOP: u64 = 0x6000_0000;
 
 pub struct Child<'a, H: Platform, E> {
+    pub(super) parent: Space,
+    target: Space,
     manifest: Option<[u64; 21]>,
     process: Option<ObjectId>,
     bound: Option<&'a Budget<'a>>,
@@ -51,6 +53,8 @@ pub struct Child<'a, H: Platform, E> {
 impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
     pub fn new(evidence: E) -> Self {
         Self {
+            parent: LAB,
+            target: CHILD,
             manifest: None,
             process: None,
             bound: None,
@@ -65,6 +69,14 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
             life: Lifecycle::default(),
             evidence,
             _platform: core::marker::PhantomData,
+        }
+    }
+    /// Bind the two private registry roots before publishing any authority.
+    pub fn in_registry(evidence: E) -> Self {
+        Self {
+            parent: Space(3),
+            target: Space(4),
+            ..Self::new(evidence)
         }
     }
     /// Constrain the boot manager to the exact sealed layout, including
@@ -89,7 +101,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         Ok(report)
     }
     fn stop(&mut self, caps: &mut Caps<'a, H>, rights: Rights) -> Checked<()> {
-        if !caps.store_mut().vm.platform().active(LAB) {
+        if !caps.store_mut().vm.platform().active(self.parent) {
             return Err(Error::Busy);
         }
         let reply = self.life.pending();
@@ -104,7 +116,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         // All terminal transitions preflight the parent root. Discard an
         // unconsumed dispatch frame before returning its resources.
         self.start = None;
-        caps.store_mut().vm.retire_space(CHILD);
+        caps.store_mut().vm.retire_space(self.target);
         caps.collect_lineage();
         if let Some(grant) = self.grant.take() {
             caps.close(1, grant).expect("exclusive bootstrap grant");
@@ -161,7 +173,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         if Some(target) != self.process {
             return Err(Error::Stale);
         }
-        if !caps.store_mut().vm.platform().active(LAB) {
+        if !caps.store_mut().vm.platform().active(self.parent) {
             return Err(Error::Busy);
         }
         self.life.reply(id, reply.rights)?;
@@ -201,7 +213,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
                 let bytes = &mut buf[..args[2] as usize];
                 caps.store_mut()
                     .vm
-                    .copy(b, LAB, args[1], Buffer::FromUser(bytes))?;
+                    .copy(b, self.parent, args[1], Buffer::FromUser(bytes))?;
                 let image = quartz_abi::launch::Image::decode(bytes).inspect_err(|&e| {
                     if e == Error::Denied {
                         self.evidence.event(Event::Denied)
@@ -216,7 +228,8 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
                     self.evidence.event(Event::Denied);
                     return Err(Error::Denied);
                 }
-                self.grant = Construction::begin(caps)?.load(b, proc, &image)?;
+                self.grant =
+                    Construction::begin(caps, self.parent, self.target)?.load(b, proc, &image)?;
                 self.entry = image.entry;
                 Ok(0)
             }
@@ -290,7 +303,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
                     if !caps
                         .store_mut()
                         .vm
-                        .lookup(CHILD, pc)
+                        .lookup(self.target, pc)
                         .is_some_and(|m| m.user && m.access == Access::ReadExecute)
                     {
                         return Err(Error::Denied);
@@ -343,7 +356,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         result: Checked<Death>,
     ) -> Checked<()> {
         rights.require(Rights::MANAGE)?;
-        if !self.life.running() || !caps.store_mut().vm.platform().active(LAB) {
+        if !self.life.running() || !caps.store_mut().vm.platform().active(self.parent) {
             return Err(Error::Busy);
         }
         self.start = None;

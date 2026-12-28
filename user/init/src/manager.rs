@@ -2,10 +2,20 @@
 use orion_elf::package;
 use orion_rt::calls;
 use quartz_abi::{Error, Rights};
-pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), orion_rt::CallError> {
+pub(super) fn run(
+    thread: &mut orion_rt::Thread<'_>,
+    scenario: u64,
+) -> Result<(), orion_rt::CallError> {
     let archive = thread.archive();
     let authority = thread.boot.handles[thread.boot.count as usize - 1];
     let budget = thread.boot.handles[0];
+    let extended = scenario == 5;
+    let scenario = if extended {
+        super::workers::progress();
+        3
+    } else {
+        scenario
+    };
     if scenario == 4 {
         return synthetic(
             authority,
@@ -67,7 +77,12 @@ pub(super) fn run(thread: &mut orion_rt::Thread, scenario: u64) -> Result<(), or
             }
         }
         calls::load_process(p, &words)?;
-        let t = calls::thread(p, image.entry, mode, supervision)?;
+        let t = calls::thread(
+            p,
+            image.entry,
+            if extended && index == 0 { 10 } else { mode },
+            supervision,
+        )?;
         if calls::wait(p) != Err(Error::Busy.into()) {
             return Err(Error::Invalid.into());
         }

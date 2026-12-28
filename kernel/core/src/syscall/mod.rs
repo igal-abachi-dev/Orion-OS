@@ -150,6 +150,7 @@ pub fn load_into<'a, H: Platform>(
 pub fn boot_segment<'a, H: Platform>(
     caps: &mut Caps<'a, H>,
     b: &'a Budget<'a>,
+    space: Space,
     data: &[u8],
     bytes: u64,
     execute: bool,
@@ -161,7 +162,7 @@ pub fn boot_segment<'a, H: Platform>(
     let id = vm.create(b, Rights::MANAGE, bytes)?;
     let result = (|| {
         let g = MapGrant::new(
-            LAB,
+            space,
             Rights::MAP,
             id,
             Rights::READ | Rights::WRITE | Rights::MAP,
@@ -171,7 +172,7 @@ pub fn boot_segment<'a, H: Platform>(
             .chunks(PAGE as usize)
             .enumerate()
             .try_for_each(|(i, chunk)| {
-                vm.copy(b, LAB, SCRATCH + i as u64 * PAGE, Buffer::ToUser(chunk))
+                vm.copy(b, space, SCRATCH + i as u64 * PAGE, Buffer::ToUser(chunk))
             });
         vm.unmap(g, SCRATCH, bytes)?;
         copy?;

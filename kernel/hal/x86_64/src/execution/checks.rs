@@ -73,7 +73,12 @@ impl syscall::Observer<&mut User<'_>> for Evidence {
             && caps
                 .store_mut()
                 .vm
-                .copy(b, LAB, TLS + PAGE, Buffer::ToUser(&[0; 32]))
+                .copy(
+                    b,
+                    quartz_core::hal::Space(3),
+                    TLS + PAGE,
+                    Buffer::ToUser(&[0; 32]),
+                )
                 .is_err()
         {
             self.failed = true;
@@ -105,7 +110,7 @@ impl Evidence {
         }
         let h = caps.store_mut().vm.platform();
         // All lower-half children of the reusable PML4 must have been detached.
-        if !h.child_empty() {
+        if !h.empty_root(quartz_core::hal::Space(4)) {
             return Err(Error::Busy);
         }
         let [reason, address, error, token] = life.wait(Rights::WAIT)?;
@@ -115,7 +120,7 @@ impl Evidence {
         if reason != STOPPED && self.denials != 3 {
             return Err(Error::Denied);
         }
-        let guard = [FAULT + 14, TOP - STACK_BYTES - 1, 4];
+        let guard = [FAULT + 14, syscall::TOP - STACK_BYTES - 1, 4];
         let expected = match self.complete {
             0 | 12 => [42, 0, 0],
             1 => [STOPPED, 0, 0],
@@ -144,9 +149,12 @@ impl Evidence {
             };
             serial::line(format_args!("[QZ:DEATH] child={child} {label}"));
             let mut bytes = [0u8; 32];
-            caps.store_mut()
-                .vm
-                .copy(b, LAB, TLS + PAGE, Buffer::FromUser(&mut bytes))?;
+            caps.store_mut().vm.copy(
+                b,
+                quartz_core::hal::Space(3),
+                TLS + PAGE,
+                Buffer::FromUser(&mut bytes),
+            )?;
             let words = core::array::from_fn(|i| {
                 u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().expect("heartbeat word"))
             });

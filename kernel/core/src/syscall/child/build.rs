@@ -15,16 +15,20 @@ pub(super) fn publish<'a, H: Platform>(
 }
 
 pub(super) struct Construction<'c, 'a, H: Platform> {
+    parent: Space,
+    target: Space,
     caps: &'c mut Caps<'a, H>,
     grant: Option<CapId>,
     switched: bool,
 }
 impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
-    pub(super) fn begin(caps: &'c mut Caps<'a, H>) -> Checked<Self> {
-        if !caps.empty(1) || !caps.store_mut().vm.platform().active(LAB) {
+    pub(super) fn begin(caps: &'c mut Caps<'a, H>, parent: Space, target: Space) -> Checked<Self> {
+        if !caps.empty(1) || !caps.store_mut().vm.platform().active(parent) {
             return Err(Error::Busy);
         }
         Ok(Self {
+            parent,
+            target,
             caps,
             grant: None,
             switched: false,
@@ -96,16 +100,16 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         }
         self.switched = true;
         let vm = &mut self.caps.store_mut().vm;
-        vm.platform().switch(CHILD)?;
+        vm.platform().switch(self.target)?;
         for (row, (cap, access)) in image.segments().iter().zip(maps.into_iter().flatten()) {
-            let g = MapGrant::new(CHILD, Rights::MAP, cap.object, cap.rights)?;
+            let g = MapGrant::new(self.target, Rights::MAP, cap.object, cap.rights)?;
             if row.mode == quartz_abi::launch::PRIVATE_DATA {
                 // Read the immutable template through a temporary child
                 // mapping. No other thread can enter this suspended root.
                 vm.map(g, SCRATCH, row.offset, row.bytes, Access::Read)?;
                 let fresh = vm.create(b, Rights::MANAGE, row.bytes)?;
                 let writable = MapGrant::new(
-                    CHILD,
+                    self.target,
                     Rights::MAP,
                     fresh,
                     Rights::MAP | Rights::READ | Rights::WRITE,
@@ -122,8 +126,18 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
                 result?;
                 let mut page = [0; PAGE as usize];
                 for i in 0..row.bytes / PAGE {
-                    vm.copy(b, CHILD, SCRATCH + i * PAGE, Buffer::FromUser(&mut page))?;
-                    vm.copy(b, CHILD, row.address + i * PAGE, Buffer::ToUser(&page))?;
+                    vm.copy(
+                        b,
+                        self.target,
+                        SCRATCH + i * PAGE,
+                        Buffer::FromUser(&mut page),
+                    )?;
+                    vm.copy(
+                        b,
+                        self.target,
+                        row.address + i * PAGE,
+                        Buffer::ToUser(&page),
+                    )?;
                 }
                 vm.unmap(g, SCRATCH, row.bytes)?;
                 continue;
@@ -137,7 +151,7 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
                 Some([proc, cap]),
             )?;
         }
-        load_into(vm, b, CHILD, TLS + PAGE, PAGE, &[], Access::ReadWrite)?;
+        load_into(vm, b, self.target, TLS + PAGE, PAGE, &[], Access::ReadWrite)?;
         self.runtime(b, &quartz_abi::launch::startup(self.grant))?;
         #[cfg(feature = "lab")]
         {
@@ -145,7 +159,7 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
             self.caps
                 .store_mut()
                 .vm
-                .copy(b, CHILD, BOOT, Buffer::FromUser(&mut page))?;
+                .copy(b, self.target, BOOT, Buffer::FromUser(&mut page))?;
             if quartz_abi::launch::decode_startup(&page)? != self.grant {
                 return Err(Error::Invalid);
             }
@@ -159,17 +173,17 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         load_into(
             vm,
             b,
-            CHILD,
+            self.target,
             TOP - STACK_BYTES,
             STACK_BYTES,
             &[],
             Access::ReadWrite,
         )?;
-        load_into(vm, b, CHILD, TLS, PAGE, &[], Access::ReadWrite)?;
-        load_into(vm, b, CHILD, BOOT, PAGE, startup, Access::Read)?;
+        load_into(vm, b, self.target, TLS, PAGE, &[], Access::ReadWrite)?;
+        load_into(vm, b, self.target, BOOT, PAGE, startup, Access::Read)?;
         if [STACK - PAGE, ARCHIVE, TOP - STACK_BYTES - PAGE, TOP]
             .into_iter()
-            .any(|a| !vm.platform().unmapped(CHILD, a))
+            .any(|a| !vm.platform().unmapped(self.target, a))
         {
             return Err(Error::Denied);
         }
@@ -181,7 +195,7 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
                 .store_mut()
                 .vm
                 .platform()
-                .switch(LAB)
+                .switch(self.parent)
                 .expect("restore parent root");
             self.switched = false;
         }
@@ -191,7 +205,7 @@ impl<H: Platform> Drop for Construction<'_, '_, H> {
     fn drop(&mut self) {
         if self.switched {
             self.restore();
-            self.caps.store_mut().vm.retire_space(CHILD);
+            self.caps.store_mut().vm.retire_space(self.target);
             self.caps.collect_lineage();
         }
         if let Some(id) = self.grant.take() {

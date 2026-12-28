@@ -94,7 +94,7 @@ impl Calls {
                 }),
                 Op::ThreadYield => crate::sched::yield_request(args).map(|()| 0),
                 Op::CapClose => task.close(caps, b, args[0]),
-                _ => self.execute(caps, b, (0, LAB), tag, args),
+                _ => self.execute(caps, b, (0, task.parent), tag, args),
             })
         });
         #[cfg(feature = "lab")]

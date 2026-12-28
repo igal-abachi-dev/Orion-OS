@@ -17,7 +17,8 @@ isolated snapshots and publish them only after approval.
 | UEFI boot | Limine handoff, console, traps and local timer on QEMU | The bare build enables paging and runs a restricted init with zero startup handles on qualified CPUs. Init exits and the BSP halts. |
 | Memory | Private address spaces, stack guards, fault-aware copies, budgets and per-frame W^X | Bounded metadata arena, eager mappings and eight private root slots in the BSP dispatcher |
 | Capabilities | Local generation-checked handles, attenuation, badges and synchronous revocation of descendant mappings | No general IPC handle transfer yet |
-| Processes | Two independently scheduled Ring 3 processes run in the G5 lab. One faults and the other continues. Init also exercises supervised child teardown | ProcCreateEmpty and ProcLoad support one supervised child at a time and park its parent during execution |
+| Processes | One scheduler runs bare init and the lab. G10 exercises three processes, two threads sharing a root and a separate 13-child isolation run | ProcCreateEmpty and ProcLoad support one supervised child at a time and park its parent during execution |
+| Threads | G9 runs two preempted threads in a shared process with guarded stacks, TLS and register checks | Worker creation requires an explicit local grant. Siblings share memory and handles. |
 | Scheduling | Independent QEMU probes exercise x87/SSE/AVX context switching and timer preemption, round robin, yield, blocking and CPU quotas | One CPU, no production service scheduler or real-time guarantee |
 | Verification | Safe host tests, failure injection, local guest builds and QEMU boot checks | No physical hardware qualification or AArch64 kernel |
 

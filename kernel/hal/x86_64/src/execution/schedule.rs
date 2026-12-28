@@ -51,38 +51,6 @@ pub(super) fn yielded(f: &mut ring::Frame) -> bool {
     reply(f, status, [0; 4]);
     true
 }
-/// The legacy ThreadStart contract parks the caller until completion.
-/// Its sole runnable peer still observes refill and preemption boundaries.
-#[cfg(feature = "lab")]
-pub(super) fn run_single(
-    queue: &mut Scheduler<'_, 2>,
-    id: usize,
-    vm: &Memory<'_, '_>,
-    space: Space,
-    f: &mut ring::Frame,
-    state: &mut xstate::State<'_>,
-) -> Checked<u64> {
-    loop {
-        let slice = pick(queue)?;
-        if slice.id != id {
-            return Err(Error::Invalid);
-        }
-        let result = run(vm, space, f, state, slice.ns);
-        let timer_irq = result.is_ok() && f.vector == 48;
-        queue.finish(
-            timer::now(),
-            if timer_irq {
-                Switch::Expired
-            } else {
-                Switch::Yield
-            },
-        )?;
-        if !timer_irq {
-            return result.map(|(addr, _)| addr);
-        }
-    }
-}
-
 #[cfg(feature = "lab")]
 pub(super) fn prove<'a>(
     user: &'a mut User<'_>,

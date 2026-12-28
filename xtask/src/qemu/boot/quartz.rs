@@ -104,6 +104,7 @@ fn exact_trace(data: &str, e: &Expectation, build: &str) -> bool {
             || marker.starts_with("[QZ:PROCESSES]")
             || marker.starts_with("[QZ:PROCLOAD]")
             || marker.starts_with("[QZ:THREADS]")
+            || marker.starts_with("[QZ:GROUP]")
             || marker == "[QZ:INIT] restricted exit=0"
             || marker == "[QZ:HALT] unqualified CPU"
             || marker == "[QZ:USER]";
@@ -294,7 +295,10 @@ fn check(
     let negative = matches!(variant, 29 | 30)
         || variant != 0
             && !case.starts_with("IPC-")
-            && !matches!(case, "USER-G3" | "USER-G5" | "USER-G8" | "USER-G9")
+            && !matches!(
+                case,
+                "USER-G3" | "USER-G5" | "USER-G8" | "USER-G9" | "USER-G10"
+            )
             && variant != 18
             && !bare
             && !matches!(case, "USER-E6" | "USER-F10" | "USER-E1" | "USER-E4");
@@ -372,7 +376,8 @@ fn check(
             "USER-C3" | "USER-E4" => 7,
             "USER-C4" => 8,
             "USER-F4" | "USER-F3" | "USER-D2" | "USER-D3" | "USER-D4" | "USER-D6" | "USER-E6"
-            | "USER-E1" | "USER-F10" | "USER-E7" | "USER-C5" | "USER-E8" | "USER-G8" => 9,
+            | "USER-E1" | "USER-F10" | "USER-E7" | "USER-C5" | "USER-E8" | "USER-G8"
+            | "USER-G10" => 9,
             _ => return Err("unknown isolation stage".into()),
         };
         elf[off + 70] = stage;
@@ -460,6 +465,10 @@ fn check(
         }
         if stage >= 9 {
             add_child_markers(&mut e);
+            if case == "USER-G10" {
+                e.markers
+                    .push("[QZ:GROUP] processes=3 workers=2 yields=256 each reclaimed".into());
+            }
             e.markers
                 .push("[QZ:DISPATCH] parked=12 resumed=12 child-traps=36".into());
         }
@@ -816,6 +825,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "USER-G5" => &[31],
         "USER-G8" => &[32],
         "USER-G9" => &[33],
+        "USER-G10" => &[34],
         "USER-E7" => &[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],

@@ -77,7 +77,43 @@ fn populate<'a>(
     Ok(())
 }
 
+#[derive(Copy, Clone, PartialEq)]
+pub(super) enum Profile {
+    Init,
+    #[cfg(feature = "lab")]
+    Pairs,
+    #[cfg(feature = "lab")]
+    Workers,
+    #[cfg(feature = "lab")]
+    Group,
+}
 pub(super) fn start(setup: &mut Setup, pool: &Pool<'static>, archive: &[u8]) -> Checked<()> {
+    #[cfg(feature = "lab")]
+    let profile = match handoff::fault() {
+        33 => Profile::Workers,
+        34 => Profile::Group,
+        _ => Profile::Pairs,
+    };
+    #[cfg(not(feature = "lab"))]
+    let profile = Profile::Init;
+    group(setup, pool, archive, profile, INIT_SLOTS, None)
+}
+struct Launch<'b> {
+    image: orion_elf::Plan<'b>,
+    profile: Profile,
+    #[cfg(feature = "lab")]
+    archive: &'b [u8],
+    #[cfg(feature = "lab")]
+    corrupt: Option<usize>,
+}
+pub(super) fn group(
+    setup: &mut Setup,
+    pool: &Pool<'static>,
+    archive: &[u8],
+    profile: Profile,
+    slots: u64,
+    _corrupt: Option<usize>,
+) -> Checked<()> {
     let baseline = pool.remaining();
     let files = quartz_boot::archive::Archive::parse(archive).map_err(|_| Error::Invalid)?;
     let image = orion_elf::plan(
@@ -86,20 +122,30 @@ pub(super) fn start(setup: &mut Setup, pool: &Pool<'static>, archive: &[u8]) -> 
     )?;
     let supervisor = boot_budget(INIT_SLOTS).map_err(|_| Error::Quota)?;
     let parent = CpuQuota::new(20_000_000, 20_000_000)?;
-    let banks = [
-        boot_budget(INIT_SLOTS).map_err(|_| Error::Quota)?,
+
+    let launch = Launch {
+        image,
+        profile,
         #[cfg(feature = "lab")]
-        boot_budget(INIT_SLOTS).map_err(|_| Error::Quota)?,
-    ];
+        archive,
+        #[cfg(feature = "lab")]
+        corrupt: _corrupt,
+    };
+    let bank = |n| boot_budget(n).map_err(|_| Error::Quota);
+    let banks = [bank(slots)?, bank(INIT_SLOTS)?, bank(INIT_SLOTS)?];
     let quotas = [
         parent.child(10_000_000, 20_000_000)?,
-        #[cfg(feature = "lab")]
-        parent.child(10_000_000, 20_000_000)?,
+        parent.child(5_000_000, 20_000_000)?,
+        parent.child(5_000_000, 20_000_000)?,
     ];
     let result = {
         let mut user = setup.bind(pool, &supervisor)?;
-        let result = launch_group(&mut user, pool, &supervisor, &banks, &quotas, &image);
+        let result = launch_group(&mut user, pool, &supervisor, &banks, &quotas, &launch);
         user.cleanup()?;
+        #[cfg(feature = "lab")]
+        if user.has_init_leaf() {
+            return Err(Error::Busy);
+        }
         result
     };
     if pool.remaining() != baseline
@@ -117,11 +163,18 @@ fn launch_group<'a>(
     supervisor: &Budget<'_>,
     banks: &'a [Budget<'a>],
     quotas: &'a [CpuQuota<'a>],
-    image: &orion_elf::Plan<'_>,
+
+    launch: &Launch<'_>,
 ) -> Checked<()> {
-    if banks.is_empty() || banks.len() > 8 || banks.len() != quotas.len() {
-        return Err(Error::Invalid);
-    }
+    let image = &launch.image;
+    let profile = launch.profile;
+    let count = match profile {
+        #[cfg(feature = "lab")]
+        Profile::Pairs => 2,
+        #[cfg(feature = "lab")]
+        Profile::Group => 3,
+        _ => 1,
+    };
     #[cfg(feature = "lab")]
     let build = serial::build_id().ok_or(Error::Invalid)?;
     #[cfg(not(feature = "lab"))]
@@ -129,7 +182,7 @@ fn launch_group<'a>(
     let mut trace = Trace::new(build, 0);
     let mut tasks = Tasks::default();
     let mut ids = [None; 8];
-    for ((b, q), slot) in banks.iter().zip(quotas).zip(&mut ids) {
+    for ((b, q), slot) in banks[..count].iter().zip(quotas).zip(&mut ids) {
         let context = Context {
             frame: ring::Frame::new(image.entry, STACK, BOOT, TLS),
             state: xstate::State::new(b, user.cpu()?)?,
@@ -141,23 +194,75 @@ fn launch_group<'a>(
         user.attach(caller.space(), b)?;
         *slot = Some(id);
     }
+
+    if profile == Profile::Init {
+        user.attach(quartz_core::hal::Space(4), &banks[0])?;
+    }
+    let mut managed = Managed::in_registry(Default::default());
     let mut caps = Caps::with_directory(Inventory::new(Memory::new(pool, user)), supervisor, 1)?;
     #[cfg(feature = "lab")]
     let mut probe = Probe::default();
+
     for id in ids.into_iter().flatten() {
-        let (caller, _context) = tasks.context(id)?;
-        #[cfg(feature = "lab")]
-        let boot = probe.bootstrap(&mut caps, caller, &mut _context.frame)?;
         #[cfg(not(feature = "lab"))]
-        let boot = {
-            if caller.budget().used().slots != 0 {
-                return Err(Error::Denied);
+        let boot = Bootstrap::new();
+        #[cfg(feature = "lab")]
+        let mut boot = Bootstrap::new();
+        #[cfg(feature = "lab")]
+        match profile {
+            Profile::Init => {
+                let (caller, context) = tasks.context(id)?;
+                boot = bootstrap(
+                    &mut caps,
+                    caller.budget(),
+                    launch.archive,
+                    &mut managed,
+                    &mut context.frame,
+                )?;
             }
-            Bootstrap::new()
-        };
-        populate(&mut caps.store_mut().vm, caller, image, &boot)?;
+            Profile::Pairs => {
+                let (caller, context) = tasks.context(id)?;
+                boot = probe.bootstrap(&mut caps, caller, &mut context.frame)?;
+            }
+            Profile::Group if tasks.caller(id)?.owner() != 0 => {
+                tasks.context(id)?.1.frame.rdx = 0x70;
+            }
+            Profile::Group | Profile::Workers => {
+                boot.handles[0] = tasks.grant_workers(id, &mut caps, image.entry)?.raw();
+                boot.count = 1;
+                tasks.context(id)?.1.frame.rdx = if profile == Profile::Group {
+                    0x64
+                } else {
+                    0x60
+                };
+            }
+        }
+        let caller = tasks.caller(id)?;
+        #[cfg(not(feature = "lab"))]
+        if caller.budget().used().slots != 0 {
+            return Err(Error::Denied);
+        }
+        let vm = &mut caps.store_mut().vm;
+        populate(vm, caller, image, &boot)?;
+        #[cfg(feature = "lab")]
+        if boot.archive_size != 0 {
+            load_into(
+                vm,
+                caller.budget(),
+                caller.space(),
+                ARCHIVE,
+                boot.archive_size.next_multiple_of(PAGE),
+                launch.archive,
+                Access::Read,
+            )?;
+        }
     }
-    let mut live = banks.len();
+    #[cfg(feature = "lab")]
+    if profile == Profile::Init && handoff::stage() < 5 {
+        return Ok(());
+    }
+    let mut live = count;
+    let mut pending = None;
     while live != 0 {
         let now = timer::now();
         let Some(dispatch) = tasks.pick(now)? else {
@@ -186,56 +291,258 @@ fn launch_group<'a>(
             Switch::Yield
         };
         tasks.finish(timer::now(), why)?;
-        let (caller, context) = tasks.context(id)?;
+
+        if irq {
+            #[cfg(feature = "lab")]
+            if matches!(profile, Profile::Workers | Profile::Group)
+                && tasks.caller(id)?.owner() == 0
+            {
+                probe.irq[usize::from(tasks.layout(id)?.is_some())] += 1;
+            }
+            tasks.service(id, timer::now())?;
+            continue;
+        }
+        if let Some((parent, child, rights)) = pending {
+            if child == id {
+                let (_, context) = tasks.context(id)?;
+                let frame = &mut context.frame;
+                #[cfg(feature = "lab")]
+                if syscall && frame.rax == Syscall::ThreadYield as u64 {
+                    probe.child_yields += 1;
+                } else {
+                    probe.traps += 1;
+                }
+                let outcome = if !syscall {
+                    result.and_then(|(address, _)| {
+                        if frame.cs & 3 != 3 {
+                            return Err(Error::Denied);
+                        }
+                        Ok(quartz_core::task::Death::Fault {
+                            vector: frame.vector.try_into().map_err(|_| Error::Invalid)?,
+                            address,
+                            error: frame.error,
+                        })
+                    })
+                } else if exit {
+                    managed.syscall(&caps, frame.rax, frame.args())
+                } else {
+                    let op = frame.rax;
+                    let status = if op == Syscall::ThreadYield as u64 {
+                        quartz_core::sched::yield_request(frame.args()).err()
+                    } else {
+                        managed.syscall(&caps, op, frame.args()).err()
+                    };
+                    if let Some(e) = status {
+                        trace.failure(context.subject, op, e, timer::trace_tick());
+                    }
+                    reply(frame, status.map_or(0, |e| e as u64), [0; 4]);
+                    tasks.service(id, timer::now())?;
+                    continue;
+                };
+                let (caller, context) = tasks.context(parent)?;
+                caps.store_mut().vm.platform().switch(caller.space())?;
+                if let Err(e) = managed.complete(&mut caps, caller.budget(), rights, outcome) {
+                    trace.failure(
+                        context.subject,
+                        Syscall::ThreadStart as u64,
+                        e,
+                        timer::trace_tick(),
+                    );
+                    reply(&mut context.frame, e as u64, [0; 4]);
+                }
+                tasks.service(id, timer::now())?;
+                tasks.reap(id)?;
+                tasks.wake(parent)?;
+                pending = None;
+                #[cfg(feature = "lab")]
+                {
+                    probe.resumed += 1;
+                }
+                continue;
+            }
+        }
+        let manager = profile == Profile::Init && tasks.caller(id)?.owner() == 0;
         #[cfg(feature = "lab")]
-        let payer = caller.budget();
-        let f = &mut context.frame;
+        let payer = tasks.caller(id)?.budget();
+        #[cfg(feature = "lab")]
+        if manager && !probe.handshake {
+            let (caller, context) = tasks.context(id)?;
+            probe.entry(&caps.store_mut().vm, caller, context, launch.corrupt)?;
+            tasks.service(id, timer::now())?;
+            continue;
+        }
+        let mut last = false;
         if dead {
             caps.store_mut().vm.platform().switch(LAB)?;
-            Calls::retire(&mut caps, caller)?;
+            last = if exit {
+                tasks.exiting(id, &mut caps)?
+            } else {
+                tasks.fault_group(id)?;
+                true
+            };
             #[cfg(feature = "lab")]
-            probe.death(caller.owner(), f, exit, result.is_ok())?;
+            let layout = tasks.layout(id)?;
+            let (caller, context) = tasks.context(id)?;
+
+            #[cfg(feature = "lab")]
+            if manager {
+                if !exit || context.frame.rdi != 0x33 {
+                    return Err(Error::Invalid);
+                }
+                if handoff::stage() >= 6 {
+                    context.calls.check(&caps.store_mut().vm)?;
+                }
+                if handoff::stage() >= 7 {
+                    managed.evidence.check()?;
+                }
+            }
+            if last {
+                Calls::retire(&mut caps, caller)?;
+            }
+            let f = &mut context.frame;
+            #[cfg(feature = "lab")]
+            match profile {
+                Profile::Workers | Profile::Group if caller.owner() == 0 => {
+                    probe.worker_death(layout, f, exit, result?.0, last)?
+                }
+                Profile::Pairs => probe.death(caller.owner(), f, exit, result.is_ok())?,
+                Profile::Group if !exit || f.rdi != 0 => return Err(Error::Invalid),
+                _ => {}
+            }
             #[cfg(not(feature = "lab"))]
             if !exit || f.rdi != 0 {
                 return Err(Error::Invalid);
             }
-        } else if syscall {
-            let op = f.rax;
-            let r = if op == Syscall::ThreadExit as u64 {
-                syscall::Reply {
+        } else {
+            let frame = &tasks.context(id)?.1.frame;
+            let op = frame.rax;
+            let args = frame.args();
+            let handled = if manager {
+                None
+            } else {
+                tasks.worker_call(id, &mut caps, op, args, |b, hw, pair| {
+                    let mut frame = ring::Frame::new(args[1], pair.stack(), BOOT, pair.tls());
+                    frame.rdx = args[2];
+                    Ok(Context {
+                        frame,
+                        state: xstate::State::worker(b, hw.cpu()?, pair)?,
+                        calls: Calls::default(),
+                        subject: trace.subject(),
+                    })
+                })
+            };
+            let (caller, context) = tasks.context(id)?;
+            let r = match handled {
+                Some(value) => syscall::Reply {
+                    status: value.err().map_or(0, |e| e as u64),
+                    words: [value.unwrap_or(0), 0, 0, 0],
+                },
+                None if op == Syscall::ThreadExit as u64 => syscall::Reply {
                     status: Error::Invalid as u64,
                     words: [0; 4],
+                },
+                None if manager => {
+                    context
+                        .calls
+                        .handle(&mut caps, caller.budget(), op, args, &mut managed)
                 }
-            } else {
-                context.calls.local(&mut caps, caller, op, f.args())
+                None => context.calls.local(&mut caps, caller, op, args),
             };
             if let Ok(error) = Error::try_from(r.status) {
                 trace.failure(context.subject, op, error, timer::trace_tick());
             }
+
             #[cfg(feature = "lab")]
-            probe.observe(caller.owner(), op, r.status)?;
-            reply(f, r.status, r.words);
+            let owner = caller.owner();
+            reply(&mut context.frame, r.status, r.words);
+            #[cfg(feature = "lab")]
+            if profile == Profile::Pairs {
+                probe.observe(owner, op, r.status)?;
+            }
+            #[cfg(feature = "lab")]
+            if op == Syscall::ThreadYield as u64 && r.status == 0 {
+                let slot = if tasks.layout(id)?.is_some() {
+                    3
+                } else {
+                    owner
+                };
+                probe.yields[slot] += 1;
+            }
+            if let Some(start) = managed.start.take() {
+                let b = tasks.caller(id)?.budget();
+                let admit = (|| {
+                    let mut frame = ring::Frame::new(start.entry, syscall::TOP, BOOT, TLS);
+                    frame.rdx = start.argument;
+                    let state = xstate::State::new(b, caps.store_mut().vm.platform().cpu()?)?;
+                    #[cfg(feature = "lab")]
+                    let state = {
+                        let mut child = state;
+                        child.trap_vectors();
+                        child
+                    };
+                    tasks.admit(
+                        b,
+                        &quotas[1],
+                        Context {
+                            frame,
+                            state,
+                            calls: Calls::default(),
+                            subject: trace.subject(),
+                        },
+                    )
+                })();
+                match admit {
+                    Ok(child) => {
+                        if tasks.caller(child)?.owner() != 1 {
+                            return Err(Error::Busy);
+                        }
+                        tasks.park(id)?;
+                        pending = Some((id, child, start.rights));
+                        #[cfg(feature = "lab")]
+                        {
+                            probe.parked += 1;
+                        }
+                    }
+                    Err(e) => {
+                        let status = managed
+                            .complete(&mut caps, b, start.rights, Err(e))
+                            .err()
+                            .unwrap_or(e);
+                        let context = tasks.context(id)?.1;
+                        trace.failure(context.subject, op, status, timer::trace_tick());
+                        reply(&mut context.frame, status as u64, [0; 4]);
+                    }
+                }
+            }
         }
         tasks.service(id, timer::now())?;
         if dead {
             tasks.reap(id)?;
-            #[cfg(feature = "lab")]
-            if payer.used() != Cost::default() {
-                return Err(Error::Busy);
+            if last {
+                #[cfg(feature = "lab")]
+                if !manager && payer.used() != Cost::default() {
+                    return Err(Error::Busy);
+                }
+                live -= 1;
             }
-            live -= 1;
         }
     }
+
     #[cfg(feature = "lab")]
-    if trace.count(Some(Syscall::CapClose), Error::Denied) != 1 {
-        return Err(Error::Invalid);
-    }
+    probe.check(profile, &trace, build)?;
     Ok(())
 }
-
 #[cfg(feature = "lab")]
 #[derive(Default)]
 struct Probe {
+    yields: [u64; 4],
+    child_yields: u64,
+    parked: u64,
+    resumed: u64,
+    traps: u64,
+    handshake: bool,
+    irq: [u64; 2],
+    retired: usize,
     foreign: u64,
     denied: bool,
     progress: [usize; 2],
@@ -244,6 +551,96 @@ struct Probe {
 }
 #[cfg(feature = "lab")]
 impl Probe {
+    fn entry(
+        &mut self,
+        vm: &Memory<'_, '_>,
+        caller: &Caller<'_>,
+        context: &mut Context<'_>,
+        corrupt: Option<usize>,
+    ) -> Checked<()> {
+        let f = &mut context.frame;
+        if f.vector != ring::SYSCALL || f.rdi != 0x33 || f.rax != Syscall::ClockRead as u64 {
+            return Err(Error::Invalid);
+        }
+        self.handshake = true;
+        reply(f, Error::Denied as u64, [0; 4]);
+        if let Some(index) = corrupt {
+            match index {
+                0 => f.sp = 1 << 47,
+                1 => f.pc = u64::MAX,
+                2 => f.cs = 8,
+                3 => f.ss = 16,
+                _ => f.flags |= 0x3000,
+            }
+            return match entry::enter(vm, caller.space(), f, &mut context.state) {
+                Err(Error::Invalid) => Err(Error::Cancelled),
+                _ => Err(Error::Denied),
+            };
+        }
+        Ok(())
+    }
+    fn check(&self, profile: Profile, trace: &Trace, build: u64) -> Checked<()> {
+        match profile {
+            Profile::Pairs if trace.count(Some(Syscall::CapClose), Error::Denied) != 1 => {
+                return Err(Error::Invalid);
+            }
+            Profile::Group if self.retired != 3 || self.yields.iter().any(|n| *n < 256) => {
+                return Err(Error::Invalid);
+            }
+            Profile::Workers if self.retired != 3 => return Err(Error::Invalid),
+            Profile::Init if handoff::fault() == 18 => {
+                if (self.parked, self.resumed, self.traps) != (1, 1, 3) {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!(
+                    "[QZ:VMO-CHILD] typed wait denied exit=42 reclaimed"
+                ));
+            }
+            Profile::Init if handoff::stage() == 9 => {
+                if !checks::denials(trace, build) {
+                    return Err(Error::Denied);
+                }
+                if (self.parked, self.resumed, self.traps) != (12, 12, 36) {
+                    return Err(Error::Invalid);
+                }
+                if handoff::fault() == 34 {
+                    if self.yields[0] < 256 || self.child_yields != 256 {
+                        return Err(Error::Invalid);
+                    }
+                    serial::line(format_args!(
+                        "[QZ:GROUP] processes=3 workers=2 yields=256 each reclaimed"
+                    ));
+                }
+                serial::line(format_args!(
+                    "[QZ:DISPATCH] parked={} resumed={} child-traps={}",
+                    self.parked, self.resumed, self.traps
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn worker_death(
+        &mut self,
+        pair: Option<quartz_abi::task::ThreadLayout>,
+        f: &ring::Frame,
+        exit: bool,
+        addr: u64,
+        last: bool,
+    ) -> Checked<()> {
+        match (self.retired, pair, last) {
+            (2, Some(layout), true)
+                if f.vector == 14
+                    && f.error == 4
+                    && addr == layout.stack() - STACK_BYTES - 1
+                    && self.irq.iter().all(|&n| n >= 4) => {}
+            (1, Some(_), false) if exit && f.rdi == 42 => {}
+            (0, Some(_), false) if exit && f.rdi == 41 => {}
+            _ => return Err(Error::Invalid),
+        }
+        self.retired += 1;
+        Ok(())
+    }
     fn bootstrap<'a>(
         &mut self,
         caps: &mut Caps<'a, '_>,
