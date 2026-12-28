@@ -114,6 +114,7 @@ impl Platform for Machine {
 const ENTRY: u64 = 0x400000;
 const DESC: u64 = 0x900000;
 enum Finish {
+    ParentExit,
     Fault,
     Exit,
     Stop,
@@ -303,6 +304,21 @@ fn exercise_finish(
                     .unwrap();
                 let admitted = b.used();
                 match finish {
+                    Finish::ParentExit => {
+                        assert!(task.running());
+                        assert_eq!(task.wait(&mut caps, &b, p), Err(Error::Busy));
+                        task.abandon(&mut caps).unwrap();
+                        assert!(!task.running());
+                        task.abandon(&mut caps).unwrap();
+                        assert_eq!(
+                            task.wait(&mut caps, &b, p),
+                            Ok([quartz_abi::task::STOPPED, 0, 0, 0])
+                        );
+                        assert_eq!(
+                            task.complete(&mut caps, &b, R::MANAGE, Ok(Death::Exit(0))),
+                            Err(Error::Busy)
+                        );
+                    }
                     Finish::Exit => {
                         task.complete(&mut caps, &b, R::MANAGE, Ok(Death::Exit(12)))
                             .unwrap();
@@ -362,6 +378,10 @@ fn exercise_finish(
     }
     assert_eq!(b.used(), Cost::default());
     assert_eq!(pool.remaining(), initial);
+}
+#[test]
+fn user_g10_parent_exit_stops_running_child_under_pressure() {
+    exercise_finish(6, 11, 1, false, false, Finish::ParentExit);
 }
 #[test]
 fn user_e9_unused_supervision_reclaimed() {

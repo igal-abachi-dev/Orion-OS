@@ -112,14 +112,29 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         self.release(caps);
         Ok(())
     }
+    pub fn running(&self) -> bool {
+        self.life.running()
+    }
+    /// The parent root must still be active. Revoke a pending start,
+    /// running task or unanswered fault before releasing the parent.
+    pub fn abandon(&mut self, caps: &mut Caps<'a, H>) -> Checked<()> {
+        if self.bound.is_some() && !self.life.terminal() {
+            self.stop(caps, Rights::MANAGE)?;
+        }
+        Ok(())
+    }
     fn release(&mut self, caps: &mut Caps<'a, H>) {
         // All terminal transitions preflight the parent root. Discard an
         // unconsumed dispatch frame before returning its resources.
         self.start = None;
         caps.store_mut().vm.retire_space(self.target);
-        caps.collect_lineage();
-        if let Some(grant) = self.grant.take() {
-            caps.close(1, grant).expect("exclusive bootstrap grant");
+        // The child may already have closed SELF_WAIT. Drain only live
+        // slots in its own namespace after mapping invalidation.
+        self.grant = None;
+        if self.entry != 0 {
+            caps.close_owner(1);
+        } else {
+            caps.collect_lineage();
         }
         if let Some(id) = self.reserved_reply.take() {
             caps.close(0, id).expect("exclusive reserved reply");

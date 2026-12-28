@@ -12,7 +12,7 @@ fn ticket(next: &AtomicU64) -> Result<u64, Error> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Key {
     index: u32,
-    ticket: u64,
+    pub(super) ticket: u64,
 }
 impl Key {
     pub(super) const NONE: Self = Self {
@@ -78,7 +78,32 @@ pub struct Branch<'a> {
     pages: &'a [HandlePage<'a>],
     count: usize,
 }
-impl Branch<'_> {
+impl<'a> Branch<'a> {
+    /// Walk this branch only, including its root. The parent and sibling
+    /// links are immutable until the borrow ends and drain starts.
+    pub(crate) fn issuers(self) -> impl Iterator<Item = super::Issuer> + 'a {
+        core::iter::successors(Some(self.root.index), move |&index| {
+            let mut i = index;
+            let child = get(self.pages, i).first;
+            if child != NIL {
+                return Some(child);
+            }
+            while i != self.root.index {
+                let n = get(self.pages, i);
+                if n.next != NIL {
+                    return Some(n.next);
+                }
+                i = n.parent;
+            }
+            None
+        })
+        .map(move |index| {
+            super::Issuer(Key {
+                index,
+                ticket: get(self.pages, index).ticket,
+            })
+        })
+    }
     pub fn descendants(self) -> usize {
         self.count
     }
@@ -200,19 +225,6 @@ pub(super) fn collect_issuer(
 ) {
     if current(pages, key) {
         prune(pages, key.index, retained);
-    }
-}
-
-pub(super) fn collect(pages: &mut [HandlePage<'_>], retained: impl Fn(Key) -> bool) {
-    for page in 0..pages.len() {
-        for row in 0..WIDTH {
-            let Some(n) = pages[page].rows.get(row).map(|r| r.node) else {
-                break;
-            };
-            if !n.free() && n.slot.is_none() && n.first == NIL {
-                prune(pages, (page * WIDTH + row) as u32, &retained);
-            }
-        }
     }
 }
 

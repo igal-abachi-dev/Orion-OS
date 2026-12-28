@@ -233,7 +233,9 @@ impl Calls {
                     _ => Err(Error::Invalid),
                 };
                 // User-managed window cannot fill stack guards or replace runtime pages.
-                if y < 0x300_0000 || y.checked_add(n).ok_or(Error::Invalid)? > 0x400_0000 {
+                if y < quartz_abi::task::MAP_START
+                    || y.checked_add(n).ok_or(Error::Invalid)? > quartz_abi::task::MAP_END
+                {
                     return Err(Error::Denied);
                 }
                 let vm = &mut caps.store_mut().vm;

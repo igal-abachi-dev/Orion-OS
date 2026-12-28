@@ -71,6 +71,9 @@ pub struct Charge<'a> {
     cost: Cost,
 }
 impl Charge<'_> {
+    pub(crate) fn payer_key(&self) -> u64 {
+        core::ptr::from_ref(self.owner).addr() as u64
+    }
     pub(crate) fn billed_to(&self, budget: &Budget<'_>) -> bool {
         core::ptr::eq(self.owner, budget)
     }

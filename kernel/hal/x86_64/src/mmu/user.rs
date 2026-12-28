@@ -30,7 +30,7 @@ struct Root<'a> {
     _reservation: quartz_core::mem::Charge<'a>,
 }
 pub(crate) struct User<'a> {
-    roots: [Option<Root<'a>>; 8],
+    roots: [Option<Root<'a>>; crate::execution::BSP_SLOTS],
     hw: &'a mut tables::Hardware,
     cpu: Option<&'a crate::traps::xstate::Cpu>,
     frames: quartz_core::mem::TableFrames<'a, 'static>,

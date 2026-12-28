@@ -1,13 +1,13 @@
 //! Bounded object storage. Only live references can obtain new pins.
-use super::Rows;
 use super::{Allocation, Budget, Charge, Cost, Label};
+use super::{Indexed, Keys};
 use core::sync::atomic::{AtomicU64, Ordering};
 use quartz_abi::{Error, Kind};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct ObjectId {
-    slot: usize,
+    slot: u32,
     generation: u64,
     kind: Kind,
 }
@@ -30,17 +30,22 @@ struct Entry<'a, T> {
     _usage: Label<'a>,
 }
 
+impl<T> Keys for Entry<'_, T> {
+    fn key(&self, _: usize) -> (u64, u64) {
+        (self.generation, 0)
+    }
+}
 // The charge, next link and entries occupy one allocation. Stable slot
 // numbers coexist with global generations when earlier blocks disappear.
-pub struct Slab<'a, T, const N: usize> {
+pub struct Slab<'a, T, const N: usize, const WIDTH: usize = 12> {
     kind: Kind,
-    entries: Rows<'a, Entry<'a, T>, 12>,
+    entries: Indexed<'a, Entry<'a, T>, WIDTH, 1>,
 }
-impl<'a, T, const N: usize> Slab<'a, T, N> {
+impl<'a, T, const N: usize, const WIDTH: usize> Slab<'a, T, N, WIDTH> {
     pub fn new(kind: Kind) -> Self {
         Self {
             kind,
-            entries: Rows::new(),
+            entries: Indexed::new(),
         }
     }
     pub fn metadata_pages(&self) -> usize {
@@ -60,40 +65,36 @@ impl<'a, T, const N: usize> Slab<'a, T, N> {
             payload,
             size_of::<Option<Entry<'a, T>>>() as u64 - payload,
         )?;
-        let i = self.entries.vacant(budget, N)?;
-        let slot = self.entries.stable(i);
-        usage.publish();
-        self.entries[i] = Some(Entry {
-            value,
-            generation,
-            refs: 1,
-            pins: 0,
-            _charge: charge,
-            _usage: usage,
-        });
+        let slot = self.entries.insert(
+            budget,
+            N,
+            Entry {
+                value,
+                generation,
+                refs: 1,
+                pins: 0,
+                _charge: charge,
+                _usage: usage,
+            },
+        )?;
+        self.entries.at(slot)._usage.publish();
         Ok(ObjectId {
             slot,
             generation,
             kind: self.kind,
         })
     }
-    fn at_mut(&mut self, slot: usize) -> Option<&mut Option<Entry<'a, T>>> {
-        let i = self.entries.position(slot)?;
-        Some(&mut self.entries[i])
-    }
-    fn remove(&mut self, slot: usize) {
-        *self.at_mut(slot).expect("live slot") = None;
-        self.entries.trim();
+    fn remove(&mut self, slot: u32) {
+        self.entries.remove(slot);
     }
     fn entry(&self, id: ObjectId) -> Result<&Entry<'a, T>, Error> {
         if id.kind != self.kind {
             return Err(Error::Denied);
         }
-        let i = self.entries.position(id.slot).ok_or(Error::Stale)?;
-        self.entries[i]
-            .as_ref()
-            .filter(|e| e.generation == id.generation)
-            .ok_or(Error::Stale)
+        if self.entries.find(0, (id.generation, 0)) != Some(id.slot) {
+            return Err(Error::Stale);
+        }
+        Ok(self.entries.at(id.slot))
     }
     pub fn get(&self, id: ObjectId, kind: Kind) -> Result<&T, Error> {
         if kind != self.kind {
@@ -107,9 +108,7 @@ impl<'a, T, const N: usize> Slab<'a, T, N> {
     }
     fn live(&mut self, id: ObjectId) -> Result<&mut Entry<'a, T>, Error> {
         self.get(id, self.kind)?;
-        self.at_mut(id.slot)
-            .and_then(Option::as_mut)
-            .ok_or(Error::Stale)
+        Ok(self.entries.at_mut(id.slot))
     }
     pub(crate) fn get_mut(&mut self, id: ObjectId) -> Result<&mut T, Error> {
         Ok(&mut self.live(id)?.value)
@@ -140,9 +139,7 @@ impl<'a, T, const N: usize> Slab<'a, T, N> {
         if let Err(err) = self.entry(id) {
             return Err((err, pin));
         }
-        let Some(e) = self.at_mut(id.slot).and_then(Option::as_mut) else {
-            return Err((Error::Stale, pin));
-        };
+        let e = self.entries.at_mut(id.slot);
         if e.pins == 0 {
             return Err((Error::Stale, pin));
         }

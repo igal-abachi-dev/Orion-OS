@@ -27,6 +27,9 @@ pub trait Invalidate<H: References> {
 #[derive(Clone, Copy)]
 pub struct Issuer(Key);
 impl Issuer {
+    pub(crate) fn ticket(self) -> u64 {
+        self.0.ticket
+    }
     pub fn matches(self, cap: &Resolved) -> bool {
         self.0 == cap.issuer
     }
@@ -37,6 +40,11 @@ impl Issuer {
 pub trait References {
     fn acquire(&mut self, id: ObjectId) -> Result<(), Error>;
     fn release(&mut self, id: ObjectId);
+    /// Pop one retired mapping's original issuers, including authorities
+    /// outside the revoked subtree. Draining must require no allocation.
+    fn retired_mapping(&mut self) -> Option<[Resolved; 2]> {
+        None
+    }
     /// Check live resources that keep an issuer revocable after close.
     fn retains_issuer(&self, _: Issuer) -> bool {
         false
@@ -57,6 +65,11 @@ pub struct Resolved {
     pub badge: Option<u64>,
     key: Key,
     issuer: Key,
+}
+impl Resolved {
+    pub(crate) fn issuer(self) -> Issuer {
+        Issuer(self.issuer)
+    }
 }
 /// Keeps a queued transfer or wait revocable after its handle closes.
 /// The resource must own its backing reference separately.
@@ -86,6 +99,9 @@ struct Slot {
     generation: u32,
 }
 struct HandlePage<'a> {
+    // One cell of the sorted (owner, first slot) permutation. Reorder
+    // only these indices. A lineage key always names the original page.
+    order: usize,
     owner: usize,
     first: usize,
     meta: [Slot; WIDTH],
@@ -98,6 +114,8 @@ pub struct CSpaces<'a, H: References, const C: usize, const S: usize, const MAX:
     store: H,
     pages: Vec<HandlePage<'a>>,
     directory_limit: usize,
+    #[cfg(test)]
+    steps: core::cell::Cell<usize>,
     _directory: Charge<'a>,
 }
 impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<'a, H, C, S, MAX> {
@@ -113,6 +131,8 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             store,
             pages: directory,
             directory_limit: limit,
+            #[cfg(test)]
+            steps: core::cell::Cell::new(0),
             _directory: charge,
         })
     }
@@ -122,10 +142,21 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
     }
     /// Check a fresh process before publishing any startup grants.
     pub(crate) fn empty(&self, owner: usize) -> bool {
-        self.pages
-            .iter()
-            .filter(|p| p.owner == owner)
-            .all(|p| p.rows.iter().all(|row| row.entry.is_none()))
+        self.range(owner).all(|i| {
+            self.pages[self.pages[i].order]
+                .rows
+                .iter()
+                .all(|row| row.entry.is_none())
+        })
+    }
+    fn range(&self, owner: usize) -> core::ops::Range<usize> {
+        let lo = self
+            .pages
+            .partition_point(|p| self.pages[p.order].owner < owner);
+        let hi = self
+            .pages
+            .partition_point(|p| self.pages[p.order].owner <= owner);
+        lo..hi
     }
     /// Trusted bootstrap insertion. No rights are inferred from the object type.
     pub fn grant(
@@ -219,12 +250,11 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         }
         let mut next = 0;
         let mut candidate = None;
-        for (i, page) in self
-            .pages
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.owner == owner)
-        {
+        let range = self.range(owner);
+        let end = range.end;
+        for pos in range {
+            let i = self.pages[pos].order;
+            let page = &self.pages[i];
             next = page.first + WIDTH;
             if page.used == WIDTH || page.page.as_ref().is_some_and(|payer| !payer.billed_to(b)) {
                 continue;
@@ -281,6 +311,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         self.store.acquire(cap.object)?;
         if i == self.pages.len() {
             self.pages.push(HandlePage {
+                order: i,
                 owner,
                 first: next,
                 meta: [Slot { generation: seed }; WIDTH],
@@ -289,6 +320,10 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
                 used: 0,
                 page: None,
             });
+            for j in (end..i).rev() {
+                self.pages[j + 1].order = self.pages[j].order;
+            }
+            self.pages[end].order = i;
         }
         let page = &mut self.pages[i];
         if let Some((debit, rows)) = fresh {
@@ -312,11 +347,16 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         if idx >= S {
             return Err(Error::Denied);
         }
-        let i = self
+        let pos = self
             .pages
-            .iter()
-            .position(|p| p.owner == owner && p.first == idx / WIDTH * WIDTH)
-            .ok_or(Error::Denied)?;
+            .binary_search_by_key(&(owner, idx / WIDTH * WIDTH), |index| {
+                #[cfg(test)]
+                self.steps.set(self.steps.get() + 1);
+                let page = &self.pages[index.order];
+                (page.owner, page.first)
+            })
+            .map_err(|_| Error::Denied)?;
+        let i = self.pages[pos].order;
         let page = &self.pages[i];
         let k = idx % WIDTH;
         let s = page.meta[k];
@@ -363,10 +403,8 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
     /// Called after cancelling pending operations and removing local mappings.
     /// Preserve the generation directory and any externally retained issuers.
     pub(crate) fn close_owner(&mut self, owner: usize) {
-        for i in 0..self.pages.len() {
-            if self.pages[i].owner != owner {
-                continue;
-            }
+        for pos in self.range(owner) {
+            let i = self.pages[pos].order;
             for k in 0..WIDTH {
                 if self.pages[i]
                     .rows
@@ -400,8 +438,11 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         });
     }
     pub(crate) fn collect_lineage(&mut self) {
-        let store = &self.store;
-        tree::collect(&mut self.pages, |k| store.retains_issuer(Issuer(k)));
+        while let Some(pair) = self.store.retired_mapping() {
+            for cap in pair {
+                self.collect_snapshot(cap);
+            }
+        }
     }
     pub fn revoke(
         &mut self,
@@ -450,4 +491,42 @@ impl<H: References, const C: usize, const S: usize, const MAX: u32> Drop
             self.store.release(e.cap.object)
         }
     }
+}
+
+#[test]
+fn user_g6_lookup_with_sixty_thousand_foreign_handles() {
+    let bank = Budget::new(
+        Cost {
+            tables: 20_000,
+            slots: 60_003,
+            objects: 1,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    {
+        let mut objects = Slab::<_, 1>::new(Kind::Event);
+        let obj = objects.insert(&bank, ()).unwrap();
+        let mut caps = CSpaces::<_, 65536, 65536>::with_directory(objects, &bank, 1024).unwrap();
+        let first = caps.grant(7, &bank, obj, Rights::WAIT).unwrap();
+        let mut last = first;
+        for _ in 0..60000 {
+            last = caps.grant(400, &bank, obj, Rights::WAIT).unwrap();
+        }
+        let other = caps.grant(3, &bank, obj, Rights::WAIT).unwrap();
+        let end = caps.grant(65535, &bank, obj, Rights::WAIT).unwrap();
+        for (owner, id) in [(3, other), (7, first), (400, last), (65535, end)] {
+            caps.steps.set(0);
+            assert_eq!(caps.inspect(owner, id).unwrap().object, obj);
+            extern crate std;
+            std::println!("owner={owner} handle_comparisons={}", caps.steps.get());
+            assert!((1..=16).contains(&caps.steps.get()));
+        }
+        assert_eq!(caps.inspect(3, last), Err(Error::Denied));
+        caps.close(7, first).unwrap();
+        assert_eq!(caps.inspect(7, first), Err(Error::Stale));
+        assert_eq!(caps.inspect(3, other).unwrap().object, obj);
+    }
+    assert_eq!(bank.used(), Cost::default());
 }

@@ -54,6 +54,9 @@ impl<H: Platform> References for Inventory<'_, H> {
             _ => Err(Error::Denied),
         }
     }
+    fn retired_mapping(&mut self) -> Option<[crate::cap::Resolved; 2]> {
+        self.vm.retired_mapping()
+    }
     fn retains_issuer(&self, issuer: crate::cap::Issuer) -> bool {
         self.vm.retains_issuer(issuer)
     }

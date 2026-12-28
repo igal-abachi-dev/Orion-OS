@@ -256,3 +256,29 @@ fn user_g10_block_stop_fault_in_one_registry() {
     tasks.reap(survivor).unwrap();
     assert_eq!(banks[0].used(), Cost::default());
 }
+
+#[test]
+fn user_g6_capacity_separate_service_payers_and_recovery() {
+    let banks: [_; 18] = std::array::from_fn(|_| bank(48, 80, 32));
+    let quota = CpuQuota::new(100, 100).unwrap();
+    let mut tasks = Registry::<u32, 32>::with_recovery(&banks[16]);
+    let noisy = tasks.admit(&banks[0], &quota, 1).unwrap();
+    for _ in 1..16 {
+        tasks.admit(&banks[0], &quota, 1).unwrap();
+    }
+    assert_eq!(tasks.admit(&banks[0], &quota, 1), Err(Error::Quota));
+    for b in &banks[1..16] {
+        tasks.admit(b, &quota, 2).unwrap();
+    }
+    // The last slot stays dedicated even with several unrelated payers.
+    assert_eq!(tasks.admit(&banks[17], &quota, 4), Err(Error::Quota));
+    assert_eq!(banks[17].used(), Cost::default());
+    let recovery = tasks.admit(&banks[16], &quota, 3).unwrap();
+    assert_eq!(tasks.admit(&banks[17], &quota, 4), Err(Error::Quota));
+    assert_eq!(banks[17].used(), Cost::default());
+    tasks.stop_group(noisy).unwrap();
+    tasks.reap(noisy).unwrap();
+    assert_eq!(*tasks.context(recovery).unwrap().1, 3);
+    drop(tasks);
+    assert!(banks.iter().all(|b| b.used() == Cost::default()));
+}

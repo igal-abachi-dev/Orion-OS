@@ -107,16 +107,14 @@ fn user_e9_only_reviewed_storage_sites() {
         ("mem/budget.rs", ".push("),
         ("mem/budget.rs", "::reserve("),
         ("mem/budget.rs", "use alloc::"),
+        // Every packed block is allocated once, through the same charged
+        // reservation, then linked by moving the owning one-element Vec.
+        ("mem/index.rs", ".push("),
+        ("mem/index.rs", "::reserve("),
+        ("mem/index.rs", "use alloc::"),
         ("mem/mod.rs", ".try_reserve_exact("),
         ("mem/mod.rs", "use alloc::"),
-        ("mem/rows.rs", ".push("),
-        ("mem/rows.rs", "::reserve("),
-        ("mem/rows.rs", "use alloc::"),
-        ("mem/slab.rs", ".vacant("),
         ("trace/mod.rs", ".push("), // fixed-size inline ring
-        ("vm/mod.rs", ".vacant("),
-        ("vm/mod.rs", ".vacant("),
-        ("vm/object.rs", ".vacant("),
     ];
     assert_eq!(sites, expected.map(|(p, t)| (p.to_owned(), t)));
 }

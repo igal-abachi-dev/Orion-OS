@@ -24,6 +24,8 @@ use crate::serial;
 use checks::Evidence;
 mod processes;
 #[cfg(feature = "lab")]
+mod scale;
+#[cfg(feature = "lab")]
 use crate::handoff;
 use crate::traps::{ring, xstate};
 use quartz_core::sched::{CpuQuota, Switch};
@@ -62,7 +64,9 @@ fn bootstrap<'a, 'p>(
     let files = quartz_boot::archive::Archive::parse(archive).map_err(|_| Error::Invalid)?;
     let root = quartz_core::hal::Space(3);
     caps.store_mut().vm.platform().switch(root)?;
-    frame.rdx = if handoff::fault() == 34 {
+    frame.rdx = if handoff::fault() == 35 {
+        6
+    } else if handoff::fault() == 34 {
         5
     } else {
         u64::from(handoff::stage().saturating_sub(6))
@@ -178,6 +182,7 @@ fn reply(f: &mut ring::Frame, status: u64, words: [u64; 4]) {
     f.r8 = 0;
     f.r9 = 0;
 }
+pub(crate) const BSP_SLOTS: usize = 32;
 const INIT_SLOTS: u64 = 128;
 fn boot_budget(slots: u64) -> Result<Budget<'static>> {
     Budget::new(
@@ -232,6 +237,11 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
             serial::line(format_args!(
                 "[QZ:THREADS] shared-root tls registers preempt guard reused reclaimed"
             ));
+        }
+        if handoff::fault() == 36 {
+            scale::prove(setup, pool)
+                .inspect_err(|e| serial::line(format_args!("[QZ:SCALE-ERR] {e:?}")))
+                .map_err(|_| "metadata scale")?;
         }
         if handoff::fault() == 31 {
             processes::prove(setup, pool, bytes)?;

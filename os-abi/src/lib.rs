@@ -236,6 +236,9 @@ pub mod wire;
 /// TaskWait output words are reason, fault address, error and reply handle.
 /// Exit codes occupy the low 32 bits. Faults add the exception vector.
 pub mod task {
+    /// User-managed extents. The upper bound excludes runtime stacks.
+    pub const MAP_START: u64 = 0x0300_0000;
+    pub const MAP_END: u64 = 0x4000_0000;
     pub const STOPPED: u64 = 1 << 32;
     pub const FAULT: u64 = 2 << 32;
     pub const SUPERVISE: u64 = 1;

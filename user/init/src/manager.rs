@@ -9,8 +9,11 @@ pub(super) fn run(
     let archive = thread.archive();
     let authority = thread.boot.handles[thread.boot.count as usize - 1];
     let budget = thread.boot.handles[0];
+    let rejected = scenario == 6;
     let extended = scenario == 5;
-    let scenario = if extended {
+    let scenario = if rejected {
+        3
+    } else if extended {
         super::workers::progress();
         3
     } else {
@@ -80,14 +83,33 @@ pub(super) fn run(
         let t = calls::thread(
             p,
             image.entry,
-            if extended && index == 0 { 10 } else { mode },
+            if extended && index <= 1 {
+                10 + mode
+            } else {
+                mode
+            },
             supervision,
         )?;
         if calls::wait(p) != Err(Error::Busy.into()) {
             return Err(Error::Invalid.into());
         }
         if mode == 1 {
-            calls::stop(p)?;
+            if extended {
+                calls::start(t)?;
+                // The child spins without issuing another syscall.
+                super::workers::progress();
+                if calls::wait(p) != Err(Error::Busy.into()) {
+                    return Err(Error::Invalid.into());
+                }
+            }
+            if rejected {
+                calls::start(t)?;
+                if terminal(p)? != [STOPPED, 0, 0, 0] {
+                    return Err(Error::Invalid.into());
+                }
+            } else {
+                calls::stop(p)?;
+            }
             if calls::stop(t) != Err(Error::Stale.into()) {
                 return Err(Error::Invalid.into());
             }
@@ -97,7 +119,7 @@ pub(super) fn run(
         if calls::start(t) != Err(Error::Busy.into()) {
             return Err(Error::Denied.into());
         }
-        let [reason, addr, err, reply] = calls::wait(p)?;
+        let [reason, addr, err, reply] = terminal(p)?;
         let expected = match mode {
             0 => [42, 0, 0],
             1 => [STOPPED, 0, 0],
@@ -158,6 +180,17 @@ pub(super) fn run(
     Ok(())
 }
 
+fn terminal(p: u64) -> Result<[u64; 4], orion_rt::CallError> {
+    loop {
+        match calls::wait(p) {
+            Err(orion_rt::CallError::Known(Error::Busy)) => {
+                calls::yield_now()?;
+            }
+            result => return result,
+        }
+    }
+}
+
 fn synthetic(authority: u64, budget: u64, code: u64) -> Result<(), orion_rt::CallError> {
     use quartz_abi::launch::{MAJOR, SELF_WAIT, TYPED};
     let p = calls::empty_process(authority, budget)?;
@@ -196,7 +229,7 @@ fn synthetic(authority: u64, budget: u64, code: u64) -> Result<(), orion_rt::Cal
     }
     let t = calls::thread_with_context(p, PC, 0, false, 0x60000000, 0x801000)?;
     calls::start(t)?;
-    if calls::start(t) != Err(Error::Busy.into()) || calls::wait(p)? != [42, 0, 0, 0] {
+    if calls::start(t) != Err(Error::Busy.into()) || terminal(p)? != [42, 0, 0, 0] {
         return Err(Error::Invalid.into());
     }
     calls::close(t)?;

@@ -202,7 +202,7 @@ fn add_child_markers(e: &mut Expectation) {
 
 #[test]
 fn user_d6_dispatch_counts_are_exact() {
-    let marker = "[QZ:DISPATCH] parked=12 resumed=12 child-traps=36";
+    let marker = "[QZ:DISPATCH] started=12 completed=12 child-traps=36";
     let e = quartz_expectation("1", &[marker]);
     assert!(exact_trace(&format!("{marker} build=a run=1\n"), &e, "a"));
     assert!(!exact_trace(&format!("{marker}0 build=a run=1\n"), &e, "a"));
@@ -439,7 +439,9 @@ fn check(
                 "[QZ:THREADS] shared-root tls registers preempt guard reused reclaimed".into(),
             );
         }
-        if case == "USER-G5" {
+        if variant == 36 {
+            e.markers.push("[QZ:SCALE] unrelated=8000 reclaimed".into());
+        } else if case == "USER-G5" {
             e.markers.push(
                 "[QZ:PROCESSES] concurrent=2 foreign=denied fault=6 survivor=0 reclaimed rollback"
                     .into(),
@@ -465,12 +467,16 @@ fn check(
         }
         if stage >= 9 {
             add_child_markers(&mut e);
-            if case == "USER-G10" {
-                e.markers
-                    .push("[QZ:GROUP] processes=3 workers=2 yields=256 each reclaimed".into());
-            }
-            e.markers
-                .push("[QZ:DISPATCH] parked=12 resumed=12 child-traps=36".into());
+            let dispatch = match variant {
+                34 => {
+                    e.markers
+                        .push("[QZ:GROUP] processes=3 workers=2 yields=256 each reclaimed".into());
+                    "[QZ:DISPATCH] started=13 completed=12 stopped=1 child-traps=41 async local preempted"
+                }
+                35 => "[QZ:DISPATCH] started=13 completed=13 rejected=1 child-traps=36 survivor",
+                _ => "[QZ:DISPATCH] started=12 completed=12 child-traps=36",
+            };
+            e.markers.push(dispatch.into());
         }
         if stage >= 4 {
             e.markers
@@ -665,6 +671,13 @@ fn check(
                         .ok_or_else(|| BootError::GuestEvent("invalid CPU sample".into()))?,
                 );
             }
+            if variant==36 {
+                let sample=serial.lines().find_map(|s|s.strip_prefix("[QZ:SCALE] unrelated=8000 reclaimed "));
+                let field=|key:&str| sample?.split_whitespace().find_map(|s|s.strip_prefix(key)?.parse::<u64>().ok());
+                if !matches!((field("used="),field("charged="),field("largest="),field("revoke_ns=")),(Some(used),Some(billed),Some(1..),Some(1..)) if used>1024 && billed>=used){
+                    return Err(BootError::GuestEvent("invalid G6 occupancy or revoke sample".into()));
+                }
+            }
             let mut expected = plan.expectation.clone();
             if matches!(case, "OPS-A4" | "USER-F11") && !bare {
                 let src = std::fs::read_to_string(root.join("kernel/hal/x86_64/src/lib.rs"))
@@ -822,10 +835,10 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],
-        "USER-G5" => &[31],
+        "USER-G5" => &[31, 36],
         "USER-G8" => &[32],
         "USER-G9" => &[33],
-        "USER-G10" => &[34],
+        "USER-G10" => &[34, 35],
         "USER-E7" => &[11],
         "MEM-C2" => &[0, 5, 6],
         "MEM-C3" => &[0, 7],

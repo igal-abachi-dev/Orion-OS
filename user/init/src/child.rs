@@ -32,7 +32,19 @@ fn child(mut thread: Thread<'_>, _mode: u64) -> ! {
             abort()
         }
         #[cfg(feature = "lab")]
+        if _mode == 11 {
+            loop {
+                core::hint::spin_loop()
+            }
+        }
         if _mode == 10 {
+            if calls::create(grant, 4096) != Err(Error::Denied.into())
+                || calls::close(grant) != Ok(0)
+                || calls::close(grant) != Err(Error::Stale.into())
+            {
+                calls::exit(98)
+            }
+
             for _ in 0..256 {
                 if calls::yield_now() != Ok(0) {
                     abort()

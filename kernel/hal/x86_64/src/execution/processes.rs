@@ -13,7 +13,7 @@ struct Context<'a> {
     calls: Calls,
     subject: quartz_core::trace::Subject,
 }
-type Tasks<'a> = Registry<'a, Context<'a>, 8>;
+type Tasks<'a> = Registry<'a, Context<'a>, BSP_SLOTS>;
 
 fn populate<'a>(
     vm: &mut Memory<'a, '_>,
@@ -115,6 +115,8 @@ pub(super) fn group(
     _corrupt: Option<usize>,
 ) -> Checked<()> {
     let baseline = pool.remaining();
+    #[cfg(feature = "lab")]
+    let metadata = crate::heap::occupancy();
     let files = quartz_boot::archive::Archive::parse(archive).map_err(|_| Error::Invalid)?;
     let image = orion_elf::plan(
         files.get("init").ok_or(Error::Invalid)?,
@@ -148,6 +150,10 @@ pub(super) fn group(
         }
         result
     };
+    #[cfg(feature = "lab")]
+    if crate::heap::occupancy() != metadata {
+        return Err(Error::Busy);
+    }
     if pool.remaining() != baseline
         || supervisor.used() != Cost::default()
         || banks.iter().any(|b| b.used() != Cost::default())
@@ -180,12 +186,12 @@ fn launch_group<'a>(
     #[cfg(not(feature = "lab"))]
     let build = 0;
     let mut trace = Trace::new(build, 0);
-    let mut tasks = Tasks::default();
-    let mut ids = [None; 8];
+    let mut tasks = Tasks::with_recovery(&banks[0]);
+    let mut ids = [None; BSP_SLOTS];
     for ((b, q), slot) in banks[..count].iter().zip(quotas).zip(&mut ids) {
         let context = Context {
             frame: ring::Frame::new(image.entry, STACK, BOOT, TLS),
-            state: xstate::State::new(b, user.cpu()?)?,
+            state: xstate::State::packed(user.cpu()?),
             calls: Calls::default(),
             subject: trace.subject(),
         };
@@ -262,7 +268,11 @@ fn launch_group<'a>(
         return Ok(());
     }
     let mut live = count;
-    let mut pending = None;
+    let mut pending: Option<(
+        quartz_core::mem::ObjectId,
+        quartz_core::mem::ObjectId,
+        quartz_abi::Rights,
+    )> = None;
     while live != 0 {
         let now = timer::now();
         let Some(dispatch) = tasks.pick(now)? else {
@@ -294,6 +304,13 @@ fn launch_group<'a>(
 
         if irq {
             #[cfg(feature = "lab")]
+            if pending.is_some_and(|(_, child, _)| child == id)
+                && probe.started == 2
+                && probe.traps == 8
+            {
+                probe.spinner_preempted = true;
+            }
+            #[cfg(feature = "lab")]
             if matches!(profile, Profile::Workers | Profile::Group)
                 && tasks.caller(id)?.owner() == 0
             {
@@ -307,58 +324,47 @@ fn launch_group<'a>(
                 let (_, context) = tasks.context(id)?;
                 let frame = &mut context.frame;
                 #[cfg(feature = "lab")]
-                if syscall && frame.rax == Syscall::ThreadYield as u64 {
+                if result.is_err() {
+                    probe.rejected += 1;
+                } else if syscall && frame.rax == Syscall::ThreadYield as u64 {
                     probe.child_yields += 1;
                 } else {
                     probe.traps += 1;
                 }
-                let outcome = if !syscall {
-                    result.and_then(|(address, _)| {
-                        if frame.cs & 3 != 3 {
-                            return Err(Error::Denied);
-                        }
-                        Ok(quartz_core::task::Death::Fault {
-                            vector: frame.vector.try_into().map_err(|_| Error::Invalid)?,
-                            address,
-                            error: frame.error,
+                if dead {
+                    let outcome = if !syscall {
+                        result.and_then(|(address, _)| {
+                            if frame.cs & 3 != 3 {
+                                return Err(Error::Denied);
+                            }
+                            Ok(quartz_core::task::Death::Fault {
+                                vector: frame.vector.try_into().map_err(|_| Error::Invalid)?,
+                                address,
+                                error: frame.error,
+                            })
                         })
-                    })
-                } else if exit {
-                    managed.syscall(&caps, frame.rax, frame.args())
-                } else {
-                    let op = frame.rax;
-                    let status = if op == Syscall::ThreadYield as u64 {
-                        quartz_core::sched::yield_request(frame.args()).err()
                     } else {
-                        managed.syscall(&caps, op, frame.args()).err()
+                        managed.syscall(&caps, frame.rax, frame.args())
                     };
-                    if let Some(e) = status {
-                        trace.failure(context.subject, op, e, timer::trace_tick());
+                    let (caller, _) = tasks.context(parent)?;
+                    caps.store_mut().vm.platform().switch(caller.space())?;
+                    // ThreadStart has returned. Publish only the wait record.
+                    // Never overwrite a register in the now-runnable parent.
+                    match outcome {
+                        Ok(death) => {
+                            managed.complete(&mut caps, caller.budget(), rights, Ok(death))?
+                        }
+                        Err(_) => managed.abandon(&mut caps)?,
                     }
-                    reply(frame, status.map_or(0, |e| e as u64), [0; 4]);
                     tasks.service(id, timer::now())?;
+                    tasks.reap(id)?;
+                    pending = None;
+                    #[cfg(feature = "lab")]
+                    {
+                        probe.completed += 1;
+                    }
                     continue;
-                };
-                let (caller, context) = tasks.context(parent)?;
-                caps.store_mut().vm.platform().switch(caller.space())?;
-                if let Err(e) = managed.complete(&mut caps, caller.budget(), rights, outcome) {
-                    trace.failure(
-                        context.subject,
-                        Syscall::ThreadStart as u64,
-                        e,
-                        timer::trace_tick(),
-                    );
-                    reply(&mut context.frame, e as u64, [0; 4]);
                 }
-                tasks.service(id, timer::now())?;
-                tasks.reap(id)?;
-                tasks.wake(parent)?;
-                pending = None;
-                #[cfg(feature = "lab")]
-                {
-                    probe.resumed += 1;
-                }
-                continue;
             }
         }
         let manager = profile == Profile::Init && tasks.caller(id)?.owner() == 0;
@@ -373,6 +379,13 @@ fn launch_group<'a>(
         }
         let mut last = false;
         if dead {
+            if manager {
+                managed.abandon(&mut caps)?;
+                if let Some((_, child, _)) = pending.take() {
+                    tasks.stop_group(child)?;
+                    tasks.reap(child)?;
+                }
+            }
             caps.store_mut().vm.platform().switch(LAB)?;
             last = if exit {
                 tasks.exiting(id, &mut caps)?
@@ -419,13 +432,20 @@ fn launch_group<'a>(
             let args = frame.args();
             let handled = if manager {
                 None
+            } else if pending.is_some_and(|(_, child, _)| child == id)
+                && matches!(
+                    Syscall::try_from(op),
+                    Ok(Syscall::TaskStop | Syscall::DeviceControl)
+                )
+            {
+                Some(managed.syscall(&caps, op, args).map(|_| 0))
             } else {
-                tasks.worker_call(id, &mut caps, op, args, |b, hw, pair| {
+                tasks.worker_call(id, &mut caps, op, args, |_, hw, pair| {
                     let mut frame = ring::Frame::new(args[1], pair.stack(), BOOT, pair.tls());
                     frame.rdx = args[2];
                     Ok(Context {
                         frame,
-                        state: xstate::State::worker(b, hw.cpu()?, pair)?,
+                        state: xstate::State::worker(hw.cpu()?, pair),
                         calls: Calls::default(),
                         subject: trace.subject(),
                     })
@@ -468,12 +488,28 @@ fn launch_group<'a>(
                 };
                 probe.yields[slot] += 1;
             }
+            // A stop or management-handle close cancels the child
+            // before the next pick, under the same exclusive BSP borrow.
+            if manager && !managed.running() {
+                if let Some((_, child, _)) = pending.take() {
+                    tasks.stop_group(child)?;
+                    tasks.reap(child)?;
+                    #[cfg(feature = "lab")]
+                    {
+                        probe.stopped += 1;
+                    }
+                }
+            }
             if let Some(start) = managed.start.take() {
                 let b = tasks.caller(id)?.budget();
                 let admit = (|| {
                     let mut frame = ring::Frame::new(start.entry, syscall::TOP, BOOT, TLS);
                     frame.rdx = start.argument;
-                    let state = xstate::State::new(b, caps.store_mut().vm.platform().cpu()?)?;
+                    #[cfg(feature = "lab")]
+                    if handoff::fault() == 35 && probe.started == 1 {
+                        frame.sp = 1 << 47;
+                    }
+                    let state = xstate::State::packed(caps.store_mut().vm.platform().cpu()?);
                     #[cfg(feature = "lab")]
                     let state = {
                         let mut child = state;
@@ -496,11 +532,10 @@ fn launch_group<'a>(
                         if tasks.caller(child)?.owner() != 1 {
                             return Err(Error::Busy);
                         }
-                        tasks.park(id)?;
                         pending = Some((id, child, start.rights));
                         #[cfg(feature = "lab")]
                         {
-                            probe.parked += 1;
+                            probe.started += 1;
                         }
                     }
                     Err(e) => {
@@ -537,8 +572,11 @@ fn launch_group<'a>(
 struct Probe {
     yields: [u64; 4],
     child_yields: u64,
-    parked: u64,
-    resumed: u64,
+    rejected: u64,
+    stopped: u64,
+    spinner_preempted: bool,
+    started: u64,
+    completed: u64,
     traps: u64,
     handshake: bool,
     irq: [u64; 2],
@@ -589,7 +627,7 @@ impl Probe {
             }
             Profile::Workers if self.retired != 3 => return Err(Error::Invalid),
             Profile::Init if handoff::fault() == 18 => {
-                if (self.parked, self.resumed, self.traps) != (1, 1, 3) {
+                if (self.started, self.completed, self.traps) != (1, 1, 3) {
                     return Err(Error::Invalid);
                 }
                 serial::line(format_args!(
@@ -598,23 +636,47 @@ impl Probe {
             }
             Profile::Init if handoff::stage() == 9 => {
                 if !checks::denials(trace, build) {
+                    serial::line(format_args!("[QZ:FAIL] missing denial trace"));
                     return Err(Error::Denied);
                 }
-                if (self.parked, self.resumed, self.traps) != (12, 12, 36) {
-                    return Err(Error::Invalid);
-                }
-                if handoff::fault() == 34 {
-                    if self.yields[0] < 256 || self.child_yields != 256 {
+                if handoff::fault() == 35 {
+                    if (
+                        self.started,
+                        self.completed,
+                        self.stopped,
+                        self.rejected,
+                        self.traps,
+                    ) != (13, 13, 0, 1, 36)
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    serial::line(format_args!(
+                        "[QZ:DISPATCH] started=13 completed=13 rejected=1 child-traps=36 survivor"
+                    ));
+                } else if handoff::fault() == 34 {
+                    if self.yields[0] < 512
+                        || self.child_yields != 256
+                        || !self.spinner_preempted
+                        || (self.started, self.completed, self.stopped, self.traps)
+                            != (13, 12, 1, 41)
+                    {
                         return Err(Error::Invalid);
                     }
                     serial::line(format_args!(
                         "[QZ:GROUP] processes=3 workers=2 yields=256 each reclaimed"
                     ));
+                    serial::line(format_args!(
+                        "[QZ:DISPATCH] started=13 completed=12 stopped=1 child-traps=41 async local preempted"
+                    ));
+                } else {
+                    if (self.started, self.completed, self.stopped, self.traps) != (12, 12, 0, 36) {
+                        return Err(Error::Invalid);
+                    }
+                    serial::line(format_args!(
+                        "[QZ:DISPATCH] started={} completed={} child-traps={}",
+                        self.started, self.completed, self.traps
+                    ));
                 }
-                serial::line(format_args!(
-                    "[QZ:DISPATCH] parked={} resumed={} child-traps={}",
-                    self.parked, self.resumed, self.traps
-                ));
             }
             _ => {}
         }

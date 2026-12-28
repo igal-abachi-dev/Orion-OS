@@ -228,7 +228,7 @@ grant instead. Bare init receives no archive, handles or IPC page.
 
 ThreadCreate takes a suspended process, the validated entry PC, a
 user argument and the supervision flag described below.
-ThreadStart parks the supervisor until the registered child exits or faults.
+ThreadStart returns once the new thread is admitted. The supervisor remains runnable and can query TaskWait or issue TaskStop.
 The child is preemptible and has its own refilling quota under the common
 CPU limit. Both threads pay for their syscall work.
 Reuse of the same start handle returns Busy.
@@ -281,7 +281,13 @@ user-selected argument (initial child RDX) and word four is zero or
 SUPERVISE (1). Only the process manager with MANAGE may request supervision.
 ThreadExit ends the calling thread with the low 32 bits of its first word.
 TaskStop requires MANAGE on the target process or thread. It terminates a
-suspended task or abandons a pending fault and preserves its cause.
+suspended or running task or abandons a pending fault and preserves its cause.
+
+Closing a management handle or losing the supervisor cancels any outstanding
+child before the next scheduling decision. The child can close SELF_WAIT
+and use the same local capability and VM operations as any other process.
+The grant supplies no memory budget or mapping authority. Closing it twice
+returns Stale and teardown drains only the remaining local handles.
 
 TaskWait takes a process or thread handle with WAIT. While the child is
 still suspended or running it returns Busy. Successful waits are repeatable.
@@ -299,7 +305,7 @@ that handle with CALL and disposition TERMINATE (0). It consumes the handle
 before releasing the suspended task. Replays fail with Stale. Closing the
 reply also terminates the child. The kernel terminates by default if no
 supervisor was requested or the reply cannot be allocated within quota.
-Reserve the reply and handle before dispatch at ThreadStart. The suspended
+Reserve the reply and handle before dispatch at ThreadStart. The runnable
 supervisor receives the token only on fault. Exit, failed dispatch and stop
 release any unused reservation without allocating during fault handling.
 The parent can close both task handles after waiting to release the record.

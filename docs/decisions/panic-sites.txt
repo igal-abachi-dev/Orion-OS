@@ -18,7 +18,6 @@ kernel/core/src/mem/rows.rs assert!(W>0);
 kernel/core/src/mem/slab.rs *self.at_mut(slot).expect("liveslot")=None;
 kernel/core/src/syscall/calls.rs .expect("checkedexclusiveseal");
 kernel/core/src/syscall/child.rs caps.close(0,id).expect("exclusivereservedreply");
-kernel/core/src/syscall/child.rs caps.close(1,grant).expect("exclusivebootstrapgrant");
 kernel/core/src/syscall/child/build.rs .expect("restoreparentroot");
 kernel/core/src/syscall/child/build.rs self.caps.close(1,id).expect("reservedchildslot");
 kernel/core/src/syscall/mod.rs Kind::Vmo=>self.vm.close(id).expect("liveVMO"),

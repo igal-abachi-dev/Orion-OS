@@ -1003,7 +1003,7 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 - **Evidence** e02891e+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-C5` · Independent review passed. QEMU 11.1.94 Q35 passed both logging profiles with 38 ordered markers each. Nine child outcomes each required a fresh Ring 3 init heartbeat and restored frames, tables and budget. Guard #PF 4, supervisor text #PF 5, I/O #GP 0, final exit 42 and `[QZ:USER]` confirmed. `cargo test --locked -p xtask --lib --target-dir target/host-tests user_c5_` passed. BOOT-C3, USER-B3 and USER-C1 through C4 boot regressions passed. Records under `out/evidence/USER-C5/` (20261219T102653Z-49888-c3bc85fa, 20261219T102700Z-49888-085255f8). `cargo xtask ci` passed `out/evidence/CI/20261219T102850Z/job.json`. · `out/evidence/review/USER-C5.txt`
 
 <a id="pre-m3"></a>
-### M2 → M3 handoff · 2026-12-22
+### M2 → M3 handoff · 2026-12-28
 
 **Local regression audit · 2026-12-20** Windows 11, Rust 1.100.0, QEMU 11.1.94, b0407bf+dirty before the dd3fc17 checkpoint. Exact commands, outcomes and run IDs are in `out/evidence/review/M0-M2-20261220.txt`. 52 selectors passed, including LAB-C5 on x86 and Arm and both USER-C5 log profiles. LAB-B1 is a provenance review.
 
@@ -1014,19 +1014,19 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | M1 BOOT | 13/13 | None in original scope |
 | M2 | 21/21, MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
 | Hardening | D1–D9, E1–E10, F1–F11, OPS-A1 and OPS-A4 | None (32/32) |
-| Additional hardening | 8/10, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes, G8 ProcLoad migration and G9 workers | G10 and G6 before resuming IPC-A3. |
+| Additional hardening | 9/10, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes, G8 ProcLoad migration, G9 workers and G10 asynchronous supervision | G6 in progress. Six host checks passed. Final guest verification and independent review remain before IPC-A3. |
 | M3 | 2/15, IPC-A1 thread state and IPC-A2 preemption | IPC-A3 events, time and wait sets, OPS-A5 crash diagnostics, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
-**Checkpoint 2026-12-28** G5 passed two independent reviews, host and boot regressions and local CI. Bare boot uses the new dispatcher for one restricted init. The G5 lab admits two independently scheduled processes. G8 migrated child launch to operations 82 and 83. Supervised child launches still park the parent until G10.
+**Checkpoint 2026-12-28** G9 and both G10 revisions passed independent reviews, host regressions, QEMU and local CI. One scheduler runs bare init and the 13-child isolation suite. Thread exit preserves siblings. Faults end the whole process. The reviewed G10 baseline admitted four of eight slots per payer. G6 expands this to a maximum of 16 of 32, subject to each budget and a recovery reserve. Supervised starts return immediately. The parent can stop a running child. The child runs preemptibly on a refilling quota. TaskWait polls until IPC-A3. Bare init has no launch grant. The supervised profile still allows one outstanding child.
 
 **Earlier checkpoint** [USER-E8](#user-e8) passed at 097762b. [USER-E10](#user-e10) and [IPC-A1](#ipc-a1) code were captured in 579cf20. Independent reviews passed. The owner authorized M3 and requested a stop before M4. Preserve local edits and check the working tree on resume. Run local locked tests only. No GitHub Actions, real media or hardware.
 
-- **Resume at** [USER-G10](#user-g10) after G9 at b16b062 plus local changes. G10 budgeted dispatch and G6 scaling, including indexing, the remaining scan after cross-authority mapping removal, packed extended state and arena limits. Keep the M2 isolation and IPC-A1/A2 boot selectors green. Preserve local changes. Read AGENTS.md, register a failing test, review each card independently and update its evidence before moving on.
+- **Resume at** [USER-G6](#user-g6) verification on 6d4ba66+dirty. Preserve the working tree, including untracked `kernel/core/src/mem/index.rs` and `kernel/hal/x86_64/src/execution/scale.rs`. Read the G6 evidence and checklist below before making further changes. Follow AGENTS.md, test first and require independent review and card evidence before moving on. Complete M3, then stop before M4.
 - **Security review** Use synthetic denial tests only. The supplied threat examples motivate USER-G1, IPC-C6 and NET-C3. Ordinary handles cannot turn data into code. Interpreters can still process hostile data and authorized network grants can still be misused. M3 does not establish complete malware prevention. Verify release provenance, confined services, secret separation and egress later. See [ABI and security ownership](#abi-security-followup).
 - **G2 integration** Mappings retain their original issuers. For IPC-A3, B2 and C3, acquire a lineage hold for each pending transfer or wait and separately retain the object. Release the hold on its issuing directory on completion and teardown. On revoke, return every cancelled operation’s holds through Invalidate::cancelled_holds, including off-branch grants. G7 automatically retires matching holds. The G2 and G7 tests model these lifetimes. Real queues and delivery are still open.
 - **Remaining M3** A3 time, events and wait sets → B1 rendezvous, B2 grants, B3 cancellation, B4 inheritance, B5 measured handoff → C1 futex, C2 rings, C3 revocation, C4 restart, C6 seeded stress, C5 recovery gate. Include [OPS-A5](#ops-a5) after A3 and before C5. M4 has no implementation work in this pass.
-- **Limits** The metadata arena remains 4 MiB with a 64-page per-allocation ceiling. QEMU TCG results establish behavior only. The required independent review is described in AGENTS.md; the guest Clippy checks now run inside `cargo xtask ci`. RIG-B2/B3 remain separate blocked fixtures.
+- **Limits** G6 replaces the static 4 MiB arena with a permanent boot reservation in 2 MiB chunks, capped at 64 MiB. Fragmentation can still cause a charged request to fail. QEMU TCG results establish behavior only. The required independent review is described in AGENTS.md; the guest Clippy checks now run inside `cargo xtask ci`. RIG-B2/B3 remain separate blocked fixtures.
 - **Known limits** D5 tested synthetic 32 GiB and Q35 2 GiB layouts. E1 draws lower-level tables from the frame pool, with two reserved bootstrap roots. D4 recovers precise copy faults on the BSP. IPC-A1 saves x87, SSE, AVX and TLS or traps without XSAVE. Real SMP, CET, AVX-512, AMX and physical CPU qualification remain open.
 - **Later backlog** [Crypto services](docs/decisions/crypto-services.md) are design only. KEY-A3, KEY-B1, KEY-C4, NET-C1 and APP-A5 cover M7–M10. No new crypto dependencies.
 
@@ -1609,7 +1609,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-g10"></a>
 #### USER-G10 · Replace dispatcher pass limits with budget enforcement
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-G9](#user-g9)
+**Priority** P0 · **Status** Done · **Depends on** [USER-G9](#user-g9)
 
 - **Description** Complete multi-process scheduling and remove the 192/64 script ceilings from real execution.
 - **How to implement** Remove the old lab-only Kernel::dispatch and its 192/64 pass limits. Route ProcCreateEmpty, ProcLoad and supervised starts through the same registry and scheduling loop as bare init. Keep zero ambient authority. Enforce refillable CPU quotas and resource limits across blocking, cancellation, faults and teardown.
@@ -1617,17 +1617,29 @@ The following map records the implementation requests and follow-up suggestions 
 - **Check** `cargo xtask test-boot --arch x86_64 --case USER-G10`
 - **Owner** Codex
 - **Started** 2026-12-28
+- **Evidence** b16b062+dirty (captured in 6d4ba66) · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-G10` · 2026-12-28 PASS Q35 TCG out/runs/20261228T064214Z-35984-52826bb9 and cargo xtask ci out/evidence/CI/20261228T064328Z/job.json. PASS cargo test --locked --target-dir target/host-tests -p quartz-core --test processes user_g10 (2). Same boot command also passed USER-G4/G5/G8/G9, USER-C5 and IPC-A1/A2. Both independent reviewers approved. G10 combines three-process progress and a separate full 13-child run through one scheduler. The host test blocks, stops and faults distinct participants together, checks stale identities, survivor registers, service charges and reclamation. · `out/evidence/review/USER-G10.txt`
+- **Blocker** None. The follow-up below supersedes the original synchronous behavior.
+- **Evidence** 6d4ba66+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case USER-G10` · 2026-12-28 PASS both Q35 TCG variants out/evidence/USER-G10/20261228T114452Z-10828-7874838a and 20261228T114506Z-10828-8a759346. ThreadStart returns on admission, local handles and VMO rights checked, early SELF_WAIT close safe, spinning child preempted and stopped, invalid stack rejected, parent survives both 13-child runs. PASS cargo test --locked --target-dir target/host-tests -p quartz-core --test transactions user_g10 and cargo xtask ci out/evidence/CI/20261228T114625Z/job.json (rerun after edits during repro). USER-E8 and USER-G4 all four boots each passed. Both independent reviewers approved the corrected error path. · `out/evidence/review/USER-G10.txt`
 
 <a id="user-g6"></a>
 #### USER-G6 · Index mappings, aliases and caller-local handles
 
-**Priority** P0 · **Status** Backlog · **Depends on** [USER-G2](#user-g2)
+**Priority** P0 · **Status** In progress · **Depends on** [USER-G2](#user-g2)
 
+- **Pre-M4 capacity gate** Replace eight global BSP slots, the four-per-payer ceiling and the 16 MiB user mapping window with charged, configurable limits. Demonstrate simultaneous driver and service admission while preserving a recovery reserve, cross-payer isolation and runtime guards. Verify larger user mappings against page-table and rollback tests.
 - **Description** Index mappings, aliases and caller-local handles.
 - **How to implement** Before M4 index aliases by physical frame and mappings by address range, index handle pages per caller and bound time spent with interrupts masked. Pack small objects and aligned extended state into precharged slabs. Measure actual occupancy and fragmentation separately from quota charges. Scale the 4 MiB arena and single-allocation ceiling through charged frame-backed chunks. Keep invalidation fail-closed.
 - **Revocation** Replace collect_lineage and per-issuer region scans with exact counts for both original mapping issuers and targeted pruning. Account for unmap failure, construction rollback, cross-authority revoke and process exit. Verify one revoke with 8,000 unrelated pinned mappings by counting visited nodes and mappings and measuring interrupt-off time. Avoid scanning all handles or mappings for unrelated issuers.
 - **Acceptance criteria** Measure work counts for 8, 64 and 256 MiB, plus lookup with 60,000 unrelated handles. Check cancellation, quota rollback, DMA exclusion, cross-root revoke and bounded scheduler latency. Verify heap limits using actual accounting.
 - **Check** `cargo xtask test-host --case USER-G6`
+- **Owner** Codex
+- **Started** 2026-12-28
+- **Checkpoint 2026-12-28** In progress on 6d4ba66+dirty, Windows 11, Rust 1.100.0. Caller-local handle directory, packed charged indexes for aliases, exact regions and original issuers, targeted retirement, packed thread/XSAVE storage, cross-word arena allocation, 32 BSP slots with recovery reservation and 0x03000000..0x40000000 mapping window implemented in the working tree. Capacity tests use synthetic payers. No M4 drivers have been started.
+- **Evidence** PASS `cargo xtask test-host --case USER-G6` (6 tests including recovery and fragmentation). PASS `cargo test --locked --target-dir target/host-tests -p quartz-core --release --lib user_g6_ -- --nocapture` (4 tests, `out/evidence/review/USER-G6-counts.txt`). For 8, 64 and 256 MiB, 268306, 2785011 and 12843771 alias comparisons respectively. 13 handle comparisons beside 60000 foreign handles. One revoke beside 8000 unrelated pins used 117 region comparisons and 3864 directory walks.
+- **Guest evidence** PASS `cargo xtask test-boot --arch x86_64 --case USER-G5` before the final recovery-slot edit, Q35 TCG `out/evidence/USER-G5/20261228T120031Z-65228-e0ad3a34` and `out/evidence/USER-G5/20261228T120048Z-65228-84e6a961`. Scale variant checked 8000 unrelated mappings, removal under quota pressure and full refund. Sample 2077167 ns interrupt-off revoke, 1634 arena pages in use, 1652 table charges, largest free run 12702 pages. One cold sample cannot establish a scheduler latency bound.
+- **Resume checklist** Add upper-edge, guard and overflow syscall tests, scheduler accounting and peer progress after delayed service, warm revoke timing and deterministic masked-work bounds, and exercise the end of a 129-page guest allocation. Check actual limits under rollback and pressure. Reconcile README, ABI, CPU isolation, storage and panic-path docs. Review the USER-F11 inventory diff before updating it. Preserve the allocation and USER-F5 mutation checks.
+- **Verification remaining** Run `cargo test --locked --target-dir target/host-tests -p quartz-core`, `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites`, `cargo xtask test-host --case <ID>` for USER-G6, USER-D5, USER-F5, USER-E9, then `cargo xtask test-boot --arch x86_64 --case <ID>` for USER-G5, G9, G10, G4, E8, F10, G3 (each with USER- prefix), IPC-A1, IPC-A2, MEM-C2 and MEM-C4. Run `cargo xtask layering` and `cargo xtask ci` on stable sources. Obtain final independent core and unsafe/ABI reviews. Keep G6 open until these checks and the acceptance criteria pass.
+- **Blocker** Paused at owner request. No external blocker identified. Next is IPC-A3, including all-waiting idle and stale timer IRQ handling. Keep the portable dispatcher split ahead of IPC-B1.
 
 <a id="ipc"></a>
 ## Epic IPC · Scheduling, IPC and service recovery
@@ -1674,6 +1686,7 @@ Blocking and preemption preserve process state and service availability. Before 
 
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-A2](#ipc-a2), [USER-G7](#user-g7)
 
+- **Scheduler follow-up** Idle with interrupts enabled when every participant waits, including no timed deadline. Close the check-to-sleep race. Test an interrupt just before halt, an early stale timer from the preceding syscall, a genuine expiry and a late expiry across refill. Recheck the active absolute deadline and rearm any remaining interval without charging a fresh slice. Exercise Intel and AMD feature and timer profiles.
 - **Description** Support deadlines without polling. Specify clock-page freshness and a bounded fallback. Review revocable direct counter access for trusted audio only, including migration and restoration of TSD. Keep the default denial. Include VM signals alongside messages, IRQs, timers and client exit in the wait design.
 - **Additional acceptance** Coalesce repeated notifications. Wait with a deadline, recheck authoritative state on every wake and recover after a lost signal.
 - **How to implement** Implement ClockRead, read-only sequence-counter time page, timer queue and EventCreate, EventSignal, EventWait. Serialize registration and signal consumption.
@@ -1700,6 +1713,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 - **Additional acceptance** Support one wait for messages and IRQ notifications. Test simultaneous delivery without losing either event and bounded cross-address-space copies.
 - **How to implement** Bind endpoint creation, call, receive and reply to rights. Copy four words and a kernel badge. Bind a one-shot reply ID to the specific caller and transaction.
 - **Acceptance criteria** Round-trip four distinct nonzero payloads with a distinct badge in R8 and one-use handle in R9. Check all six outputs across preemption, retry, failure and the runtime veneer. No IPC page access on the short path. A forged badge, wrong recipient or duplicate reply fails. Verify two kernel entries per steady-state call and combined reply/receive, excluding setup and interrupts.
+- **Prerequisite** Move the portable dispatcher and scheduling decisions into quartz-core before rendezvous, with host fake-machine tests. Isolate lab probes in a separate module. Keep register entry, timer programming and hardware state in the HAL.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B1`
 
 <a id="ipc-b2"></a>
@@ -2259,6 +2273,7 @@ Each CPU owns initialization state before sharing the scheduler. **Work area** `
 
 **Priority** P0 · **Status** Backlog · **Depends on** [SMP-A3](#smp-a3)
 
+- **Idle capacity** Allow eligible ordinary work to borrow idle capacity up to its hard maximum. Test a lone init above its 50% reservation and prompt return of capacity to waking peers. Never bypass an explicit hard quota or carry idle credit across periods.
 - **Description** Keep foreground and recovery work runnable. Use EEVDF-style eligibility and earliest virtual deadline selection for ordinary tasks while retaining admitted, capped fixed priorities for audio, input and UI. Test weighted shares, sleep/wake lag, fork and yield gaming, bounded starvation, migration and conservation of service across capacity classes. Test fair sharing between ordinary tasks and account for different core capacities. Replace coarse locking in measured stages at SMP bring-up.
 - **How to implement** Implement per-CPU queues, safe wake migration, bounded idle stealing and affinity. Admit capped low-latency work and charge nested IPC against the original budget.
 - **Acceptance criteria** A saturated background client cannot starve a reserved input task. No thread runs concurrently on two CPUs.

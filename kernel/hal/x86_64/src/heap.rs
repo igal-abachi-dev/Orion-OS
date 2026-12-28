@@ -1,13 +1,30 @@
-//! Fallible kernel metadata only. Boot maps these pages supervisor RW/NX
-//! and excludes the linked image from all frame allocation and user grants.
-use core::alloc::{GlobalAlloc, Layout};
+//! Fallible supervisor-only metadata chunks. No allocation before setup
+//! publishes the permanent, disjoint prefix of the metadata window.
+use core::{
+    alloc::{GlobalAlloc, Layout},
+    sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
+};
 use quartz_core::mem::PageRuns;
-const WORDS: usize = 16;
+const WORDS: usize = 256;
 const PAGE: usize = 4096;
-#[repr(C, align(4096))]
-struct Storage([u8; WORDS * 64 * PAGE]);
-static mut STORAGE: Storage = Storage([0; WORDS * 64 * PAGE]);
+const CHUNK: u64 = 2 * 1024 * 1024;
+static BASE: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static PAGES: AtomicUsize = AtomicUsize::new(0);
 struct Heap(PageRuns<WORDS>);
+pub(crate) fn capacity(bytes: u64) -> u64 {
+    (bytes / 16).min((WORDS * 64 * PAGE) as u64) / CHUNK * CHUNK
+}
+/// # Safety
+/// Called once before allocation, for permanently reserved RAM aligned
+/// to PAGE and mapped writable NX only in the supervisor window.
+pub(crate) unsafe fn publish(base: *mut u8, bytes: u64) {
+    BASE.store(base, Ordering::Relaxed);
+    PAGES.store(bytes as usize / PAGE, Ordering::Release);
+}
+#[cfg(feature = "lab")]
+pub(crate) fn occupancy() -> (usize, usize) {
+    HEAP.0.occupancy(PAGES.load(Ordering::Acquire))
+}
 
 // Serialized BSP construction only. The countdown is disarmed on failure
 // so destructors always execute with an ordinary allocator.
@@ -29,7 +46,7 @@ pub(crate) mod failures {
 #[global_allocator]
 static HEAP: Heap = Heap(PageRuns::new());
 
-// SAFETY: Only this allocator manages STORAGE. Atomic claims give disjoint
+// SAFETY: Only this allocator manages the published frames. Atomic claims give disjoint
 // page runs, aligned for every accepted layout. Release/acquire orders reuse.
 // Neither operation allocates recursively or unwinds.
 unsafe impl GlobalAlloc for Heap {
@@ -41,14 +58,18 @@ unsafe impl GlobalAlloc for Heap {
         if layout.align() > PAGE {
             return core::ptr::null_mut();
         }
-        let Some(start) = self.0.take(layout.size().div_ceil(PAGE)) else {
+        let Some(start) = self
+            .0
+            .claim(layout.size().div_ceil(PAGE), PAGES.load(Ordering::Acquire))
+        else {
             return core::ptr::null_mut();
         };
-        (&raw mut STORAGE).cast::<u8>().wrapping_add(start * PAGE)
+        BASE.load(Ordering::Relaxed).wrapping_add(start * PAGE)
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        let base = (&raw mut STORAGE).cast::<u8>();
+        let base = BASE.load(Ordering::Relaxed);
         let offset = ptr.addr().wrapping_sub(base.addr());
-        self.0.release(offset / PAGE, layout.size().div_ceil(PAGE));
+        self.0
+            .return_run(offset / PAGE, layout.size().div_ceil(PAGE));
     }
 }

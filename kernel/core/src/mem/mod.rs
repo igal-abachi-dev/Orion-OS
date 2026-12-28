@@ -49,8 +49,8 @@ mod budget;
 use alloc::vec::Vec;
 pub use budget::{Allocation, Budget, Charge, Cost, Pages, Pool, TableFrames, Usage};
 pub(crate) use budget::{Backing, Label};
-mod rows;
-pub(crate) use rows::Rows;
+mod index;
+pub(crate) use index::{Indexed, Keys};
 mod slab;
 pub use slab::{ObjectId, Pin, Slab};
 /// The only heap growth site in the core. Build an empty buffer with its

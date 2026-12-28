@@ -4,10 +4,7 @@ use super::ring;
 use core::arch::{asm, x86_64::__cpuid_count};
 use quartz_abi::Error;
 use quartz_boot::xstate::Layout;
-use quartz_core::{
-    mem::{Budget, Charge, Cost},
-    syscall::TLS,
-};
+use quartz_core::{mem::Charge, syscall::TLS};
 
 #[cfg(feature = "lab")]
 pub(crate) static QUERIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -76,36 +73,38 @@ pub(crate) struct State<'a> {
     selectors: [u16; 4],
     fs: u64,
     tls: u64,
-    _charge: Charge<'a>,
+    _charge: Option<Charge<'a>>,
 }
 impl<'a> State<'a> {
-    pub(crate) fn new(b: &'a Budget<'a>, cpu: &Cpu) -> Result<Self, Error> {
-        // Fixed slot, charged even on the trapped fallback. The selected
-        // standard image uses only the CPU-validated 576 or 832 byte prefix.
-        let charge = b.charge(Cost {
+    // Standalone lab probes do not occupy a charged registry slot.
+    #[cfg(feature = "lab")]
+    pub(crate) fn new(b: &'a quartz_core::mem::Budget<'a>, cpu: &Cpu) -> Result<Self, Error> {
+        let mut s = Self::packed(cpu);
+        s._charge = Some(b.charge(quartz_core::mem::Cost {
             tables: 1,
-            ..Cost::default()
-        })?;
+            ..Default::default()
+        })?);
+        Ok(s)
+    }
+    // Temporary on the BSP stack until the registry precharges its
+    // aligned context slab. Never charge the same area a second time.
+    pub(crate) fn packed(cpu: &Cpu) -> Self {
         let mut s = Self {
             area: Area([0; 832]),
             layout: cpu.layout,
             selectors: [0; 4],
             fs: TLS,
             tls: TLS,
-            _charge: charge,
+            _charge: None,
         };
         s.reset();
-        Ok(s)
+        s
     }
-    pub(crate) fn worker(
-        b: &'a Budget<'a>,
-        cpu: &Cpu,
-        layout: quartz_abi::task::ThreadLayout,
-    ) -> Result<Self, Error> {
-        let mut state = Self::new(b, cpu)?;
+    pub(crate) fn worker(cpu: &Cpu, layout: quartz_abi::task::ThreadLayout) -> Self {
+        let mut state = Self::packed(cpu);
         state.tls = layout.tls();
         state.fs = state.tls;
-        Ok(state)
+        state
     }
     pub(crate) fn reset(&mut self) {
         self.selectors = [0; 4];

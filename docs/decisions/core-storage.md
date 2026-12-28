@@ -30,14 +30,17 @@ The same registry schedules the two-process G5 lab, G9 workers, G10's
 three-process group and the 13 supervised launches. Each process has its
 own root, frames and local handle namespace. The supervisor and its one
 outstanding child share a paying budget and have distinct refillable CPU
-quotas. The supervisor parks by generation-checked thread ID. Completion
-reaps the registered child before waking the supervisor. The child root
+quotas. Admission returns immediately. A generation-checked thread ID
+associates the supervisor with its child. Completion records a report without
+writing any saved supervisor registers. Cancellation retires the child before
+the next scheduling decision. The child root
 is reserved for reuse until manager teardown. Its leaves and the child's
 handles must be gone when the final management handle closes.
 
 G10 exercises the same loop twice. The first group runs three processes,
 including two threads sharing a root. The second runs the full supervision
 suite with 256 voluntary yields each from the manager and its first child.
+The manager stops a non-yielding second child after timer preemption.
 The former pass counters have no role in dispatch or eligibility.
 
 The process budget pays for process and context slab rows, a thread charge,

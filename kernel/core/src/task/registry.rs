@@ -22,7 +22,7 @@ impl<'a> Caller<'a> {
         self.budget
     }
     pub fn space(&self) -> Space {
-        // Slots 1 and 2 belong to the legacy boot fixtures.
+        // Roots 1 and 2 are reserved by the boot adapter.
         Space(3 + self.owner as u64)
     }
 }
@@ -40,9 +40,10 @@ pub struct Dispatch {
 mod workers;
 pub struct Registry<'a, T, const N: usize> {
     processes: Slab<'a, Caller<'a>, N>,
-    threads: Slab<'a, Thread<T>, N>,
+    threads: Slab<'a, Thread<T>, N, 2>,
     ready: Scheduler<'a, N>,
     owners: [bool; N],
+    recovery: Option<&'a Budget<'a>>,
     slots: [Option<ObjectId>; N],
 }
 impl<T, const N: usize> Default for Registry<'_, T, N> {
@@ -52,11 +53,20 @@ impl<T, const N: usize> Default for Registry<'_, T, N> {
             threads: Slab::new(Kind::Thread),
             ready: Scheduler::new(),
             owners: [false; N],
+            recovery: None,
             slots: [None; N],
         }
     }
 }
 impl<'a, T, const N: usize> Registry<'a, T, N> {
+    /// Reserve one slot for a trusted payer independent of other limits.
+    /// The unused part of its own charge budget must also be provisioned.
+    pub fn with_recovery(payer: &'a Budget<'a>) -> Self {
+        Self {
+            recovery: Some(payer),
+            ..Self::default()
+        }
+    }
     /// Publish a runnable thread only after every resource has been charged.
     pub fn admit(
         &mut self,
@@ -96,12 +106,19 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
         layout: Option<ThreadLayout>,
         context: T,
     ) -> Result<ObjectId, Error> {
-        let slot = self
-            .slots
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::Quota)?;
         let caller = self.processes.get(process, Kind::Process)?;
+        let reserved = self
+            .recovery
+            .is_some_and(|b| core::ptr::eq(b, caller.budget));
+        let ordinary = N.saturating_sub(usize::from(self.recovery.is_some()));
+        let slot = if reserved && ordinary < N && self.slots[ordinary].is_none() {
+            ordinary
+        } else {
+            self.slots[..ordinary]
+                .iter()
+                .position(Option::is_none)
+                .ok_or(Error::Quota)?
+        };
         // A payer cannot occupy the whole shared run queue, even by
         // creating more processes or leaving workers suspended.
         let mut used = 0;

@@ -281,9 +281,16 @@ pub(super) fn setup(mut t: Tables, state: &'static State) -> Checked<(Setup, Poo
     let ledger_bytes = (words as u64 * 4)
         .checked_next_multiple_of(PAGE)
         .ok_or(Error::Invalid)?;
+    // Reserve whole frame chunks before seeding the pool. The arena
+    // precedes the table ledger and bitmap in both address spaces.
+    let arena = crate::heap::capacity(r.bytes);
+    if arena == 0 {
+        return Err(Error::Quota);
+    }
+    let prefix_bytes = arena.checked_add(ledger_bytes).ok_or(Error::Quota)?;
     let bytes = (words as u64 * 8)
         .checked_next_multiple_of(PAGE)
-        .and_then(|n| n.checked_add(ledger_bytes))
+        .and_then(|n| n.checked_add(prefix_bytes))
         .ok_or(Error::Invalid)?;
     if bytes >= r.bytes || bytes > isize::MAX as u64 {
         return Err(Error::Quota);
@@ -305,7 +312,7 @@ pub(super) fn setup(mut t: Tables, state: &'static State) -> Checked<(Setup, Poo
     // SAFETY: The unique Tables token is consumed exactly once after boot.
     // Both disjoint planes and the bitmap are excluded from the pool.
     let slice = unsafe {
-        let ptr = METADATA as *mut u64;
+        let ptr = (METADATA + arena) as *mut u64;
         ptr.write_bytes(0, prefix + words);
         core::slice::from_raw_parts_mut(ptr, prefix + words)
     };
@@ -313,14 +320,14 @@ pub(super) fn setup(mut t: Tables, state: &'static State) -> Checked<(Setup, Poo
     let mut ram = [(0, 0); handoff::MAX * 2];
     for (row, r) in ram.iter_mut().zip(spans) {
         *row = if r.base.0 == base {
-            (base + ledger_bytes, r.bytes - ledger_bytes)
+            (base + prefix_bytes, r.bytes - prefix_bytes)
         } else {
             (r.base.0, r.bytes)
         };
     }
     let bitmap = Bitmap::seed(
         slice,
-        Frame::from_address(base + ledger_bytes)?,
+        Frame::from_address(base + prefix_bytes)?,
         &ram[..spans.len()],
     )?;
     if bitmap.remaining() != spans.iter().map(|r| r.bytes / PAGE).sum::<u64>() - bytes / PAGE {
@@ -335,6 +342,12 @@ pub(super) fn setup(mut t: Tables, state: &'static State) -> Checked<(Setup, Poo
             return Err(Error::Denied);
         }
         t.store(child, va, 39, entry).map_err(|_| Error::Invalid)?;
+    }
+    // SAFETY: The one-shot BSP setup owns the entire mapped range and
+    // excluded it from all frame leases. The allocator prefix does not
+    // overlap either borrowed bit plane. The direct alias is read-only.
+    unsafe {
+        crate::heap::publish(METADATA as *mut u8, arena);
     }
     Ok((
         Setup {
