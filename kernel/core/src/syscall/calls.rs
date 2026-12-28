@@ -154,6 +154,7 @@ impl Calls {
             return Err(Error::Busy);
         }
         vm.retire_private(caller.space())?;
+        events::retire(caps, caller.owner());
         caps.close_owner(caller.owner());
         Ok(())
     }

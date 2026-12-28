@@ -236,6 +236,10 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
     pub fn next_ready(&self, now: u64) -> Result<Option<u64>, Error> {
         self.ready.next_ready(now)
     }
+    /// Wait completion begins after idle, independent of the previous trap.
+    pub fn deferred(&mut self, id: ObjectId, begin: u64, end: u64) -> Result<(), Error> {
+        self.ready.service(self.thread(id)?.slot, begin, end)
+    }
     pub fn service(&mut self, id: ObjectId, now: u64) -> Result<(), Error> {
         let slot = self.thread(id)?.slot;
         self.ready.service(slot, self.ready.boundary(), now)

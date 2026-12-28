@@ -42,7 +42,7 @@ fn ops_a1_unknown_operation_cannot_carry_user_bytes() {
         *b"lab-pass",
         *b"USERDATA",
         0xffff800012345678u64.to_le_bytes(),
-        70u64.to_le_bytes(),
+        71u64.to_le_bytes(),
     ] {
         d.failure(id, u64::from_le_bytes(raw), Error::Unsupported, 3);
     }

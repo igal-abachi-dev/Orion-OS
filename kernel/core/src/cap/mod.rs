@@ -40,6 +40,12 @@ impl Issuer {
 pub trait References {
     fn acquire(&mut self, id: ObjectId) -> Result<(), Error>;
     fn release(&mut self, id: ObjectId);
+    /// Track actual handle rights independently from object pins.
+    fn handle(&mut self, _cap: Resolved, _opening: bool) {}
+    fn revoke_waits(&mut self, _branch: Branch<'_>) {}
+    fn retired_wait(&mut self) -> Option<LineageHold> {
+        None
+    }
     /// Pop one retired mapping's original issuers, including authorities
     /// outside the revoked subtree. Draining must require no allocation.
     fn retired_mapping(&mut self) -> Option<[Resolved; 2]> {
@@ -114,11 +120,35 @@ pub struct CSpaces<'a, H: References, const C: usize, const S: usize, const MAX:
     store: H,
     pages: Vec<HandlePage<'a>>,
     directory_limit: usize,
+    owners: usize,
+    owner_slots: usize,
     #[cfg(test)]
     steps: core::cell::Cell<usize>,
     _directory: Charge<'a>,
 }
 impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<'a, H, C, S, MAX> {
+    /// Partition directory capacity by stable owner number. Tombstones
+    /// from one process must never crowd another out of its guarantee.
+    pub fn for_owners(
+        store: H,
+        supervisor: &'a Budget<'_>,
+        owners: usize,
+        slots: u64,
+    ) -> Result<Self, Error> {
+        let slots = usize::try_from(slots).map_err(|_| Error::Quota)?;
+        if owners == 0 || owners > C || slots == 0 || slots > S {
+            return Err(Error::Invalid);
+        }
+        let bytes = slots
+            .div_ceil(WIDTH)
+            .checked_mul(owners)
+            .and_then(|n| n.checked_mul(size_of::<HandlePage<'a>>()))
+            .ok_or(Error::Quota)?;
+        let mut result = Self::with_directory(store, supervisor, bytes.div_ceil(4096) as u64)?;
+        result.owners = owners;
+        result.owner_slots = slots;
+        Ok(result)
+    }
     /// Reserve the supervisor's bounded generation directory up front.
     pub fn with_directory(store: H, supervisor: &'a Budget<'_>, pages: u64) -> Result<Self, Error> {
         let bytes = pages.checked_mul(4096).ok_or(Error::Quota)?;
@@ -131,6 +161,8 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             store,
             pages: directory,
             directory_limit: limit,
+            owners: C,
+            owner_slots: S,
             #[cfg(test)]
             steps: core::cell::Cell::new(0),
             _directory: charge,
@@ -242,7 +274,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         b: &'a Budget<'_>,
         mut cap: Resolved,
     ) -> Result<CapId, Error> {
-        if owner >= C {
+        if owner >= self.owners {
             return Err(Error::Denied);
         }
         if MAX == 0 || S == 0 {
@@ -259,7 +291,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             if page.used == WIDTH || page.page.as_ref().is_some_and(|payer| !payer.billed_to(b)) {
                 continue;
             }
-            if let Some(k) = (0..WIDTH.min(S - page.first)).find(|&j| {
+            if let Some(k) = (0..WIDTH.min(self.owner_slots - page.first)).find(|&j| {
                 (1..=MAX).contains(&page.meta[j].generation)
                     && page.rows.get(j).is_none_or(|row| row.entry.is_none())
             }) {
@@ -268,7 +300,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             }
         }
         let (i, k) = candidate.unwrap_or((self.pages.len(), 0));
-        if i == self.pages.len() && (next >= S || i >= self.directory_limit) {
+        if i == self.pages.len() && (next >= self.owner_slots || i >= self.directory_limit) {
             return Err(Error::Quota);
         }
         let seed = 1 + (owner % MAX as usize) as u32;
@@ -309,6 +341,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         };
         cap.key = Key::new(i, node_index)?;
         self.store.acquire(cap.object)?;
+        self.store.handle(cap, true);
         if i == self.pages.len() {
             self.pages.push(HandlePage {
                 order: i,
@@ -340,11 +373,11 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         Ok(id)
     }
     fn find(&self, owner: usize, id: CapId) -> Result<(usize, usize), Error> {
-        if owner >= C {
+        if owner >= self.owners {
             return Err(Error::Denied);
         }
         let idx = id.slot() as usize;
-        if idx >= S {
+        if idx >= self.owner_slots {
             return Err(Error::Denied);
         }
         let pos = self
@@ -398,6 +431,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         let key = Self::release(&mut self.store, page, k);
         let store = &self.store;
         tree::close(&mut self.pages, key, |k| store.retains_issuer(Issuer(k)));
+        self.drain_waits();
         Ok(())
     }
     /// Called after cancelling pending operations and removing local mappings.
@@ -437,7 +471,13 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
             store.retains_issuer(Issuer(k))
         });
     }
+    fn drain_waits(&mut self) {
+        while let Some(hold) = self.store.retired_wait() {
+            self.release_hold(hold);
+        }
+    }
     pub(crate) fn collect_lineage(&mut self) {
+        self.drain_waits();
         while let Some(pair) = self.store.retired_mapping() {
             for cap in pair {
                 self.collect_snapshot(cap);
@@ -456,12 +496,14 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         hooks.transfers(branch);
         let unmapped = hooks.mappings(branch, &mut self.store);
         hooks.waits(branch);
+        self.store.revoke_waits(branch);
         let count = tree::drain(&mut self.pages, cap.key, |page, k| {
             Self::release(&mut self.store, page, k);
         });
         for hold in hooks.cancelled_holds() {
             self.release_hold(hold);
         }
+        self.drain_waits();
         if unmapped {
             self.collect_lineage();
         }
@@ -475,6 +517,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         } else {
             slot.generation + 1
         };
+        store.handle(entry.cap, false);
         store.release(entry.cap.object);
         entry.cap.key
     }
@@ -519,8 +562,6 @@ fn user_g6_lookup_with_sixty_thousand_foreign_handles() {
         for (owner, id) in [(3, other), (7, first), (400, last), (65535, end)] {
             caps.steps.set(0);
             assert_eq!(caps.inspect(owner, id).unwrap().object, obj);
-            extern crate std;
-            std::println!("owner={owner} handle_comparisons={}", caps.steps.get());
             assert!((1..=16).contains(&caps.steps.get()));
         }
         assert_eq!(caps.inspect(3, last), Err(Error::Denied));

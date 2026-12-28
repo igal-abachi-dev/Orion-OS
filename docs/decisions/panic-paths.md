@@ -21,3 +21,20 @@ The [site inventory](panic-sites.txt) records normalized explicit fail-stop expr
 ## Limits
 
 The inventory is a source review alarm. It cannot detect every macro expansion, implicit index, arithmetic expression, borrow violation, dependency or assembly failure. The tests cover host models and single-core synthetic guests. They do not prove hardware fault tolerance or SMP serialization. Revisit the rollback and exclusivity assumptions before concurrent execution. The lab panic emits a sanitized basename, source line, fixed reason, build and run identifiers. It never formats panic arguments. Bare output excludes the detailed record.
+
+## USER-G6 indexed storage
+
+The index requires positive compile-time block width and key count. Only
+kernel code chooses these parameters. Row access and removal require a
+live internal index link. User handles must pass owner, slot and generation
+checks before the kernel follows such links. The index detaches every key
+before freeing the row. Retirement keeps the original authorities until
+the issuer cleanup queue drains.
+
+A region acquires its object pin before publishing leaves. Mapping rollback
+removes exactly the installed prefix. Unmap retains the complete alias
+record and pin while the HAL may need to restore a prefix. A missing live
+mapping or failed restore indicates broken kernel bookkeeping. Continue
+to fail closed in that case. Sparse blocks, cross-root revocation, failed
+unmap and rollback tests cover those transitions. The additional inline
+scale tests run only under the host test configuration.

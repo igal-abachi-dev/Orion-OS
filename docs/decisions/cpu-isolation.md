@@ -40,8 +40,9 @@ a stronger isolation claim.
 
 ## IPC-A1 thread state
 
-The private, 64-byte aligned slot is bounded at 832 bytes and charged
-one metadata page before use. CPUID leaf 0xD selects the active standard
+The private, 64-byte aligned slot is bounded at 832 bytes. The charged
+context slab holds two rows per block. Only standalone lab probes reserve
+a separate metadata page. CPUID leaf 0xD selects the active standard
 image (576 bytes for x87/SSE, 832 with AVX). CPU installation checks the
 active length after XSETBV. Bind the resulting CPU-local profile to the
 executing adapter. Reinstall it after resume and independently on every

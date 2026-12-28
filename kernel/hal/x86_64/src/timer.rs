@@ -113,6 +113,8 @@ fn sample() -> Result<u32> {
 }
 pub fn interrupt(start: u64) {
     if TICKS.load(Ordering::Relaxed) >= 3 {
+        #[cfg(feature = "lab")]
+        IDLE_IRQS.fetch_add(1, Ordering::Relaxed);
         disarm(Some(start));
         return;
     }
@@ -231,16 +233,44 @@ pub(crate) fn check_watchdog() -> bool {
     watchdog(0, 200_000);
     IRQ_LATE.load(Ordering::Relaxed) == before.saturating_add(1)
 }
+#[cfg(feature = "lab")]
 pub(crate) fn idle_until(at: u64) {
-    let ns = at.saturating_sub(now());
-    if ns == 0 {
-        return;
+    idle(Some(at))
+}
+pub(crate) fn idle(until: Option<u64>) {
+    if let Some(at) = until {
+        let Some(ns) = quartz_core::sched::remaining(at, now()) else {
+            return;
+        };
+        arm(ns);
+    } else {
+        disarm(None);
     }
-    arm(ns);
+    halt_masked();
+}
+fn halt_masked() {
     // SAFETY: Only the BSP timer and spurious vector are enabled. The
     // IDT is installed. Return masked even on a spurious wakeup.
     unsafe {
         asm!("sti", "hlt", "cli", options(nostack));
     }
     disarm(None);
+}
+
+#[cfg(feature = "lab")]
+static IDLE_IRQS: AtomicU32 = AtomicU32::new(0);
+/// Leave vector 48 pending with IF masked. Exercise the STI shadow at
+/// HLT, then queue another expiry before the first user slice is armed.
+#[cfg(feature = "lab")]
+pub(crate) fn probe_pending() -> bool {
+    fn queue() -> bool {
+        arm(1);
+        (0..100_000).any(|_| read(Input::Current) == 0)
+    }
+    let before = IDLE_IRQS.load(Ordering::Relaxed);
+    if !queue() {
+        return false;
+    }
+    halt_masked();
+    IDLE_IRQS.load(Ordering::Relaxed) != before && queue()
 }

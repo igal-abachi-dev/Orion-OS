@@ -112,6 +112,7 @@ fn user_e9_only_reviewed_storage_sites() {
         ("mem/index.rs", ".push("),
         ("mem/index.rs", "::reserve("),
         ("mem/index.rs", "use alloc::"),
+        ("mem/mod.rs", ".push("), // lab-only 129-page arena readback
         ("mem/mod.rs", ".try_reserve_exact("),
         ("mem/mod.rs", "use alloc::"),
         ("trace/mod.rs", ".push("), // fixed-size inline ring

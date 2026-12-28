@@ -113,3 +113,32 @@ fn user_g8_retired_proc_create_never_dispatches() {
     assert_eq!(ProcCreate as u64, 16);
     assert_eq!(dispatch(16, 0, |_| Some(Ok(42))), Err(Error::Unsupported));
 }
+
+#[test]
+fn ipc_a3_checked_time_samples() {
+    use quartz_abi::time::sample;
+    assert_eq!(sample(|_| 0), None);
+    let stable = |i: usize| [4, 10][i];
+    assert_eq!(quartz_abi::time::after(9, stable), Some(10));
+    assert_eq!(quartz_abi::time::after(10, stable), None);
+    assert_eq!(quartz_abi::time::after(11, stable), None);
+    let mut reads = 0;
+    assert_eq!(
+        sample(|_| {
+            reads += 1;
+            1
+        }),
+        None
+    );
+    assert_eq!(reads, 3);
+    let mut words = [2, 17, 4, 4, 21, 4].into_iter();
+    assert_eq!(sample(|_| words.next().unwrap()), Some(21));
+    for n in [70, 85, 86] {
+        assert!(quartz_abi::Syscall::try_from(n).is_ok());
+        assert_eq!(
+            quartz_abi::ReservedSyscall::try_from(n),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(dispatch::<()>(n, 0, |_| None), Err(Error::Unsupported));
+    }
+}

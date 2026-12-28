@@ -18,7 +18,6 @@ fn user_f1_reservations_are_unique_and_inert() {
         (AddressSpaceCreate, 67),
         (ThreadSetPriority, 68),
         (CpuQuotaSet, 69),
-        (WaitMany, 70),
         (VmoResize, 71),
         (VmoDecommit, 72),
         (ThreadSuspend, 73),
@@ -53,8 +52,6 @@ fn user_f1_reservations_are_unique_and_inert() {
 fn user_e10_extensions_cannot_dispatch() {
     for (op, n) in [
         (ObjectQuery, 84),
-        (WaitSetCreate, 85),
-        (WaitSetControl, 86),
         (PagerCreate, 88),
         (VmoCreatePaged, 89),
         (PagerSupply, 90),

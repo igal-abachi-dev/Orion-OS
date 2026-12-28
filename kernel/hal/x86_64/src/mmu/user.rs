@@ -56,6 +56,9 @@ impl quartz_core::syscall::Platform for &mut User<'_> {
     fn unmapped(&self, s: Space, a: u64) -> bool {
         self.root(s).is_ok() && self.leaf_in(s, a).is_none()
     }
+    fn publish_clock(&mut self, s: Space, m: Mapping, now: u64) -> Checked<()> {
+        self.write_clock(s, m, now)
+    }
     fn debug(&self, _msg: &str) {
         #[cfg(feature = "lab-log")]
         serial::line(format_args!("[QZ:LOG] {_msg}"));

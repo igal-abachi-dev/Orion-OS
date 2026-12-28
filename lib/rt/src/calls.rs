@@ -181,3 +181,53 @@ pub fn load_process(process: u64, manifest: &[u64]) -> Reply {
         ],
     )
 }
+
+pub fn clock_read() -> Reply {
+    call(Op::ClockRead as u64, [0; 6])
+}
+/// Success on the zero-argument clock operation negotiates the page.
+pub struct Clock(core::cell::Cell<u64>);
+impl Clock {
+    pub fn open() -> Result<Self, CallError> {
+        clock_read().map(|now| Self(core::cell::Cell::new(now)))
+    }
+    pub fn cached(&self) -> Reply {
+        let now = quartz_abi::time::after(self.0.get(), |i| {
+            // SAFETY: ClockRead negotiated a permanent, loader-owned read-only
+            // page in this process. The sampler requests aligned words 0 and 1.
+            // x86 orders these volatile loads. No Rust reference crosses a trap.
+            unsafe {
+                (quartz_abi::time::PAGE as *const u64)
+                    .wrapping_add(i)
+                    .read_volatile()
+            }
+        })
+        .map_or_else(clock_read, Ok)?;
+        self.0.set(now);
+        Ok(now)
+    }
+}
+pub fn event() -> Reply {
+    call(Op::EventCreate as u64, [0; 6])
+}
+pub fn signal(event: u64, set: u64, clear: u64) -> Reply {
+    call(Op::EventSignal as u64, [event, set, clear, 0, 0, 0])
+}
+pub fn event_wait(event: u64, mask: u64, deadline: u64) -> Reply {
+    call(Op::EventWait as u64, [event, mask, deadline, 0, 0, 0])
+}
+pub fn wait_set() -> Reply {
+    call(Op::WaitSetCreate as u64, [0; 6])
+}
+pub fn attach(set: u64, key: u64, event: u64, mask: u64) -> Reply {
+    call(Op::WaitSetControl as u64, [set, 1, key, event, mask, 0])
+}
+pub fn rearm(set: u64, key: u64, generation: u64) -> Reply {
+    call(Op::WaitSetControl as u64, [set, 2, key, 0, 0, generation])
+}
+pub fn remove(set: u64, key: u64, generation: u64) -> Reply {
+    call(Op::WaitSetControl as u64, [set, 3, key, 0, 0, generation])
+}
+pub fn wait_many(set: u64, count: u64, deadline: u64) -> Result<[u64; 4], CallError> {
+    words(Op::WaitMany as u64, [set, count, deadline, 0, 0, 0])
+}

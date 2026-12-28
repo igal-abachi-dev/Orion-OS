@@ -17,30 +17,50 @@ fn pick<const N: usize>(queue: &mut Scheduler<'_, N>) -> Checked<Slice> {
     }
 }
 pub(super) fn run(
-    vm: &Memory<'_, '_>,
+    vm: &mut Memory<'_, '_>,
     space: Space,
     f: &mut ring::Frame,
     state: &mut xstate::State<'_>,
-    ns: u64,
+    stop: u64,
 ) -> Checked<(u64, bool)> {
     vm.platform().switch(space)?;
     f.flags |= 1 << 9;
-    timer::arm(ns);
     let mut spurious = false;
-    let result = loop {
+    loop {
+        vm.publish_clock(space, timer::now())?;
+        // A pending interrupt belongs to the new turn only when its
+        // absolute stop time has arrived. Never mint another quantum.
+        let Some(ns) = quartz_core::sched::remaining(stop, timer::now()) else {
+            // No hardware IRQ was taken. In particular there is no EOI.
+            f.vector = 48;
+            f.error = 0;
+            return Ok((0, spurious));
+        };
+        timer::arm(ns);
         let trap = entry::enter(vm, space, f, state);
-        if trap.is_err() || f.vector != 255 {
-            break trap;
+        let fired = trap.is_ok() && f.vector == 48;
+        timer::disarm(fired.then_some(f.error));
+        let address = trap?;
+        if fired {
+            f.error = 0;
         }
-        // No EOI and no new time slice. Revalidate PC, SP and flags.
-        spurious = true;
-    };
-    let fired = result.is_ok() && f.vector == 48;
-    timer::disarm(fired.then_some(f.error));
-    if fired {
-        f.error = 0;
+        if f.vector == 255 {
+            spurious = true;
+        }
+        #[cfg(feature = "lab")]
+        if fired && timer::now() < stop {
+            EARLY.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+        if !(fired || f.vector == 255)
+            || quartz_core::sched::remaining(stop, timer::now()).is_none()
+        {
+            if f.vector == 255 {
+                f.vector = 48;
+                f.error = 0;
+            }
+            return Ok((address, spurious));
+        }
     }
-    result.map(|addr| (addr, spurious))
 }
 #[cfg(feature = "lab")]
 pub(super) fn yielded(f: &mut ring::Frame) -> bool {
@@ -88,6 +108,15 @@ pub(super) fn prove<'a>(
             &code,
             Access::ReadExecute,
         )?;
+        load_into(
+            &mut vm,
+            b,
+            space,
+            quartz_abi::time::PAGE,
+            PAGE,
+            &[],
+            Access::Read,
+        )?;
         for address in [STACK - PAGE, TLS] {
             load_into(&mut vm, b, space, address, PAGE, &[], Access::ReadWrite)?;
         }
@@ -105,7 +134,14 @@ pub(super) fn prove<'a>(
         let slice = pick(&mut queue)?;
         let i = slice.id;
         let f = &mut frames[i];
-        spurious |= run(&vm, spaces[i], f, &mut states[i], slice.ns)?.1;
+        spurious |= run(
+            &mut vm,
+            spaces[i],
+            f,
+            &mut states[i],
+            timer::now().saturating_add(slice.ns),
+        )?
+        .1;
 
         let why = if f.vector == 48 {
             irq[i] += 1;
@@ -158,3 +194,7 @@ pub(super) fn prove<'a>(
     ));
     Ok(())
 }
+
+#[cfg(feature = "lab")]
+pub(super) static EARLY: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);

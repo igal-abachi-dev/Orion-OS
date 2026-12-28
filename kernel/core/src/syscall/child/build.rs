@@ -181,6 +181,15 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         )?;
         load_into(vm, b, self.target, TLS, PAGE, &[], Access::ReadWrite)?;
         load_into(vm, b, self.target, BOOT, PAGE, startup, Access::Read)?;
+        load_into(
+            vm,
+            b,
+            self.target,
+            quartz_abi::time::PAGE,
+            PAGE,
+            &[],
+            Access::Read,
+        )?;
         if [STACK - PAGE, ARCHIVE, TOP - STACK_BYTES - PAGE, TOP]
             .into_iter()
             .any(|a| !vm.platform().unmapped(self.target, a))

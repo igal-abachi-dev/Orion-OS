@@ -1014,7 +1014,7 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | M1 BOOT | 13/13 | None in original scope |
 | M2 | 21/21, MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
 | Hardening | D1–D9, E1–E10, F1–F11, OPS-A1 and OPS-A4 | None (32/32) |
-| Additional hardening | 9/10, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes, G8 ProcLoad migration, G9 workers and G10 asynchronous supervision | G6 in progress. Six host checks passed. Final guest verification and independent review remain before IPC-A3. |
+| Additional hardening | 10/10, G6 indexing and capacity, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes, G8 ProcLoad migration, G9 workers and G10 asynchronous supervision | None in this pass. |
 | M3 | 2/15, IPC-A1 thread state and IPC-A2 preemption | IPC-A3 events, time and wait sets, OPS-A5 crash diagnostics, B1–B5 IPC and direct handoff, C1–C6 shared rings, revocation, recovery and stress |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
@@ -1022,7 +1022,7 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 
 **Earlier checkpoint** [USER-E8](#user-e8) passed at 097762b. [USER-E10](#user-e10) and [IPC-A1](#ipc-a1) code were captured in 579cf20. Independent reviews passed. The owner authorized M3 and requested a stop before M4. Preserve local edits and check the working tree on resume. Run local locked tests only. No GitHub Actions, real media or hardware.
 
-- **Resume at** [USER-G6](#user-g6) verification on 6d4ba66+dirty. Preserve the working tree, including untracked `kernel/core/src/mem/index.rs` and `kernel/hal/x86_64/src/execution/scale.rs`. Read the G6 evidence and checklist below before making further changes. Follow AGENTS.md, test first and require independent review and card evidence before moving on. Complete M3, then stop before M4.
+- **Resume at** [IPC-A3](#ipc-a3). G6 passed review and local CI on 4d6511a plus working changes. Follow AGENTS.md and preserve local edits. Complete M3, then stop before M4.
 - **Security review** Use synthetic denial tests only. The supplied threat examples motivate USER-G1, IPC-C6 and NET-C3. Ordinary handles cannot turn data into code. Interpreters can still process hostile data and authorized network grants can still be misused. M3 does not establish complete malware prevention. Verify release provenance, confined services, secret separation and egress later. See [ABI and security ownership](#abi-security-followup).
 - **G2 integration** Mappings retain their original issuers. For IPC-A3, B2 and C3, acquire a lineage hold for each pending transfer or wait and separately retain the object. Release the hold on its issuing directory on completion and teardown. On revoke, return every cancelled operation’s holds through Invalidate::cancelled_holds, including off-branch grants. G7 automatically retires matching holds. The G2 and G7 tests model these lifetimes. Real queues and delivery are still open.
 - **Remaining M3** A3 time, events and wait sets → B1 rendezvous, B2 grants, B3 cancellation, B4 inheritance, B5 measured handoff → C1 futex, C2 rings, C3 revocation, C4 restart, C6 seeded stress, C5 recovery gate. Include [OPS-A5](#ops-a5) after A3 and before C5. M4 has no implementation work in this pass.
@@ -1624,7 +1624,7 @@ The following map records the implementation requests and follow-up suggestions 
 <a id="user-g6"></a>
 #### USER-G6 · Index mappings, aliases and caller-local handles
 
-**Priority** P0 · **Status** In progress · **Depends on** [USER-G2](#user-g2)
+**Priority** P0 · **Status** Done · **Depends on** [USER-G2](#user-g2)
 
 - **Pre-M4 capacity gate** Replace eight global BSP slots, the four-per-payer ceiling and the 16 MiB user mapping window with charged, configurable limits. Demonstrate simultaneous driver and service admission while preserving a recovery reserve, cross-payer isolation and runtime guards. Verify larger user mappings against page-table and rollback tests.
 - **Description** Index mappings, aliases and caller-local handles.
@@ -1637,9 +1637,12 @@ The following map records the implementation requests and follow-up suggestions 
 - **Checkpoint 2026-12-28** In progress on 6d4ba66+dirty, Windows 11, Rust 1.100.0. Caller-local handle directory, packed charged indexes for aliases, exact regions and original issuers, targeted retirement, packed thread/XSAVE storage, cross-word arena allocation, 32 BSP slots with recovery reservation and 0x03000000..0x40000000 mapping window implemented in the working tree. Capacity tests use synthetic payers. No M4 drivers have been started.
 - **Evidence** PASS `cargo xtask test-host --case USER-G6` (6 tests including recovery and fragmentation). PASS `cargo test --locked --target-dir target/host-tests -p quartz-core --release --lib user_g6_ -- --nocapture` (4 tests, `out/evidence/review/USER-G6-counts.txt`). For 8, 64 and 256 MiB, 268306, 2785011 and 12843771 alias comparisons respectively. 13 handle comparisons beside 60000 foreign handles. One revoke beside 8000 unrelated pins used 117 region comparisons and 3864 directory walks.
 - **Guest evidence** PASS `cargo xtask test-boot --arch x86_64 --case USER-G5` before the final recovery-slot edit, Q35 TCG `out/evidence/USER-G5/20261228T120031Z-65228-e0ad3a34` and `out/evidence/USER-G5/20261228T120048Z-65228-84e6a961`. Scale variant checked 8000 unrelated mappings, removal under quota pressure and full refund. Sample 2077167 ns interrupt-off revoke, 1634 arena pages in use, 1652 table charges, largest free run 12702 pages. One cold sample cannot establish a scheduler latency bound.
-- **Resume checklist** Add upper-edge, guard and overflow syscall tests, scheduler accounting and peer progress after delayed service, warm revoke timing and deterministic masked-work bounds, and exercise the end of a 129-page guest allocation. Check actual limits under rollback and pressure. Reconcile README, ABI, CPU isolation, storage and panic-path docs. Review the USER-F11 inventory diff before updating it. Preserve the allocation and USER-F5 mutation checks.
-- **Verification remaining** Run `cargo test --locked --target-dir target/host-tests -p quartz-core`, `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites`, `cargo xtask test-host --case <ID>` for USER-G6, USER-D5, USER-F5, USER-E9, then `cargo xtask test-boot --arch x86_64 --case <ID>` for USER-G5, G9, G10, G4, E8, F10, G3 (each with USER- prefix), IPC-A1, IPC-A2, MEM-C2 and MEM-C4. Run `cargo xtask layering` and `cargo xtask ci` on stable sources. Obtain final independent core and unsafe/ABI reviews. Keep G6 open until these checks and the acceptance criteria pass.
-- **Blocker** Paused at owner request. No external blocker identified. Next is IPC-A3, including all-waiting idle and stale timer IRQ handling. Keep the portable dispatcher split ahead of IPC-B1.
+- **Completed follow-up** Upper-window and overflow syscall tests, quota and peer progress, packed readback, work bounds, documentation and panic inventory reviewed.
+- **Verification scope** Synthetic payers and Q35 TCG. Multi-core and actual device behavior remain outside this gate.
+- **Review follow-up** Resumed on 4d6511a. Both reviewers flagged a one-page handle directory that could not serve 32 independent owners. The new 32 × 128 simultaneous grant test reproduced Quota. The BSP now precharges whole directory pages per owner and rejects each 129th grant without reducing another owner's capacity. Init occupies its payer's dedicated recovery slot. Both reviewers approved the correction for the single-core synthetic profile.
+- **Evidence** 4d6511a+dirty · Windows 11, Rust 1.100.0 · PASS `cargo test --locked --target-dir target/host-tests -p quartz-core --no-fail-fast` and `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites` after reviewing the inventory. PASS `cargo xtask test-boot --arch x86_64 --case USER-G5`, Q35 TCG, `out/evidence/USER-G5/20261228T194449Z-13672-e4c30884` and `out/evidence/USER-G5/20261228T194504Z-13672-4053e167`. All 129 pages read back. Cold revoke 1930352 ns, maximum of eight warm samples 246201 ns. Peer selected immediately after delayed service in the scheduler model. The bounds are on work and dispatch order. No physical real-time guarantee.
+- **Blocker** None.
+- **Evidence** 4d6511a+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-host --case USER-G6` · 2026-12-28 PASS 9 tests. PASS cargo xtask test-host --case <ID> for USER-D5, USER-E9, USER-F5. PASS cargo xtask test-boot --arch x86_64 --case <ID> for USER-G5, USER-G9, USER-G10, USER-G4, USER-E8, USER-F10, USER-G3, IPC-A1, IPC-A2, MEM-C2, MEM-C4. Per-case records under out/evidence/<ID>/20261228T194449Z through 194915Z. Removed host std prints after the first layering failure. Retained work assertions and added exact page and walk bounds. PASS cargo xtask layering and cargo xtask ci out/evidence/CI/20261228T194900Z/job.json. Independent core and ABI/unsafe reviewers approved after the 32-owner directory fix. The time samples do not establish physical deadlines. · `out/evidence/review/USER-G6.txt`
 
 <a id="ipc"></a>
 ## Epic IPC · Scheduling, IPC and service recovery
@@ -1684,7 +1687,7 @@ Blocking and preemption preserve process state and service availability. Before 
 <a id="ipc-a3"></a>
 #### IPC-A3 · Deliver time and events
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-A2](#ipc-a2), [USER-G7](#user-g7)
+**Priority** P0 · **Status** In progress · **Depends on** [IPC-A2](#ipc-a2), [USER-G7](#user-g7)
 
 - **Scheduler follow-up** Idle with interrupts enabled when every participant waits, including no timed deadline. Close the check-to-sleep race. Test an interrupt just before halt, an early stale timer from the preceding syscall, a genuine expiry and a late expiry across refill. Recheck the active absolute deadline and rearm any remaining interval without charging a fresh slice. Exercise Intel and AMD feature and timer profiles.
 - **Description** Support deadlines without polling. Specify clock-page freshness and a bounded fallback. Review revocable direct counter access for trusted audio only, including migration and restoration of TSD. Keep the default denial. Include VM signals alongside messages, IRQs, timers and client exit in the wait design.
@@ -1693,6 +1696,8 @@ Blocking and preemption preserve process state and service availability. Before 
 - **Acceptance criteria** Expired waits return once. Signal-before-wait is preserved. Reader retries on a torn time-page sample. State a maximum publication interval, bound retries and use ClockRead for fresh time or stalled updates. If approved, a non-delegable counter grant may clear TSD only for its holder. Test alternating trusted and untrusted threads, revocation before the next return to user mode, CPU migration, discontinuity after suspend and denial of RDTSC and RDTSCP to other tasks.
 - **ABI review before implementation** Specify a reusable, capability-owned wait set for WaitMany (70), WaitSetCreate (85) and WaitSetControl (86). Charge registrations. Return bounded batches of user keys, registration generations and readiness flags. Define attach, rearm, remove, deadlines, overflow and fair draining before activation. Test signal during registration, revoke during dequeue, key reuse, short output, saturation and peer death. Keys carry no authority.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-A3`
+- **Owner** Codex
+- **Started** 2026-12-28
 
 <a id="ipc-b"></a>
 ### IPC-B · Enabler · Transfer messages and capabilities atomically

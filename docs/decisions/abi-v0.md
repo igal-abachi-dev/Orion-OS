@@ -26,7 +26,6 @@ returns Unsupported before any handler runs. No startup grants change.
 | 67 | `AddressSpaceCreate` | Resource and scheduling policy |
 | 68 | `ThreadSetPriority` | Resource and scheduling policy |
 | 69 | `CpuQuotaSet` | Resource and scheduling policy |
-| 70 | `WaitMany` | Combined bounded wait |
 | 71 | `VmoResize` | VMO lifetime |
 | 72 | `VmoDecommit` | VMO lifetime |
 | 73 | `ThreadSuspend` | Authorized debugging |
@@ -39,7 +38,6 @@ returns Unsupported before any handler runs. No startup grants change.
 | 80 | `VcpuInjectInterrupt` | Virtualization |
 | 81 | `IpcReplyRecv` | One-shot reply followed by a bounded receive |
 | 84 | `ObjectQuery` | Authorized handle metadata |
-| 85–86 | `WaitSetCreate`, `WaitSetControl` | Reusable wait registration |
 | 88–90 | `PagerCreate`, `VmoCreatePaged`, `PagerSupply` | File pager |
 | 91 | `VmoRestrict` | Irreversible restrictions |
 
@@ -78,8 +76,11 @@ it running. Normal thread exit releases its context. The last started
 thread also abandons pending workers and tears down the process.
 An unhandled fault stops every sibling before retiring the address space.
 Other processes retain their own mappings, grants and scheduling state.
-The BSP registry caps each paying budget at four of its eight slots,
+The BSP registry caps each paying budget at 16 of its 32 slots,
 including suspended workers and any other processes billed to that budget.
+Individual budgets may impose smaller limits. The trusted init payer gets
+one dedicated slot, occupied by init from admission. Ordinary work cannot
+consume that slot even when init is absent.
 
 68 remains reserved. Its proposed ThreadSetPriority request takes the
 thread handle, record address and byte count. Snapshot five little-endian
@@ -174,7 +175,7 @@ decoding. Successful creation and derivation return a handle in word one.
 
 Access encodings are 1 (R), 3 (RW) and 5 (RX). Protection and unmap
 require an exact mapping extent. The initial Q35 process has a separate
-user mapping window from 0x03000000 up to 0x04000000 exclusive.
+user mapping window from 0x03000000 up to 0x40000000 exclusive (976 MiB). The entire checked extent must fit.
 The lab-log build grants one message of 1–64 ASCII letters, digits and
 spaces to init. The default build issues no debug grant.
 
@@ -309,3 +310,58 @@ Reserve the reply and handle before dispatch at ThreadStart. The runnable
 supervisor receives the token only on fault. Exit, failed dispatch and stop
 release any unused reservation without allocating during fault handling.
 The parent can close both task handles after waiting to release the record.
+
+## IPC-A3 event and clock ABI
+
+All calls reject nonzero spare inputs. Errors clear outputs. EventCreate (8)
+and WaitSetCreate (85) take no inputs. They charge the current process and
+return a local handle. The event grants WAIT, SIGNAL, DERIVE and REVOKE.
+The set grants WAIT and MANAGE only. Neither introduces external authority.
+EventSignal (9) takes an event, set mask and clear mask. Disjoint bit sets
+coalesce under one lock. EventWait (10) takes an event, nonzero mask and
+absolute monotonic deadline in ns. It atomically consumes and returns the
+matching bits. Zero polls. A ready source wins over an expired deadline.
+Timeout is final. No user counter access is approved.
+
+WaitSetControl (86) takes set, operation, key, source, mask, generation.
+Attach (1) requires generation zero and an event with WAIT. It returns
+a fresh nonzero 32-bit generation. Rearm (2) and remove (3) require that
+generation and zero source and mask. Duplicate keys are Busy. Reuse never
+restores a generation. Exhaustion fails with Quota. Each registration
+retains the object and a revocable issuer hold and costs one queued unit.
+The BSP pool has 64 entries and each payer is capped at 16. An event can
+represent notifications from a future IRQ binding, endpoint, peer death
+or VM adapter. These producers require their own authority checks.
+
+WaitMany (70) takes set, capacity (1 or 2) and absolute deadline. Each
+register pair contains the key followed by generation in bits 0–31 and
+flags in bits 32–63 (ready 1, cancelled 2). Unused pairs are zero.
+Delivery disarms that registration. Recheck source state before rearm.
+This call never consumes source bits. Continue rotating after the last
+result, leaving excess results armed. A revoked registration reports
+cancellation once and cannot be rearmed. Close or remove releases it.
+The BSP serializes registration, signal, revoke and dequeue. Revalidate
+blocked operations before resuming. Keys never confer authority.
+
+ClockRead (29) takes no inputs and returns current boot-relative ns.
+At 0x803000 a private read-only, non-executable page contains two aligned
+u64 values, sequence then timestamp. The sequence is odd while changing.
+Refresh before user entry, at most one 1 ms quantum of scheduled user
+time between refreshes, subject to interrupt delay. No freshness promise
+during descheduling or suspend. Retry up to three times on a torn read,
+then use ClockRead. Repeat or backward samples also fall back to ClockRead.
+Use ClockRead directly for a fresh deadline. TSD stays
+set on all returns. Recalibrate and republish before resume or migration
+once either is supported.
+
+An empty poll returns Timeout. The maximum u64 deadline is untimed.
+Capacity outside 1–2 or a zero attach mask is Invalid. A mismatched or
+removed generation is Stale. Signal needs SIGNAL. Waiting and attaching
+a source need WAIT on that source. Set control requires MANAGE. The
+last SIGNAL handle closing, including at producer teardown, gives
+PeerGone after buffered bits drain (flag 4 for set results). Revoke
+cancels even disarmed subscriptions and releases the source reference.
+Set close cancels pending set waits and releases all registrations.
+Successful WaitSetCreate discovers 70/85/86 together. Older dispatchers
+return Unsupported. Successful zero-argument ClockRead discovers the
+clock page. The lab-only selector probe remains a separate entry check.

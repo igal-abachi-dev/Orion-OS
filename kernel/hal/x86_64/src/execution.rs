@@ -194,7 +194,7 @@ fn boot_budget(slots: u64) -> Result<Budget<'static>> {
             tables: 384,
             slots,
             pinned: 4,
-            ..Cost::default()
+            queued: 16,
         },
         Cost::default(),
     )
@@ -226,6 +226,14 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
             if b.used() != Cost::default() || pool.remaining() != baseline {
                 return Err("scheduler leak");
             }
+        }
+        if matches!(handoff::fault(), 37 | 38) {
+            processes::start(setup, pool, bytes)
+                .inspect_err(|e| serial::line(format_args!("[QZ:EVENT-ERR] {e:?}")))
+                .map_err(|_| "events")?;
+            serial::line(format_args!(
+                "[QZ:EVENT] clock ro batch revoke peer-gone timeout idle recovered pending stale expired"
+            ));
         }
         if handoff::fault() == 34 {
             processes::start(setup, pool, bytes).map_err(|_| "group progress")?;

@@ -932,3 +932,229 @@ fn user_g5_local_profile_rejects_foreign_and_missing_calls() {
     assert_eq!(b.used().pages, 0);
     assert_eq!(caps.inspect(0, handle), Err(Error::Stale));
 }
+
+#[test]
+fn user_g6_mapping_window_guards_and_checked_end() {
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            tables: 32,
+            slots: 12,
+            pages: 8,
+            objects: 4,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let mut c =
+        Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &b, 1).unwrap();
+    let sid = c.store_mut().space.insert(&b, LAB).unwrap();
+    let obj = c.store_mut().vm.create(&b, Rights::MANAGE, 4096).unwrap();
+    let rights = Rights::MAP | Rights::REVOKE | Rights::DERIVE;
+    let space = c.grant(0, &b, sid, rights).unwrap();
+    let rights = rights | Rights::READ;
+    let root = c.grant(0, &b, obj, rights).unwrap();
+    c.store_mut().release(sid);
+    c.store_mut().release(obj);
+    use quartz_abi::task::{MAP_END, MAP_START};
+    let mut calls = Calls::default();
+    let mut child = Child::new(());
+    let baseline = b.used();
+    for (at, len, want) in [
+        (MAP_START - 4096, 4096, Error::Denied),
+        (MAP_END, 4096, Error::Denied),
+        (MAP_END - 4096, 8192, Error::Denied),
+        (u64::MAX - 4095, 4096, Error::Invalid),
+        (MAP_START, u64::MAX, Error::Invalid),
+    ] {
+        for op in [Op::VmMap, Op::VmUnmap, Op::VmProtect] {
+            let args = [
+                space.raw(),
+                root.raw(),
+                at,
+                0,
+                len,
+                u64::from(op != Op::VmUnmap),
+            ];
+            assert_eq!(
+                calls.handle(&mut c, &b, op as u64, args, &mut child).status,
+                want as u64
+            );
+            assert_eq!(b.used(), baseline);
+        }
+    }
+    for at in [MAP_START, 0x0400_0000, MAP_END - 4096] {
+        for op in [Op::VmMap, Op::VmUnmap] {
+            let args = [
+                space.raw(),
+                root.raw(),
+                at,
+                0,
+                4096,
+                u64::from(op == Op::VmMap),
+            ];
+            assert_eq!(
+                calls.handle(&mut c, &b, op as u64, args, &mut child).status,
+                0
+            );
+        }
+        assert_eq!(b.used(), baseline);
+    }
+}
+
+#[test]
+fn ipc_a3_wait_set_rearm_revoke_peer_loss_and_refunds() {
+    use quartz_core::{sched::CpuQuota, task::Registry};
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            objects: 16,
+            slots: 16,
+            tables: 80,
+            threads: 2,
+            queued: 3,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let q = CpuQuota::new(10, 10).unwrap();
+    {
+        let mut tasks = Registry::<(), 4>::default();
+        let id = tasks.admit(&b, &q, ()).unwrap();
+        let mut caps =
+            Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &b, 1).unwrap();
+        let caller = tasks.caller(id).unwrap();
+        macro_rules! req {
+            ($op:ident, $args:expr) => {
+                events::request(&mut caps, caller, id, Op::$op as u64, $args, 3).unwrap()
+            };
+        }
+        for args in [
+            [0, 1, 1, 1, 0, 0],
+            [0, 1, 1, 1, 1, 1],
+            [0, 2, 3, 1, 0, 0],
+            [0, 3, 1, 0, 1, 0],
+            [0, 4, 1, 0, 0, 0],
+        ] {
+            assert_eq!(req!(WaitSetControl, args), Err(Error::Invalid));
+        }
+        let event = req!(EventCreate, [0; 6]).unwrap().unwrap()[0];
+        let set = req!(WaitSetCreate, [0; 6]).unwrap().unwrap()[0];
+        let watch = caps
+            .derive(0, &b, event.try_into().unwrap(), Rights::WAIT, None)
+            .unwrap()
+            .raw();
+        assert_eq!(
+            req!(EventSignal, [watch, 1, 0, 0, 0, 0]),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            req!(EventSignal, [event, 1, 1, 0, 0, 0]),
+            Err(Error::Invalid)
+        );
+        for _ in 0..100 {
+            req!(EventSignal, [event, 1, 0, 0, 0, 0]).unwrap();
+        }
+        let mut generations = [0; 3];
+        for (key, generation) in generations.iter_mut().enumerate() {
+            *generation = req!(WaitSetControl, [set, 1, key as u64, watch, 1, 0])
+                .unwrap()
+                .unwrap()[0];
+        }
+        assert_eq!(
+            req!(WaitSetControl, [set, 1, 3, watch, 1, 0]),
+            Err(Error::Quota)
+        );
+        for n in [0, 3, u64::MAX] {
+            assert_eq!(req!(WaitMany, [set, n, 0, 0, 0, 0]), Err(Error::Invalid));
+        }
+        let batch = req!(WaitMany, [set, 2, 0, 0, 0, 0]).unwrap().unwrap();
+        assert_eq!(
+            batch,
+            [0, generations[0] | 1 << 32, 1, generations[1] | 1 << 32]
+        );
+        req!(WaitSetControl, [set, 2, 0, 0, 0, generations[0]]).unwrap();
+        assert_eq!(req!(WaitMany, [set, 1, 0, 0, 0, 0]).unwrap().unwrap()[0], 2);
+        assert_eq!(
+            req!(EventWait, [watch, 1, 0, 0, 0, 0]),
+            Ok(Some([1, 0, 0, 0]))
+        );
+        assert_eq!(req!(EventWait, [watch, 1, 3, 0, 0, 0]), Err(Error::Timeout));
+        req!(WaitSetControl, [set, 3, 0, 0, 0, generations[0]]).unwrap();
+        let g = req!(WaitSetControl, [set, 1, 0, watch, 1, 0])
+            .unwrap()
+            .unwrap()[0];
+        assert_ne!(g, generations[0]);
+        assert_eq!(
+            req!(WaitSetControl, [set, 3, 0, 0, 0, generations[0]]),
+            Err(Error::Stale)
+        );
+        assert_eq!(req!(WaitMany, [set, 2, 10, 0, 0, 0]), Ok(None));
+        assert_eq!(events::next(&mut caps), Some(10));
+        caps.revoke(0, event.try_into().unwrap(), &mut Calls::default())
+            .unwrap();
+        let (woken, reply) = events::pop(&mut caps, 5).unwrap();
+        assert_eq!(woken, id);
+        assert_eq!(reply.unwrap()[1] >> 32, 2);
+        assert!(events::pop(&mut caps, 5).is_none());
+        caps.close(0, set.try_into().unwrap()).unwrap();
+        assert_eq!(b.used().queued, 0);
+        let base = b.used();
+        let old = caps
+            .derive(0, &b, event.try_into().unwrap(), Rights::WAIT, None)
+            .unwrap();
+        assert_eq!(req!(EventWait, [old.raw(), 1, 30, 0, 0, 0]), Ok(None));
+        let pressure = b.charge(b.available()).unwrap();
+        caps.revoke(0, event.try_into().unwrap(), &mut Calls::default())
+            .unwrap();
+        assert_eq!(events::pop(&mut caps, 5), Some((id, Err(Error::Cancelled))));
+        assert!(events::pop(&mut caps, 30).is_none());
+        drop(pressure);
+        assert_eq!(b.used(), base);
+        let doomed = req!(WaitSetCreate, [0; 6]).unwrap().unwrap()[0];
+        req!(WaitSetControl, [doomed, 1, 0, event, 1, 0]).unwrap();
+        assert_eq!(req!(WaitMany, [doomed, 1, 30, 0, 0, 0]), Ok(None));
+        let pressure = b.charge(b.available()).unwrap();
+        caps.close(0, doomed.try_into().unwrap()).unwrap();
+        assert_eq!(events::pop(&mut caps, 5), Some((id, Err(Error::Cancelled))));
+        assert!(events::pop(&mut caps, 30).is_none());
+        drop(pressure);
+        assert_eq!(b.used(), base);
+        assert_eq!(req!(EventWait, [event, 1, 30, 0, 0, 0]), Ok(None));
+        let pressure = b.charge(b.available()).unwrap();
+        events::retire(&mut caps, 0);
+        assert!(events::pop(&mut caps, 30).is_none());
+        drop(pressure);
+        assert_eq!(b.used(), base);
+        let watch = caps
+            .derive(0, &b, event.try_into().unwrap(), Rights::WAIT, None)
+            .unwrap()
+            .raw();
+        assert_eq!(req!(EventWait, [watch, 1, 9, 0, 0, 0]), Ok(None));
+        assert!(events::pop(&mut caps, 8).is_none());
+        assert_eq!(events::pop(&mut caps, 9), Some((id, Err(Error::Timeout))));
+        assert!(events::pop(&mut caps, 10).is_none());
+        assert_eq!(req!(EventWait, [watch, 1, u64::MAX, 0, 0, 0]), Ok(None));
+        assert_eq!(events::next(&mut caps), None);
+        caps.close(0, event.try_into().unwrap()).unwrap();
+        assert_eq!(events::pop(&mut caps, 15), Some((id, Err(Error::PeerGone))));
+        assert_eq!(b.used().queued, 0);
+    }
+    assert_eq!(b.used(), Cost::default());
+}

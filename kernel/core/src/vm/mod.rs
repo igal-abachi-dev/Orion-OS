@@ -216,13 +216,9 @@ mod scale {
                 .unwrap();
                 assert_eq!(a.counts(frame), (1, 0, 0));
             }
-            extern crate std;
             let steps = a.cpu.visits();
-            std::println!(
-                "extent_mib={mib} comparisons={steps} directory_walks={} pages={}",
-                a.cpu.walks(),
-                a.cpu.pages()
-            );
+            assert!(a.cpu.walks() < 6000 * n);
+            assert_eq!(a.cpu.pages(), n.div_ceil(48) as usize);
             assert!(steps < 512 * n, "{mib} MiB {steps} comparisons");
             for i in 0..n {
                 let k = (i * 4051) % n;

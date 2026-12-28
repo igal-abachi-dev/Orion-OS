@@ -111,3 +111,43 @@ fn ipc_a2_deferred_service_consumes_parent_and_child_once() {
     assert_eq!(s.spent(0), Ok(11));
     assert_eq!(s.pick(100), Ok(None));
 }
+
+#[test]
+fn user_g6_delayed_service_preserves_peer_turn_and_debit() {
+    for elapsed in [4, 5, 6, 19, 20, 21, 1_000_006] {
+        let bank = budget(32);
+        let payer = CpuQuota::new(5, 20).unwrap();
+        let peer = CpuQuota::new(5, 20).unwrap();
+        let mut s = Scheduler::<32>::new();
+        s.admit(0, &bank, &payer, Band::Normal).unwrap();
+        s.admit(31, &bank, &peer, Band::Normal).unwrap();
+        assert_eq!(s.pick(0).unwrap().unwrap().id, 0);
+        s.finish(1, Switch::Yield).unwrap();
+        s.service(0, 1, elapsed).unwrap();
+        assert_eq!(s.overruns(), u64::from(elapsed > 5));
+        assert_eq!(s.spent(0), Ok(elapsed));
+        assert_eq!(s.spent(31), Ok(0));
+        assert_eq!(s.pick(elapsed).unwrap().unwrap().id, 31);
+        s.finish(elapsed + 1, Switch::Yield).unwrap();
+        assert_eq!(s.spent(31), Ok(1));
+        assert_eq!(payer.slice(elapsed), Ok(5u64.saturating_sub(elapsed % 20)));
+    }
+}
+
+#[test]
+fn ipc_a3_pending_irq_and_idle_boundary() {
+    assert_eq!(next_interrupt(None, None), None);
+    assert_eq!(next_interrupt(None, Some(9)), Some(9));
+    assert_eq!(next_interrupt(Some(10), Some(9)), Some(9));
+    assert_eq!(next_interrupt(Some(8), Some(9)), Some(8));
+    let mut stop = deadline(10, 20, Some(28));
+    assert_eq!(stop, 28);
+    for now in 10..28 {
+        assert_eq!(remaining(stop, now), Some(28 - now));
+    }
+    assert_eq!(remaining(stop, 28), None);
+    assert_eq!(remaining(stop, 99), None);
+    stop = deadline(u64::MAX - 1, 8, None);
+    assert_eq!(stop, u64::MAX);
+    assert_eq!(remaining(stop, u64::MAX - 1), Some(1));
+}

@@ -370,7 +370,7 @@ fn check(
             "MEM-C3" => 2,
             "MEM-C4" => 3,
             "USER-B3" => 4,
-            "USER-C1" | "IPC-A1" | "IPC-A2" | "USER-G3" | "USER-G5" | "USER-G9" => 5,
+            "USER-C1" | "IPC-A1" | "IPC-A2" | "IPC-A3" | "USER-G3" | "USER-G5" | "USER-G9" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
@@ -427,6 +427,10 @@ fn check(
         }
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
+        }
+        if case == "IPC-A3" {
+            e.markers
+                .push("[QZ:EVENT] clock ro batch revoke peer-gone timeout idle recovered pending stale expired".into());
         }
         if case == "IPC-A2" {
             e.markers.push(
@@ -616,8 +620,8 @@ fn check(
     let plan = Plan {
         x86_model: match variant {
             13 | 19 | 24 | 27 => X86Model::Milan,
-            14 | 20 | 25 | 28 => X86Model::Turin,
-            15 | 21 | 26 => X86Model::GraniteRapids,
+            14 | 20 | 25 | 28 | 37 => X86Model::Turin,
+            15 | 21 | 26 | 38 => X86Model::GraniteRapids,
             22 => X86Model::NoXsave,
             29 => X86Model::Unqualified,
             30 => X86Model::NoArchCaps,
@@ -674,7 +678,7 @@ fn check(
             if variant==36 {
                 let sample=serial.lines().find_map(|s|s.strip_prefix("[QZ:SCALE] unrelated=8000 reclaimed "));
                 let field=|key:&str| sample?.split_whitespace().find_map(|s|s.strip_prefix(key)?.parse::<u64>().ok());
-                if !matches!((field("used="),field("charged="),field("largest="),field("revoke_ns=")),(Some(used),Some(billed),Some(1..),Some(1..)) if used>1024 && billed>=used){
+                if !matches!((field("used="),field("charged="),field("largest="),field("revoke_ns="),field("warm_max_ns="),field("probe_pages=")),(Some(used),Some(billed),Some(1..),Some(1..),Some(1..),Some(129)) if used>1024 && billed>=used){
                     return Err(BootError::GuestEvent("invalid G6 occupancy or revoke sample".into()));
                 }
             }
@@ -753,7 +757,9 @@ fn check(
                 ("USER-F8", _) => "nested-ist",
                 ("OPS-A4" | "USER-F11", _) if bare => "bare-no-panic-detail",
                 ("OPS-A4" | "USER-F11", _) => "lab-panic-location",
-                ("USER-F10" | "IPC-A1" | "USER-G3" | "USER-G4", _) => plan.x86_model.name(),
+                ("USER-F10" | "IPC-A1" | "IPC-A3" | "USER-G3" | "USER-G4", _) => {
+                    plan.x86_model.name()
+                }
                 ("IPC-A2", _) => "timer-preemption",
                 ("USER-E7", _) => "cpu-domain-controls",
                 ("USER-E6", _) if !repeat => "kernel-layout-baseline",
@@ -832,6 +838,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "USER-F8" => &[12],
         "USER-F10" => &[13, 14, 15],
         "IPC-A1" => &[19, 20, 21, 22],
+        "IPC-A3" => &[37, 38],
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],

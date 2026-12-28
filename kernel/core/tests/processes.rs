@@ -282,3 +282,48 @@ fn user_g6_capacity_separate_service_payers_and_recovery() {
     drop(tasks);
     assert!(banks.iter().all(|b| b.used() == Cost::default()));
 }
+
+#[test]
+fn user_g6_each_admitted_owner_retains_directory_capacity() {
+    use quartz_abi::{Kind, Rights};
+    use quartz_core::{cap::CSpaces, mem::Slab};
+    let banks: [_; 32] = std::array::from_fn(|_| {
+        Budget::new(
+            Cost {
+                objects: 4,
+                threads: 1,
+                slots: 129,
+                tables: 64,
+                ..Cost::default()
+            },
+            Cost::default(),
+        )
+        .unwrap()
+    });
+    let supervisor = bank(1, 128, 0);
+    let quota = CpuQuota::new(1, 1).unwrap();
+    {
+        let mut registry = Registry::<(), 32>::with_recovery(&banks[31]);
+        let mut objects = Slab::<_, 1>::new(Kind::Event);
+        let obj = objects.insert(&supervisor, ()).unwrap();
+        let mut caps =
+            CSpaces::<_, 65536, 65536>::for_owners(objects, &supervisor, 32, 128).unwrap();
+        let mut grants = Vec::new();
+        for b in &banks {
+            let id = registry.admit(b, &quota, ()).unwrap();
+            let owner = registry.caller(id).unwrap().owner();
+            for _ in 0..128 {
+                let h = caps.grant(owner, b, obj, Rights::WAIT).unwrap();
+                grants.push((owner, h));
+            }
+            assert_eq!(caps.grant(owner, b, obj, Rights::WAIT), Err(Error::Quota));
+            assert_eq!(b.used().slots, 128);
+        }
+        for (owner, h) in grants {
+            assert_eq!(caps.inspect(owner, h).unwrap().object, obj);
+            caps.close(owner, h).unwrap();
+        }
+    }
+    assert!(banks.iter().all(|b| b.used() == Cost::default()));
+    assert_eq!(supervisor.used(), Cost::default());
+}

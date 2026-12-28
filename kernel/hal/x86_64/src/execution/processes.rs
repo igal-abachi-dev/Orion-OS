@@ -69,6 +69,15 @@ fn populate<'a>(
         &boot.encode()?,
         Access::Read,
     )?;
+    load_into(
+        vm,
+        caller.budget(),
+        space,
+        quartz_abi::time::PAGE,
+        PAGE,
+        &[],
+        Access::Read,
+    )?;
     for guard in [STACK - STACK_BYTES - PAGE, STACK, SCRATCH, ARCHIVE] {
         if !vm.platform().unmapped(space, guard) {
             return Err(Error::Denied);
@@ -85,11 +94,14 @@ pub(super) enum Profile {
     #[cfg(feature = "lab")]
     Workers,
     #[cfg(feature = "lab")]
+    Events,
+    #[cfg(feature = "lab")]
     Group,
 }
 pub(super) fn start(setup: &mut Setup, pool: &Pool<'static>, archive: &[u8]) -> Checked<()> {
     #[cfg(feature = "lab")]
     let profile = match handoff::fault() {
+        37 | 38 => Profile::Events,
         33 => Profile::Workers,
         34 => Profile::Group,
         _ => Profile::Pairs,
@@ -205,7 +217,12 @@ fn launch_group<'a>(
         user.attach(quartz_core::hal::Space(4), &banks[0])?;
     }
     let mut managed = Managed::in_registry(Default::default());
-    let mut caps = Caps::with_directory(Inventory::new(Memory::new(pool, user)), supervisor, 1)?;
+    let mut caps = Caps::for_owners(
+        Inventory::new(Memory::new(pool, user)),
+        supervisor,
+        BSP_SLOTS,
+        INIT_SLOTS,
+    )?;
     #[cfg(feature = "lab")]
     let mut probe = Probe::default();
 
@@ -225,6 +242,11 @@ fn launch_group<'a>(
                     &mut managed,
                     &mut context.frame,
                 )?;
+            }
+            Profile::Events => {
+                boot.handles[0] = tasks.grant_workers(id, &mut caps, image.entry)?.raw();
+                boot.count = 1;
+                tasks.context(id)?.1.frame.rdx = 0x71;
             }
             Profile::Pairs => {
                 let (caller, context) = tasks.context(id)?;
@@ -267,6 +289,28 @@ fn launch_group<'a>(
     if profile == Profile::Init && handoff::stage() < 5 {
         return Ok(());
     }
+    #[cfg(feature = "lab")]
+    if profile == Profile::Events {
+        let (caller, context) = tasks.context(ids[0].ok_or(Error::Invalid)?)?;
+        let f = &mut context.frame;
+        let pc = f.pc;
+        f.pc = 0;
+        // A call to entry would reject this PC. Expiry must win first.
+        schedule::run(
+            &mut caps.store_mut().vm,
+            caller.space(),
+            f,
+            &mut context.state,
+            0,
+        )?;
+        if f.vector != 48 || f.pc != 0 {
+            return Err(Error::Invalid);
+        }
+        f.pc = pc;
+        if !timer::probe_pending() {
+            return Err(Error::Invalid);
+        }
+    }
     let mut live = count;
     let mut pending: Option<(
         quartz_core::mem::ObjectId,
@@ -274,20 +318,36 @@ fn launch_group<'a>(
         quartz_abi::Rights,
     )> = None;
     while live != 0 {
+        use syscall::events;
+        events::drain(&mut caps, &mut tasks, timer::now, |context, result| {
+            reply(
+                &mut context.frame,
+                result.err().map_or(0, |e| e as u64),
+                result.unwrap_or([0; 4]),
+            );
+        })?;
+        let next = events::next(&mut caps);
         let now = timer::now();
         let Some(dispatch) = tasks.pick(now)? else {
-            timer::idle_until(tasks.next_ready(now)?.ok_or(Error::NotReady)?);
+            #[cfg(feature = "lab")]
+            if profile == Profile::Events && next.is_some() {
+                probe.idled = true;
+            }
+            timer::idle(quartz_core::sched::next_interrupt(
+                tasks.next_ready(now)?,
+                next,
+            ));
             continue;
         };
         let id = dispatch.thread;
         let (caller, context) = tasks.context(id)?;
         let f = &mut context.frame;
         let result = schedule::run(
-            &caps.store_mut().vm,
+            &mut caps.store_mut().vm,
             caller.space(),
             f,
             &mut context.state,
-            dispatch.ns,
+            quartz_core::sched::deadline(now, dispatch.ns, next),
         );
         let irq = result.is_ok() && f.vector == 48;
         let syscall = result.is_ok() && f.vector == ring::SYSCALL;
@@ -419,6 +479,16 @@ fn launch_group<'a>(
                     probe.worker_death(layout, f, exit, result?.0, last)?
                 }
                 Profile::Pairs => probe.death(caller.owner(), f, exit, result.is_ok())?,
+                Profile::Events => {
+                    if !exit || f.rdi != if layout.is_some() { 0x72 } else { 0x71 } {
+                        serial::line(format_args!(
+                            "[QZ:EVENT-EXIT] exit={exit} code={} vector={}",
+                            f.rdi, f.vector
+                        ));
+                        return Err(Error::Invalid);
+                    }
+                    probe.retired += 1;
+                }
                 Profile::Group if !exit || f.rdi != 0 => return Err(Error::Invalid),
                 _ => {}
             }
@@ -430,6 +500,23 @@ fn launch_group<'a>(
             let frame = &tasks.context(id)?.1.frame;
             let op = frame.rax;
             let args = frame.args();
+            if let Some(result) =
+                events::request(&mut caps, tasks.caller(id)?, id, op, args, timer::now())
+            {
+                match result {
+                    Ok(None) => tasks.park(id)?,
+                    value => {
+                        let f = &mut tasks.context(id)?.1.frame;
+                        reply(
+                            f,
+                            value.err().map_or(0, |e| e as u64),
+                            value.ok().flatten().unwrap_or([0; 4]),
+                        );
+                    }
+                }
+                tasks.service(id, timer::now())?;
+                continue;
+            }
             let handled = if manager {
                 None
             } else if pending.is_some_and(|(_, child, _)| child == id)
@@ -579,6 +666,7 @@ struct Probe {
     completed: u64,
     traps: u64,
     handshake: bool,
+    idled: bool,
     irq: [u64; 2],
     retired: usize,
     foreign: u64,
@@ -619,6 +707,13 @@ impl Probe {
     }
     fn check(&self, profile: Profile, trace: &Trace, build: u64) -> Checked<()> {
         match profile {
+            Profile::Events
+                if !self.idled
+                    || self.retired != 2
+                    || !schedule::EARLY.load(core::sync::atomic::Ordering::Relaxed) =>
+            {
+                return Err(Error::Invalid);
+            }
             Profile::Pairs if trace.count(Some(Syscall::CapClose), Error::Denied) != 1 => {
                 return Err(Error::Invalid);
             }

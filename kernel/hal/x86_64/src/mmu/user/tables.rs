@@ -43,7 +43,7 @@ impl Hardware {
                 .any(|r| p >= r.base.0 && p - r.base.0 < r.bytes)
     }
 
-    // None clears a fresh lease. Some writes one aligned entry of a live table.
+    // None clears a fresh lease. Some writes an aligned table or clock word.
     fn write(&mut self, p: u64, entry: Option<(usize, u64)>) -> Checked<()> {
         if !self.owns(p) || entry.is_some_and(|(i, _)| i >= 512) {
             return Err(Error::Denied);
@@ -55,9 +55,9 @@ impl Hardware {
             .store(self.window, ZERO, 12, p | RW)
             .map_err(|_| Error::Invalid)?;
         invalidate(ZERO);
-        // SAFETY: The only writable alias is this masked BSP's supervisor
-        // scratch page. The caller holds a fresh pool lease or verified
-        // table ownership. PTE writes are aligned and within the frame.
+        // SAFETY: On the masked BSP this scratch page is the only writable
+        // alias of a fresh lease, verified table or stopped reader's clock
+        // frame. All writes are aligned and within the frame.
         unsafe {
             let ptr = ZERO as *mut u64;
             match entry {
@@ -82,6 +82,23 @@ impl Frames for User<'_> {
     }
 }
 impl<'a> User<'a> {
+    pub(super) fn write_clock(&mut self, s: Space, m: Mapping, now: u64) -> Checked<()> {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static VERSION: AtomicU64 = AtomicU64::new(2);
+        if !m.user
+            || m.access != Access::Read
+            || !self.frames.is_data(m.frame)
+            || self.leaf_in(s, quartz_abi::time::PAGE).map(|x| x & !0x60)
+                != Some(self.encode(Some(m))?)
+        {
+            return Err(Error::Denied);
+        }
+        let sequence = VERSION.fetch_add(2, Ordering::Relaxed);
+        let p = m.frame.address();
+        self.hw.write(p, Some((0, sequence | 1)))?;
+        self.hw.write(p, Some((1, now)))?;
+        self.hw.write(p, Some((0, sequence)))
+    }
     pub(super) fn index(s: Space) -> Checked<usize> {
         usize::try_from(s.0.checked_sub(3).ok_or(Error::Denied)?).map_err(|_| Error::Denied)
     }

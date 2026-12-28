@@ -15,17 +15,18 @@ isolated snapshots and publish them only after approval.
 | Area | Demonstrated behavior | Current limit |
 | --- | --- | --- |
 | UEFI boot | Limine handoff, console, traps and local timer on QEMU | The bare build enables paging and runs a restricted init with zero startup handles on qualified CPUs. Init exits and the BSP halts. |
-| Memory | Private address spaces, stack guards, fault-aware copies, budgets and per-frame W^X | Bounded metadata arena, eager mappings and eight private root slots in the BSP dispatcher |
+| Memory | Private address spaces, stack guards, fault-aware copies, budgets and per-frame W^X | Bounded metadata arena, eager mappings and 32 private root slots in the BSP dispatcher |
 | Capabilities | Local generation-checked handles, attenuation, badges and synchronous revocation of descendant mappings | No general IPC handle transfer yet |
-| Processes | One scheduler runs bare init and the lab. G10 exercises three processes, two threads sharing a root and a separate 13-child isolation run | ProcCreateEmpty and ProcLoad support one outstanding child per boot manager. ThreadStart returns immediately. TaskWait polls until IPC-A3 adds event waits. |
+| Processes | One scheduler runs bare init and the lab. G10 exercises three processes, two threads sharing a root and a separate 13-child isolation run | ProcCreateEmpty and ProcLoad support one outstanding child per boot manager. ThreadStart returns immediately. TaskWait still polls for child status. |
 | Threads | G9 runs two preempted threads in a shared process with guarded stacks, TLS and register checks | Worker creation requires an explicit local grant. Siblings share memory and handles. |
+| Events | ClockRead, private read-only time page, deadline waits and reusable wait sets | Local event sources only. IRQ and endpoint integration remain open. |
 | Scheduling | Independent QEMU probes exercise x87/SSE/AVX context switching and timer preemption, round robin, yield, blocking and CPU quotas | One CPU, no production service scheduler or real-time guarantee |
 | Verification | Safe host tests, failure injection, local guest builds and QEMU boot checks | No physical hardware qualification or AArch64 kernel |
 
 A number in the [ABI registry](os-abi/src/lib.rs) does not establish that
 a handler exists. The kernel implements a subset of the original 0–31
 range and selected extensions. Missing handlers return `Unsupported`.
-IPC, events, futexes, protected device assignment, filesystems, networking,
+Endpoint IPC, futexes, protected device assignment, filesystems, networking,
 the desktop, the vault and agent workflows remain roadmap work.
 
 ## Try the lab
@@ -40,6 +41,7 @@ cargo xtask ci
 cargo xtask test-boot --arch x86_64 --case USER-C5
 cargo xtask test-boot --arch x86_64 --case IPC-A1
 cargo xtask test-boot --arch x86_64 --case IPC-A2
+cargo xtask test-boot --arch x86_64 --case IPC-A3
 cargo xtask test-boot --arch x86_64 --case USER-G4
 ```
 

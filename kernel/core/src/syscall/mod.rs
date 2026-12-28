@@ -9,6 +9,7 @@ use crate::{
 use quartz_abi::{CapId, Error, Kind, Rights};
 mod calls;
 mod child;
+pub mod events;
 pub use calls::{Calls, Reply};
 pub use child::{Child, Event, Observer, Start, TOP};
 type Checked<T> = Result<T, Error>;
@@ -19,6 +20,9 @@ pub trait Platform: Frames + UserAccess + crate::hal::RevokeTranslation {
     fn switch(&self, space: Space) -> Checked<()>;
     fn unmapped(&self, space: Space, address: u64) -> bool;
     fn debug(&self, text: &str);
+    fn publish_clock(&mut self, _space: Space, _m: crate::hal::Mapping, _now: u64) -> Checked<()> {
+        Err(Error::Unsupported)
+    }
 }
 pub const SCRATCH: u64 = 0x200_0000;
 pub const ARCHIVE: u64 = 0x100_0000;
@@ -31,6 +35,7 @@ const GROW: usize = usize::MAX;
 pub type Memory<'a, H> = Vm<'a, 'static, H, GROW, GROW, GROW>;
 
 pub struct Inventory<'a, H: Platform> {
+    signals: events::Signals<'a>,
     pub budget: Slab<'a, &'a Budget<'a>, GROW>,
     pub space: Slab<'a, Space, GROW>,
     pub processes: Slab<'a, bool, GROW>,
@@ -41,8 +46,18 @@ pub struct Inventory<'a, H: Platform> {
     pub vm: Memory<'a, H>,
 }
 impl<H: Platform> References for Inventory<'_, H> {
+    fn handle(&mut self, cap: crate::cap::Resolved, opening: bool) {
+        self.signals.handle(cap, opening)
+    }
+    fn revoke_waits(&mut self, branch: crate::cap::Branch<'_>) {
+        self.signals.revoke(branch)
+    }
+    fn retired_wait(&mut self) -> Option<crate::cap::LineageHold> {
+        self.signals.retired()
+    }
     fn acquire(&mut self, id: ObjectId) -> Checked<()> {
         match id.kind() {
+            Kind::Event | Kind::WaitSet => self.signals.retain(id),
             Kind::Budget => self.budget.retain(id),
             Kind::AddressSpace => self.space.retain(id),
             Kind::CodeFactory => self.factory.retain(id),
@@ -62,6 +77,7 @@ impl<H: Platform> References for Inventory<'_, H> {
     }
     fn release(&mut self, id: ObjectId) {
         match id.kind() {
+            Kind::Event | Kind::WaitSet => self.signals.release(id),
             Kind::Budget => self.budget.release(id),
             Kind::AddressSpace => self.space.release(id),
             Kind::CodeFactory => self.factory.release(id),
@@ -81,6 +97,7 @@ impl<'a, H: Platform> Inventory<'a, H> {
     pub fn new(vm: Memory<'a, H>) -> Self {
         Self {
             vm,
+            signals: events::Signals::new(),
             budget: Slab::new(Kind::Budget),
             space: Slab::new(Kind::AddressSpace),
             factory: Slab::new(Kind::CodeFactory),

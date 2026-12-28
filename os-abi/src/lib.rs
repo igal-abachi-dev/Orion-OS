@@ -68,6 +68,9 @@ registry!(
     VmoSeal = 64,
     ProcCreateEmpty = 82,
     ProcLoad = 83,
+    WaitMany = 70,
+    WaitSetCreate = 85,
+    WaitSetControl = 86,
     ThreadYield = 87
 );
 pub mod launch;
@@ -82,7 +85,6 @@ registry!(
     AddressSpaceCreate = 67,
     ThreadSetPriority = 68,
     CpuQuotaSet = 69,
-    WaitMany = 70,
     VmoResize = 71,
     VmoDecommit = 72,
     ThreadSuspend = 73,
@@ -95,8 +97,6 @@ registry!(
     VcpuInjectInterrupt = 80,
     IpcReplyRecv = 81,
     ObjectQuery = 84,
-    WaitSetCreate = 85,
-    WaitSetControl = 86,
     PagerCreate = 88,
     VmoCreatePaged = 89,
     PagerSupply = 90,
@@ -128,6 +128,7 @@ pub enum Kind {
     Endpoint,
     Reply,
     Event,
+    WaitSet,
     Process,
     Thread,
     Budget,
@@ -179,6 +180,7 @@ impl Rights {
             }
             Kind::AddressSpace => lineage | Self::MAP | Self::MANAGE,
             Kind::Endpoint => lineage | Self::CALL | Self::RECEIVE | Self::MANAGE,
+            Kind::WaitSet => Self::MANAGE | Self::WAIT,
             Kind::Event => lineage | Self::SIGNAL | Self::WAIT,
             Kind::Thread | Kind::Process => lineage | Self::MANAGE | Self::WAIT,
             Kind::Budget | Kind::Irq => lineage | Self::MANAGE,
@@ -279,5 +281,26 @@ pub mod task {
             }
             Ok(pair)
         }
+    }
+}
+
+pub mod time {
+    pub const PAGE: u64 = 0x803000;
+    pub fn after(previous: u64, read: impl FnMut(usize) -> u64) -> Option<u64> {
+        sample(read).filter(|&t| t > previous)
+    }
+    /// Read sequence, timestamp, sequence. A closure supplies ordered loads.
+    pub fn sample(mut read: impl FnMut(usize) -> u64) -> Option<u64> {
+        for _ in 0..3 {
+            let before = read(0);
+            if before == 0 || before & 1 != 0 {
+                continue;
+            }
+            let ns = read(1);
+            if read(0) == before {
+                return Some(ns);
+            }
+        }
+        None
     }
 }

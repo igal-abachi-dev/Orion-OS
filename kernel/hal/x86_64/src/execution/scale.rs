@@ -16,7 +16,11 @@ pub(super) fn prove(setup: &mut Setup, pool: &Pool<'static>) -> Checked<()> {
         },
         Cost::default(),
     )?;
-    let ((used, largest), charged, ns) = {
+    let probe = quartz_core::mem::verify_arena(&b)?;
+    if crate::heap::occupancy() != baseline || b.used() != Cost::default() {
+        return Err(Error::Busy);
+    }
+    let ((used, largest), charged, ns, warm) = {
         let mut user = setup.bind(pool, &b)?;
         let vm = Memory::new(pool, &mut user);
         // The precharged directory spans more than two bitmap words.
@@ -54,6 +58,26 @@ pub(super) fn prove(setup: &mut Setup, pool: &Pool<'static>) -> Checked<()> {
         if count != 1 || elapsed == 0 {
             return Err(Error::Invalid);
         }
+        let mut worst = 0;
+        for _ in 0..8 {
+            let leaf = caps.derive(0, &b, root, Rights::MAP, None)?;
+            let args = [leaf.raw(), vmo.raw(), base + 4000 * PAGE, 0, PAGE, 1];
+            let r = calls.handle(&mut caps, &b, Syscall::VmMap as u64, args, &mut task);
+            if r.status != 0 {
+                return Err(Error::try_from(r.status)?);
+            }
+            let pressure = b.charge(b.available())?;
+            let begin = crate::timer::now();
+            let count = caps.revoke(0, root, &mut calls)?;
+            let sample = crate::timer::now()
+                .checked_sub(begin)
+                .ok_or(Error::Invalid)?;
+            drop(pressure);
+            if count != 1 || sample == 0 {
+                return Err(Error::Invalid);
+            }
+            worst = worst.max(sample);
+        }
         let vm = &caps.store_mut().vm;
         for i in 0..=8000 {
             let address = base + i * PAGE;
@@ -63,7 +87,7 @@ pub(super) fn prove(setup: &mut Setup, pool: &Pool<'static>) -> Checked<()> {
                 return Err(Error::Invalid);
             }
         }
-        (usage, tables, elapsed)
+        (usage, tables, elapsed, worst)
     };
     if initial != pool.remaining()
         || b.used() != Cost::default()
@@ -72,7 +96,7 @@ pub(super) fn prove(setup: &mut Setup, pool: &Pool<'static>) -> Checked<()> {
         return Err(Error::Busy);
     }
     serial::line(format_args!(
-        "[QZ:SCALE] unrelated=8000 reclaimed used={used} charged={charged} largest={largest} revoke_ns={ns}"
+        "[QZ:SCALE] unrelated=8000 reclaimed used={used} charged={charged} largest={largest} revoke_ns={ns} warm_max_ns={warm} probe_pages={probe}"
     ));
     Ok(())
 }

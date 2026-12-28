@@ -187,6 +187,27 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     pub fn free_pages(&self) -> u64 {
         self.pool.remaining()
     }
+    /// The time page is loader-owned and outside the mapping window.
+    pub fn publish_clock(&mut self, space: Space, now: u64) -> Result<(), Error>
+    where
+        H: crate::syscall::Platform,
+    {
+        let page = Page::from_address(quartz_abi::time::PAGE)?;
+        let m = self.lookup(space, page).ok_or(Error::Stale)?;
+        if !m.user
+            || m.access != Access::Read
+            || self.aliases.counts(m.frame) != (0, 0, 0)
+            || self
+                .aliases
+                .cpu
+                .count(1, (m.frame.address(), Access::Read as u64))
+                != 1
+        {
+            return Err(Error::Denied);
+        }
+        self.hal.verify(space, page, m)?;
+        self.hal.publish_clock(space, m, now)
+    }
     pub fn platform(&self) -> &H {
         &self.hal
     }
@@ -596,11 +617,6 @@ mod audit {
             let vm = &caps.store_mut().0;
             let visits = vm.regions.visits() - before;
             assert!(vm.regions.walks() - walks < 4096);
-            extern crate std;
-            std::println!(
-                "revoke unrelated=8000 region_comparisons={visits} directory_walks={}",
-                vm.regions.walks() - walks
-            );
             assert!(visits < 256, "{visits} region comparisons");
             assert_eq!(vm.regions.len(), 8000);
             assert!(vm.retired.is_none());

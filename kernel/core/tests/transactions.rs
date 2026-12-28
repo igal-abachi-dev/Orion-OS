@@ -143,11 +143,11 @@ fn exercise_finish(
     let outsider = Budget::new(Cost::default(), Cost::default()).unwrap();
     let b = Budget::new(
         Cost {
-            // One persistent sealed template and its handle replace the
-            // borrowed archive. Keep the original headroom for each phase.
+            // Preserve phase headroom for one sealed template and the
+            // child's private clock VMO. Only the template needs a handle.
             slots: slots + 1,
             pages: 64,
-            objects: objects + 1,
+            objects: objects + 2,
             tables: 128,
             pinned: 4,
             threads,
@@ -279,6 +279,12 @@ fn exercise_finish(
         };
         if let Some(p) = process {
             let before = b.used();
+            let clock = caps
+                .store_mut()
+                .vm
+                .lookup(CHILD, Page::from_address(quartz_abi::time::PAGE).unwrap())
+                .unwrap();
+            assert_eq!(clock.access, Access::Read);
             let thread = task.request(
                 &mut caps,
                 &b,

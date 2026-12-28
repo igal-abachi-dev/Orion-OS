@@ -100,3 +100,20 @@ fn user_e9_rounding_and_size_overflow() {
     ));
     assert_eq!(b.used(), Cost::default());
 }
+
+/// Exercise every byte of a multiword allocation, including its final
+/// page. Distinct patterns also catch duplicate page-table leaves.
+#[cfg(feature = "lab")]
+pub fn verify_arena(payer: &Budget<'_>) -> Result<usize, Error> {
+    const COUNT: usize = 129;
+    let (mut data, _cost) = reserve::<[u8; 4096]>(payer, COUNT, Cost::default())?;
+    for i in 0..COUNT {
+        data.push([i as u8; 4096]);
+    }
+    for (i, page) in core::hint::black_box(data.as_slice()).iter().enumerate() {
+        if *page != [i as u8; 4096] {
+            return Err(Error::Invalid);
+        }
+    }
+    Ok(data.len())
+}
