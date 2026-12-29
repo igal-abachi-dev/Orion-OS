@@ -736,7 +736,11 @@ fn user_e10_bad_words_never_change_state() {
             assert!(caps.inspect(0, id).is_ok());
         }
     }
-    for op in [Op::VmoClone as u64, u64::MAX, 84] {
+    assert_eq!(
+        calls.handle(&mut caps, &b, 84, [1; 6], &mut child).status,
+        Error::Invalid as u64
+    );
+    for op in [Op::VmoClone as u64, u64::MAX, 88] {
         let reply = calls.handle(&mut caps, &b, op, [1; 6], &mut child);
         assert_eq!(
             (reply.status, reply.words),
@@ -1011,6 +1015,71 @@ fn user_g6_mapping_window_guards_and_checked_end() {
 }
 
 #[test]
+fn ipc_b1_wait_registration_reserves_one_for_each_bsp_payer() {
+    use quartz_core::{sched::CpuQuota, task::Registry};
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let banks: [_; 32] = std::array::from_fn(|_| {
+        Budget::new(
+            Cost {
+                objects: 64,
+                slots: 64,
+                tables: 512,
+                threads: 2,
+                queued: 32,
+                ..Cost::default()
+            },
+            Cost::default(),
+        )
+        .unwrap()
+    });
+    let q = CpuQuota::new(10, 10).unwrap();
+    {
+        let mut tasks = Registry::<(), 32>::default();
+        let mut caps = Caps::for_owners(
+            Inventory::new(Vm::new(&pool, Fake::default())),
+            &banks[0],
+            32,
+            64,
+        )
+        .unwrap();
+        let mut handles = vec![];
+        for (i, b) in banks.iter().enumerate() {
+            let id = tasks.admit(b, &q, ()).unwrap();
+            let caller = tasks.caller(id).unwrap();
+            let mut req =
+                |op: Op, args| events::request(&mut caps, caller, id, op as u64, args, 0).unwrap();
+            let ev = req(Op::EventCreate, [0; 6]).unwrap().unwrap()[0];
+            let set = req(Op::WaitSetCreate, [0; 6]).unwrap().unwrap()[0];
+            handles.push((i, set, ev));
+            let n = match i {
+                0 | 1 => 16,
+                2 => 3,
+                _ => 1,
+            };
+            for k in 0..n {
+                req(Op::WaitSetControl, [set, 1, k, ev, 1, 0]).unwrap();
+            }
+            assert_eq!(
+                req(Op::WaitSetControl, [set, 1, n, ev, 1, 0]),
+                Err(Error::Quota)
+            );
+            assert_eq!(b.used().queued, n);
+        }
+        for (i, set, ev) in handles {
+            caps.close(i, set.try_into().unwrap()).unwrap();
+            caps.close(i, ev.try_into().unwrap()).unwrap();
+        }
+    }
+    assert!(banks.iter().all(|b| b.used() == Cost::default()));
+}
+#[test]
 fn ipc_a3_wait_set_rearm_revoke_peer_loss_and_refunds() {
     use quartz_core::{sched::CpuQuota, task::Registry};
     let pool = Pool::new(
@@ -1262,8 +1331,9 @@ fn ipc_b1_host_drives_the_guest_dispatcher() {
             _: &mut Memory<'a, Fake<'a>>,
             space: Space,
             c: &mut State,
-            stop: u64,
+            turn: quartz_core::sched::Turn,
         ) -> Trap {
+            let stop = turn.start(self.time);
             assert_eq!(space, Space(3));
             assert!(stop > self.time);
             self.time += 1;

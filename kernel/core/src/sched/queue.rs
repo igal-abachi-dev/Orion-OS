@@ -33,6 +33,25 @@ pub enum Switch {
 pub struct Slice {
     pub id: usize,
     pub ns: u64,
+    limit: u64,
+}
+impl Slice {
+    pub fn turn(self, timer: Option<u64>) -> Turn {
+        Turn(self.limit.min(timer.unwrap_or(u64::MAX)))
+    }
+}
+
+/// One admission. Setup is charged from pick, but the user quantum starts
+/// only once the address space is ready. Never cross the original budget,
+/// ancestor refill boundary or an earlier wakeup.
+pub struct Turn(u64);
+impl Turn {
+    pub fn start(self, ready: u64) -> u64 {
+        super::deadline(ready, QUANTUM_NS, Some(self.0))
+    }
+    pub fn limit(&self) -> u64 {
+        self.0
+    }
 }
 struct Worker<'a> {
     _charge: Charge<'a>,
@@ -156,7 +175,8 @@ impl<'a, const N: usize> Scheduler<'a, N> {
             let Phase::Ready(ticket) = w.phase else {
                 continue;
             };
-            let ns = w.quota.slice(now)?.min(QUANTUM_NS);
+            let allowance = w.quota.slice(now)?;
+            let ns = allowance.min(QUANTUM_NS);
             if ns == 0 {
                 continue;
             }
@@ -167,7 +187,11 @@ impl<'a, const N: usize> Scheduler<'a, N> {
                 core::cmp::Reverse(ticket),
             );
             if order.is_none_or(|k| key > k) {
-                best = Some(Slice { id, ns });
+                best = Some(Slice {
+                    id,
+                    ns,
+                    limit: now.saturating_add(allowance),
+                });
                 order = Some(key);
             }
         }

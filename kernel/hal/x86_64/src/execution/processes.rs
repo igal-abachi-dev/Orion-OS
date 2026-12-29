@@ -109,7 +109,7 @@ pub(super) enum Profile {
 pub(super) fn start(setup: &mut Setup, pool: &Pool<'static>, archive: &[u8]) -> Checked<()> {
     #[cfg(feature = "lab")]
     let profile = match handoff::fault() {
-        40 | 41 => Profile::Rendezvous,
+        40..=42 => Profile::Rendezvous,
         37..=39 => Profile::Events,
         33 => Profile::Workers,
         34 => Profile::Group,
@@ -275,7 +275,9 @@ fn launch_group<'a>(
                 let (caller, context) = tasks.context(id)?;
                 boot.count = 1;
                 boot.handles[0] = pair[caller.owner()];
-                if caller.owner() == 0 {
+                if handoff::fault() == 42 {
+                    context.frame.rdx = 0x77 + caller.owner() as u64;
+                } else if caller.owner() == 0 {
                     let event = syscall::events::request(
                         &mut caps,
                         caller,
@@ -290,8 +292,10 @@ fn launch_group<'a>(
                     boot.count = 2;
                     probe.binding = Some((pair[0].try_into()?, event));
                 }
-                context.frame.rdx =
-                    0x73 + caller.owner() as u64 + 2 * u64::from(handoff::fault() == 41);
+                if handoff::fault() != 42 {
+                    context.frame.rdx =
+                        0x73 + caller.owner() as u64 + 2 * u64::from(handoff::fault() == 41);
+                }
             }
             Profile::Events => {
                 boot.handles[0] = tasks.grant_workers(id, &mut caps, image.entry)?.raw();
@@ -346,14 +350,14 @@ fn launch_group<'a>(
         let pc = f.pc;
         f.pc = 0;
         // A call to entry would reject this PC. Expiry must win first.
-        schedule::run(
+        let (_, _, fired) = schedule::resume(
             &mut caps.store_mut().vm,
             caller.space(),
             f,
             &mut context.state,
             0,
         )?;
-        if f.vector != 48 || f.pc != 0 {
+        if fired || f.vector != 48 || f.pc != 0 {
             serial::line(format_args!("[QZ:EVENT-CHECK] pre-entry expiry"));
             return Err(Error::Invalid);
         }
@@ -422,7 +426,7 @@ impl<'a, 'p: 'a> Machine<'a, &'a mut User<'p>, Evidence, Context<'a>, BSP_SLOTS>
         vm: &mut Memory<'a, 'p>,
         space: quartz_core::hal::Space,
         c: &mut Context<'a>,
-        stop: u64,
+        turn: quartz_core::sched::Turn,
     ) -> Trap {
         let f = &mut c.frame;
         #[cfg(feature = "lab")]
@@ -436,21 +440,31 @@ impl<'a, 'p: 'a> Machine<'a, &'a mut User<'p>, Evidence, Context<'a>, BSP_SLOTS>
         #[cfg(feature = "lab")]
         if self.lab.profile == Profile::Events
             && !schedule::EARLY.load(core::sync::atomic::Ordering::Relaxed)
-            && stop.saturating_sub(timer::now()) >= 500_000
+            && turn.limit().saturating_sub(timer::now()) >= 500_000
             && !timer::queue_pending()
         {
             return Trap::Rejected(Error::Invalid);
         }
-        #[cfg(feature="lab")]
-        let before=timer::now();
-        let result = schedule::run(vm, space, f, &mut c.state, stop);
-        #[cfg(feature="lab")]
-        if self.lab.profile==Profile::Init{
-            let p=&mut self.lab.probe;
-            let index=usize::from(space==quartz_core::hal::Space(4));
-            p.dispatches[index]+=1;
-            if matches!(result,Ok((_,_,false)))&&f.vector==48{p.expired[index]+=1;}
-            if index==1{p.last_child=(f.vector,stop.saturating_sub(before),timer::now().saturating_sub(before));}
+        #[cfg(feature = "lab")]
+        let before = timer::now();
+        #[cfg(feature = "lab")]
+        let stop = turn.limit();
+        let result = schedule::run(vm, space, f, &mut c.state, turn);
+        #[cfg(feature = "lab")]
+        if self.lab.profile == Profile::Init {
+            let p = &mut self.lab.probe;
+            let index = usize::from(space == quartz_core::hal::Space(4));
+            p.dispatches[index] += 1;
+            if matches!(result, Ok((_, _, false))) && f.vector == 48 {
+                p.expired[index] += 1;
+            }
+            if index == 1 {
+                p.last_child = (
+                    f.vector,
+                    stop.saturating_sub(before),
+                    timer::now().saturating_sub(before),
+                );
+            }
         }
         #[cfg(feature = "lab")]
         if self.lab.profile == Profile::Rendezvous && result.is_ok() && f.vector == ring::SYSCALL {

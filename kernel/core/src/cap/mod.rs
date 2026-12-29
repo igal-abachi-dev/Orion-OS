@@ -248,6 +248,22 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         cap.issuer = cap.key;
         self.insert(destination, b, cap)
     }
+    /// Create an unpublished descendant under the BSP dispatcher lock.
+    /// Moving a slot requires GRANT, independent of local DERIVE.
+    pub(crate) fn stage_move(
+        &mut self,
+        owner: usize,
+        destination: usize,
+        b: &'a Budget<'_>,
+        id: CapId,
+        rights: Rights,
+    ) -> Result<CapId, Error> {
+        let mut cap = self.inspect(owner, id)?;
+        cap.rights.require(Rights::GRANT | rights)?;
+        cap.rights = Rights::decode(cap.object.kind(), rights.bits())?;
+        cap.issuer = cap.key;
+        self.insert(destination, b, cap)
+    }
     /// The factory issues execute authority. The source VMO supplies
     /// revocation lineage. Normal derive remains strictly attenuating.
     pub(crate) fn issue_code(

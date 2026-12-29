@@ -21,13 +21,23 @@ pub(super) fn run(
     space: Space,
     f: &mut ring::Frame,
     state: &mut xstate::State<'_>,
-    stop: u64,
+    turn: quartz_core::sched::Turn,
 ) -> Checked<(u64, bool, bool)> {
     vm.platform().switch(space)?;
+    vm.publish_clock(space, timer::now())?;
+    let stop = turn.start(timer::now());
+    resume(vm, space, f, state, stop)
+}
+pub(super) fn resume(
+    vm: &mut Memory<'_, '_>,
+    space: Space,
+    f: &mut ring::Frame,
+    state: &mut xstate::State<'_>,
+    stop: u64,
+) -> Checked<(u64, bool, bool)> {
     f.flags |= 1 << 9;
     let mut spurious = false;
     loop {
-        vm.publish_clock(space, timer::now())?;
         // A pending interrupt belongs to the new turn only when its
         // absolute stop time has arrived. Never mint another quantum.
         let Some(ns) = quartz_core::sched::remaining(stop, timer::now()) else {
@@ -60,6 +70,7 @@ pub(super) fn run(
             }
             return Ok((address, spurious, fired));
         }
+        vm.publish_clock(space, timer::now())?;
     }
 }
 #[cfg(feature = "lab")]
@@ -134,18 +145,14 @@ pub(super) fn prove<'a>(
         let slice = pick(&mut queue)?;
         let i = slice.id;
         let f = &mut frames[i];
-        spurious |= run(
-            &mut vm,
-            spaces[i],
-            f,
-            &mut states[i],
-            timer::now().saturating_add(slice.ns),
-        )?
-        .1;
+        let (_, stray, fired) = run(&mut vm, spaces[i], f, &mut states[i], slice.turn(None))?;
+        spurious |= stray;
 
         let why = if f.vector == 48 {
-            irq[i] += 1;
-            if i == 1 && blocked == 0 && irq[i] >= 3 {
+            // A pre-entry expiry also returns vector 48. Only count an
+            // actual user interrupt towards the hardware proof.
+            irq[i] += u32::from(fired);
+            if fired && i == 1 && blocked == 0 && irq[i] >= 3 {
                 Switch::Block
             } else {
                 Switch::Expired

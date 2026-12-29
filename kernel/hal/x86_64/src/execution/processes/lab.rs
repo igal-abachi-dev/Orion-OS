@@ -51,7 +51,10 @@ impl<'a> Checks<'_, 'a> {
                     let first = *probe.first.get_or_insert(now);
                     if now.saturating_sub(first) > 3_000_000_000 {
                         probe.reported = true;
-                        serial::line(format_args!("[QZ:RUNS] entries={:?} expired={:?} child=(vector,turn_ns,actual_ns){:?}",probe.dispatches,probe.expired,probe.last_child));
+                        serial::line(format_args!(
+                            "[QZ:RUNS] entries={:?} expired={:?} child=(vector,turn_ns,actual_ns){:?}",
+                            probe.dispatches, probe.expired, probe.last_child
+                        ));
                         serial::line(format_args!(
                             "[QZ:WATCH] owners={:?} managed={} running={}",
                             tasks.watchdog(now),
@@ -205,7 +208,9 @@ pub(super) struct Probe {
     reported: bool,
     last: Option<(usize, u64, u64)>,
     irqs: u64,
-    pub(super) dispatches:[u64;2],pub(super) expired:[u64;2],pub(super) last_child: (u64,u64,u64),
+    pub(super) dispatches: [u64; 2],
+    pub(super) expired: [u64; 2],
+    pub(super) last_child: (u64, u64, u64),
     pub(super) binding: Option<(CapId, u64)>,
     samples: [[u64; 17]; 2],
     start: Option<u64>,
@@ -301,6 +306,14 @@ impl Probe {
     }
     pub(super) fn check(&self, profile: Profile, trace: &Trace, build: u64) -> Checked<()> {
         match profile {
+            Profile::Rendezvous if handoff::fault() == 42 => {
+                if self.retired != 2 {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!(
+                    "[QZ:GRANT] pair moved query rollback revoke reclaimed"
+                ));
+            }
             Profile::Rendezvous => {
                 if self.rounds != 34
                     || self.entries != 68

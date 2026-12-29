@@ -29,6 +29,9 @@ fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
     }
     #[cfg(feature = "lab")]
     {
+        if matches!(scenario, 0x77 | 0x78) {
+            ipc::grants(thread.boot.handles[0], scenario == 0x78)
+        }
         if matches!(scenario, 0x73..=0x76) {
             ipc::run(thread, scenario)
         }

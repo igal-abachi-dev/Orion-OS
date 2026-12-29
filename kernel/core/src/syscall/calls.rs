@@ -41,6 +41,40 @@ pub struct Reply {
     pub status: u64,
     pub words: [u64; 4],
 }
+fn query<H: Platform>(
+    caps: &mut Caps<'_, H>,
+    owner: usize,
+    args: [u64; 6],
+    published: Option<CapId>,
+) -> Reply {
+    let result = (|| -> Checked<[u64; 4]> {
+        if args[1..] != [0; 5] {
+            return Err(Error::Invalid);
+        }
+        let id = args[0].try_into()?;
+        let cap = caps.inspect(owner, id)?;
+        let kind = cap.object.kind();
+        if kind == Kind::Reply && Some(id) != published {
+            return Err(Error::Stale);
+        }
+        let mut rights = cap.rights.bits();
+        let mut extent = 0;
+        if kind == Kind::Vmo {
+            let (bytes, sealed) = caps.store_mut().vm.query(cap.object)?;
+            if sealed {
+                rights &= !Rights::WRITE.bits();
+            }
+            if cap.rights.require(Rights::READ).is_ok() {
+                extent = bytes;
+            }
+        }
+        Ok([kind.wire(), rights, extent, 0])
+    })();
+    Reply {
+        status: result.err().map_or(0, |e| e as u64),
+        words: result.unwrap_or_default(),
+    }
+}
 #[derive(Default)]
 pub struct Calls {
     #[cfg(feature = "lab-log")]
@@ -76,6 +110,9 @@ impl Calls {
         args: [u64; 6],
         task: &mut Child<'a, H, E>,
     ) -> Reply {
+        if op == Op::ObjectQuery as u64 {
+            return query(caps, 0, args, task.published_reply());
+        }
         let mut outputs = [0; 4];
         let result = dispatch(op, 0, |tag| {
             if let Err(error) = validate(tag, &args) {
@@ -127,6 +164,9 @@ impl Calls {
         args: [u64; 6],
     ) -> Reply {
         let owner = caller.owner();
+        if op == Op::ObjectQuery as u64 {
+            return query(caps, owner, args, None);
+        }
         let result = dispatch(op, 0, |tag| {
             if !matches!(tag, Op::ThreadYield | Op::CapClose) && !shared(tag) {
                 return None;

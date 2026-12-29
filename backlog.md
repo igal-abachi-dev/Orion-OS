@@ -82,7 +82,7 @@ The [desktop](#ship-b3), [laptop](#ship-c1) and [server](#ship-c2) each need the
 | [SRV · An independently usable headless server](#srv) | M12 | [SRV-A](#srv-a) · [SRV-B](#srv-b) · [SRV-C](#srv-c) | 9 |
 | [QA · Continuous verification and ABI stability](#qa) | M3–M12 | [QA-A](#qa-a) · [QA-B](#qa-b) | 8 |
 | [SHIP · Integrate and publish a recoverable release](#ship) | M12 | [SHIP-A](#ship-a) · [SHIP-B](#ship-b) · [SHIP-C](#ship-c) | 10 |
-| [EVOLVE · Extend the platform after v1](#evolve) | Later | [EVOLVE-A](#evolve-a) · [EVOLVE-B](#evolve-b) · [EVOLVE-C](#evolve-c) · [EVOLVE-D](#evolve-d) | 20 |
+| [EVOLVE · Extend the platform after v1](#evolve) | Later | [EVOLVE-A](#evolve-a) · [EVOLVE-B](#evolve-b) · [EVOLVE-C](#evolve-c) · [EVOLVE-D](#evolve-d) | 21 |
 | [PHONE · Move from virtual Arm to mobile devices](#phone) | Later | [PHONE-A](#phone-a) · [PHONE-B](#phone-b) · [PHONE-C](#phone-c) | 11 |
 
 ## Working agreement
@@ -1015,17 +1015,17 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | M2 | 21/21, MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
 | Hardening | D1–D9, E1–E10, F1–F11, OPS-A1 and OPS-A4 | None (32/32) |
 | Additional hardening | 10/10, G6 indexing and capacity, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes, G8 ProcLoad migration, G9 workers and G10 asynchronous supervision | None in this pass. |
-| M3 | 4/15, IPC-A1–A3, OPS-A5 | IPC-B1 (in progress) → IPC-B2 → IPC-B3 → IPC-B4 → IPC-B5 → IPC-C1 → IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5 |
+| M3 | 5/15, IPC-A1–A3, OPS-A5, IPC-B1 | IPC-B2 → IPC-B3 → IPC-B4 → IPC-B5 → IPC-C1 → IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5 |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
 **Checkpoint 2026-12-28** G9 and both G10 revisions passed independent reviews, host regressions, QEMU and local CI. One scheduler runs bare init and the 13-child isolation suite. Thread exit preserves siblings. Faults end the whole process. The reviewed G10 baseline admitted four of eight slots per payer. G6 expands this to a maximum of 16 of 32, subject to each budget and a recovery reserve. Supervised starts return immediately. The parent can stop a running child. The child runs preemptibly on a refilling quota. TaskWait still polls for child status. IPC-A3 adds separate event waits. Bare init has no launch grant. The supervised profile still allows one outstanding child.
 
 **Earlier checkpoint** [USER-E8](#user-e8) passed at 097762b. [USER-E10](#user-e10) and [IPC-A1](#ipc-a1) code were captured in 579cf20. Independent reviews passed. The owner authorized M3 and requested a stop before M4. Preserve local edits and check the working tree on resume. Run local locked tests only. No GitHub Actions, real media or hardware.
 
-- **Resume at** [IPC-B1](#ipc-b1) benchmark verification. Paused 2026-12-29 at owner request on d0e42a1+dirty. Both Q35 processes exited after 34 rounds. Entry count failed at 70 vs 68. See the card for evidence, reviewer findings and restart steps. OPS-A5 passed independent review. Preserve working changes, follow AGENTS.md and stop before M4.
+- **Resume at** [IPC-B2](#ipc-b2). IPC-B1 passed independent review. Preserve working changes, follow AGENTS.md and stop before M4.
 - **Security review** Use synthetic denial tests only. The supplied threat examples motivate USER-G1, IPC-C6 and NET-C3. Ordinary handles cannot turn data into code. Interpreters can still process hostile data and authorized network grants can still be misused. M3 does not establish complete malware prevention. Verify release provenance, confined services, secret separation and egress later. See [ABI and security ownership](#abi-security-followup).
 - **G2 integration** Mappings retain their original issuers. For IPC-A3, B2 and C3, acquire a lineage hold for each pending transfer or wait and separately retain the object. Release the hold on its issuing directory on completion and teardown. On revoke, return every cancelled operation’s holds through Invalidate::cancelled_holds, including off-branch grants. G7 automatically retires matching holds. The G2 and G7 tests model these lifetimes. Real queues and delivery are still open.
-- **Remaining M3** IPC-B1 → IPC-B2 → IPC-B3 → IPC-B4 → IPC-B5 → IPC-C1 → IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5. M4 remains outside this pass.
+- **Remaining M3** IPC-B2 → IPC-B3 → IPC-B4 → IPC-B5 → IPC-C1 → IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5. M4 remains outside this pass.
 - **Limits** G6 replaces the static 4 MiB arena with a permanent boot reservation in 2 MiB chunks, capped at 64 MiB. Fragmentation can still cause a charged request to fail. QEMU TCG results establish behavior only. The required independent review is described in AGENTS.md; the guest Clippy checks now run inside `cargo xtask ci`. RIG-B2/B3 remain separate blocked fixtures.
 - **Known limits** D5 tested synthetic 32 GiB and Q35 2 GiB layouts. E1 draws lower-level tables from the frame pool, with two reserved bootstrap roots. D4 recovers precise copy faults on the BSP. IPC-A1 saves x87, SSE, AVX and TLS or traps without XSAVE. Real SMP, CET, AVX-512, AMX and physical CPU qualification remain open.
 - **Later backlog** [Crypto services](docs/decisions/crypto-services.md) are design only. KEY-A3, KEY-B1, KEY-C4, NET-C1 and APP-A5 cover M7–M10. No new crypto dependencies.
@@ -1709,7 +1709,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 <a id="ipc-b1"></a>
 #### IPC-B1 · Implement synchronous rendezvous
 
-**Priority** P0 · **Status** In progress · **Depends on** [IPC-A3](#ipc-a3), [USER-G10](#user-g10), [USER-G6](#user-g6)
+**Priority** P0 · **Status** Done · **Depends on** [IPC-A3](#ipc-a3), [USER-G10](#user-g10), [USER-G6](#user-g6)
 
 - **Review requirement** Benchmark basic IPC after removing redundant CPUID and same-root CR3 reloads. Keep the existing predictor protection pending separate review.
 
@@ -1725,16 +1725,19 @@ A server can answer one client without borrowing unrelated authority. **Work are
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B1`
 - **Owner** Codex
 - **Started** 2026-12-29
-- **Checkpoint** Paused 2026-12-29 on d0e42a1+dirty, Windows 11, Rust 1.100.0, Q35 TCG. Preserve uncommitted and untracked files. Portable dispatcher in kernel/core/src/task/dispatch.rs, lab-only observation in kernel/hal/x86_64/src/execution/processes/lab.rs, endpoint queues and stack snapshots in kernel/core/src/syscall/ipc.rs, WaitMany integration, profile 1 ABI and runtime veneers, user/init/src/ipc.rs and boot variants 40/41 implemented provisionally. No B2 work yet.
-- **Evidence (partial)** `cargo test --locked --target-dir target/host-tests -p quartz-abi` and `cargo test --locked --target-dir target/host-tests -p quartz-core --test syscalls ipc_b1` passed at intermediate revisions. The latter covers fake dispatcher expiry, idle, timeout, unknown syscall and exit only. Before endpoint integration, `cargo xtask test-boot --arch x86_64 --case <ID>` passed USER-G10 (2), IPC-A3 (2), USER-G4 (4), OPS-A5 (3) on rerun. Earlier G10 NoProgress and A3 Invalid remain intermittent observations. Rerun on the finished code.
-- **Blocker** `cargo xtask test-boot --arch x86_64 --case IPC-B1` failed first variant, build 25c563428c497f71, `out/runs/IPC-B1/20261229T074418Z-34508-cb1e68f1/logs/serial.log`. IPC-COUNT rounds=34 entries=70 retired=2. Second variant not run. The earlier Ring 3 stack guard fault cleared after bounding and aligning the runtime buffer inside a regular stack allocation.
-- **Resume first** Trace the last combined reply and poll timeout. Check whether the duplicate-reply negative probe and medium receive run before the client resumes and are included in Probe::trap. Separate setup and teardown from the measured interval, prove exactly one Call and one ReplyRecv per steady-state pair, keep the 68-entry assertion and negative tests. Verify both orders and CPU profiles. TCG results cannot establish hardware speed.
-- **Review still open** Interim core review found receiver handle closure could strand an infinite call and medium delivery needed active-root switching. Fixes added for exact-lease cancellation, cross-root copy and restoration, expiry filtering and real IRQ counters. Add direct host regressions for close/recycle before and after delivery, revoke, peer death, deadline races, post-idle debit, wrong recipient and forged badge, simultaneous IRQ event and message readiness, both copy orders, alias, capacity, stale tail and restoration on failure. Check private stack extents and revocation cleanup under pressure. ABI reviewer provisionally accepted the design subject to implementation checks. Finalize docs/decisions/abi-v0.md, including token exhaustion, deadlines, reply commit, six-register clearing and Arm clobbers. Run both reviewers again, guest lint, panic/allocation inventories, regression boots and `cargo xtask ci` before closing. No dependent card until approval.
+- **Checkpoint** 2026-12-29, 3622ad4+dirty, Windows 11, Rust 1.100.0, Q35 TCG. Portable dispatcher, charged per-thread snapshots, sender-only format errors, active-root restoration, one-use replies, committed reply status, event and endpoint readiness, IRQ and guest probes implemented. No B2 work yet.
+- **Benchmark evidence** `cargo xtask test-boot --arch x86_64 --case IPC-B1` passed both orders, `out/runs/IPC-B1/20261229T200731Z-9036-e219166d` and `20261229T200747Z-9036-b8ebffdb`. The old 70 count included two setup calls after the final reply. The probe now checks 34 alternating pairs, exactly 68 entries. Samples span trap observation to client redispatch before its return switch. Cold means first in each batch. TCG does not establish hardware latency.
+- **Regression evidence** `cargo test --locked --target-dir target/host-tests -p quartz-core --lib --test ipc --test syscalls --test scheduler ipc_b1` passed 12 tests, then `cargo test --locked --target-dir target/host-tests -p quartz-core --test ipc` passed all 10 IPC tests including the added expiry debit, post-idle, stack and revoke-under-pressure tests. Layering passed. Both independent reviewers approved the revised ABI, core and boundary. Recheck the follow-up fixture changes before closure.
+- **Diagnosis** `cargo xtask test-boot --arch x86_64 --case USER-G10` initially passed 44/50. In `out/runs/USER-G10/20261229T124449Z-7716-29f363f6`, 672/785 child selections expired before entry. Start the user quantum after switch and clock publication, retaining the original quota, period, wake ceiling and setup charge. The parent now parks across refill windows before stopping the spinner. Preserve per-operation lab denial samples alongside the trace ring. Reserve one wait registration per BSP payer with 32 shared extras.
+- **Stress evidence** Final builds only, both variants per invocation. USER-G10 3333987bafe1d1de passed 52/55. Three host QMP screendump timeouts after [QZ:USER] remain failures (201018Z-39948-0156a5fb, 201020Z-53032-dc268885, 201020Z-64212-582b0d27). No final guest stalls. IPC-A3 0a5c633e943042f5 passed 53/53. Earlier 200731Z-57244-213e46d9 hit idle=false when a 10 ms wait missed the next quota window. The fixture now spans five windows, checks real idle and early IRQ, and uses elapsed time for the IRR probe. A2 only counts hardware IRQs. See `out/evidence/review/IPC-B1-stress.csv` and per-run record.json, including mixed builds separately. Both reviewers approved final fixture and host additions.
+- **Affected regressions** `cargo xtask test-boot --arch x86_64 --case <ID>` passed IPC-B1 (201355Z-55436-c0f59c92 and 201509Z-55436-0736aed2), IPC-A2, OPS-A5, USER-G4, USER-E8 and USER-G9 under `out/evidence/<ID>/20261229T20*`. `cargo xtask test-host --case <ID>` passed USER-F5, USER-E9, USER-D5 and USER-G6.
+- **Blocker** None. Loaded QMP failures remain recorded separately from guest results.
+- **Evidence** 3622ad4+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case IPC-B1` · PASS on Q35 TCG, 34 paired calls, 68 entries, both test orders. PASS cargo xtask ci out/evidence/CI/20261229T201853Z/job.json. Independent read-only reviews by guardian (ABI and boundary) and review (core and scheduler) approved, including follow-up IRQ, deadline and accounting fixes. See out/evidence/review/IPC-B1-stress.csv for all final series outcomes, including three failed QMP captures after guest completion. No hardware latency claim. · `out/evidence/review/IPC-B1.txt`
 
 <a id="ipc-b2"></a>
 #### IPC-B2 · Commit grants with delivery
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B1](#ipc-b1)
+**Priority** P0 · **Status** In progress · **Depends on** [IPC-B1](#ipc-b1)
 
 - **Description** Remove cap duplication and partial transfer races.
 - **ABI** Implement ObjectQuery (84) for a live caller-local handle. Return stable wire kind, effective rights and permitted extent with no kernel identifiers or addresses. Test denied fields and stale or revoked handles. Budget internals require separate authority.
@@ -1742,6 +1745,8 @@ A server can answer one client without borrowing unrelated authority. **Work are
 - **How to implement** Extend the construction-only grant path to CapGrant and IPC. Snapshot up to two descriptors, reserve consenting slots, reject duplicate sources, revalidate and commit moves atomically. Require GRANT.
 - **Acceptance criteria** A full receiver or revoked source rolls back both moves. Committed handles resolve only in the receiver.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B2`
+- **Owner** Codex
+- **Started** 2026-12-29
 
 <a id="ipc-b3"></a>
 #### IPC-B3 · Unwind cancelled requests
@@ -1773,6 +1778,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 - **How to implement** Compare the reference scheduler with a direct switch after IPC-B4. Check rights, priority, affinity, cancellation, donation, quotas and revocation. Fall back on ambiguity. Compare current barriers with a candidate that issues IBPB at changes of mutually untrusted protection domains. Preserve kernel-entry protection independently. Require vendor-specific review of eIBRS, BHI, return prediction, SMT and microcode before reducing IBPB. Retain conservative fallback on unknown features. Benchmark same-domain, cross-domain, interrupted and nested calls with identical rights checks.
 - **Acceptance criteria** Differential traces match. Simulate expired quotas, higher priority ready tasks, cancellation and endpoint revocation at each handoff boundary. Record p50/p95/p99, switch count, barrier count, payload length, clock source, warm-up and alternating test order. TCG validates behavior only. Under 2,000 cycles on a 5900X is an unverified warm call/reply target. Record CPU, microcode, enabled protections and measured costs separately.
 - **VM readiness** Record trust-domain boundaries and the cost of predictor barriers with the XSAVE policy. Document how future host and guest transitions will be covered. Never infer coverage from TCG latency.
+- **Driver gate** Publish the baseline and regression thresholds before M4. Measure the complete user-visible round trip separately from B1's trap-to-redispatch interval. Include idle wakeups, CPU time per request and a saturated batch. Keep whole-core polling disabled by default. Investigate regressions before increasing driver load.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B5`
 
 <a id="ipc-c"></a>
@@ -2592,6 +2598,7 @@ Only the window server can paint the final display. **Work area** `user/composit
 **Priority** P0 · **Status** Backlog · **Depends on** [GUI-A1](#gui-a1), [GUI-A2](#gui-a2), [IPC-C3](#ipc-c3)
 
 - **Description** Prevent a client changing pixels during composition.
+- **Effects** Default to opaque surfaces on the CPU compositor. If a backdrop is needed, cache a wallpaper-only blur per session and invalidate it on lock or wallpaper change. Keep trusted labels opaque. Never sample another client's pixels for effects.
 - **How to implement** Start with a bounded immutable copy of submitted pixels. Clip damage and alpha blend by z order. Draw trusted label and border in a final protected pass. Release buffers on death.
 - **Acceptance criteria** Three moving windows match a reference screenshot. A malicious stride, hung client or forged border leaves other windows usable.
 - **Check** `cargo xtask test-boot --arch x86_64 --case GUI-A3`
@@ -2665,6 +2672,7 @@ An offline user can complete a familiar desktop workflow. **Work area** `lib/ui/
 
 - **Description** Avoid duplicating widget logic across privileged screens.
 - **How to implement** Build a small font, layout, text field, button, list and focus traversal layer over a software canvas. Cross-build the tiny-skia path and retain integer recovery rendering.
+- **Toolkit decision** Prefer a declarative Rust view tree with Avalonia-style layouts, bindings and styles. Compare it with Qt-style widgets and a Tauri/Svelte-style isolated web view on the same form. Assess Skia versus tiny-skia separately as renderers. Measure startup, memory, binary size, keyboard navigation, accessibility, text quality and CPU frame time. Count runtime dependencies, review bridge permissions and choose one supported toolkit. Keep rendering and app logic in user mode.
 - **Acceptance criteria** Golden controls render with clipped bounds at two scales. Keyboard-only navigation can activate and cancel dialogs.
 - **Check** `cargo xtask test-host --case GUI-C1`
 
@@ -3185,6 +3193,7 @@ Users can install signed software without silently expanding access. **Work area
 **Priority** P0 · **Status** Backlog · **Depends on** [TRUST-A1](#trust-a1), [MEM-A2](#mem-a2)
 
 - **Description** Give each package an identity and declared needs.
+- **Execution profiles** Native Rust ELF and portable Wasm are first-class user-mode packages. Keep unmodified Linux programs in the separate optional compatibility path [EVOLVE-D6](#evolve-d6). Never silently route a package into another profile.
 - **How to implement** Encode publisher, digest, kind, target, ABI, dependencies, capability reasons, state schema and rollback metadata. Validate lengths and deterministic serialization.
 - **Acceptance criteria** A signed ELF and Wasm package round-trip. Bad target, duplicate path, incompatible ABI and altered permissions fail.
 - **Check** `cargo xtask test-host --case APP-A1`
@@ -3216,6 +3225,7 @@ Users can install signed software without silently expanding access. **Work area
 **Priority** P1 · **Status** Backlog · **Depends on** [APP-A3](#app-a3)
 
 - **Description** Let a developer build a program outside the OS tree.
+- **Native sample** Build the note reader as a Rust ELF using orion-rt and GUI-C1. Run in a separate user process with a surface and a picked file only.
 - **How to implement** Package runtime stubs, ABI headers, debug symbols, manifest tooling and an isolated development signing profile. Build and launch a sample note reader.
 - **Acceptance criteria** The sample reads only a picked file. Production refuses its development signature and an incompatible runtime reports the needed ABI.
 - **Check** Build
@@ -3242,6 +3252,7 @@ Untrusted tools cannot escape the authority and resources granted for a run. **W
 
 - **Description** Keep dynamic executable mappings unnecessary.
 - **How to implement** Build wasmi against the guest allocation layer. Validate modules, restrict features and allowlist imports before instantiation. Record dependency size and unsupported instructions.
+- **Language checks** Use equivalent Rust, C# and Go fixtures. Record compiler and runtime requirements, WASI imports, GC, threading, size and cold start. Distinguish supported combinations from ones needing an unavailable runtime. Never add ambient host access to make a module run.
 - **Acceptance criteria** A tiny arithmetic module runs on the host and cross-builds for both guests. A malformed module and undeclared import fail validation.
 - **Check** `cargo xtask test-host --case APP-B1`
 
@@ -4293,6 +4304,7 @@ The installer, login and applications are usable without a mouse and across writ
 **Priority** P1 · **Status** Backlog · **Depends on** [DESK-A2](#desk-a2), [KEY-B2](#key-b2)
 
 - **Description** Keep locale and display settings independent per user.
+- **Accessibility** Add Reduce transparency beside high contrast and reduced motion. Verify opaque controls, readable labels and no live blur when enabled, including after restart.
 - **How to implement** Persist language, time zone, scale, high contrast, reduced motion and font zoom. Apply safe options before login and validate mode changes with a restore timeout.
 - **Acceptance criteria** A reboot restores each user’s settings. An unreadable mode reverts and one user cannot change another’s profile.
 - **Shared UI** Use GUI-C1 controls and one settings application. Route changes to the owning service via scoped grants. Preserve per-service validation and rollback.
@@ -4938,6 +4950,7 @@ A supported binary has a documented stable interface. **Work area** `os-abi/`, `
 **Priority** P0 · **Status** Backlog · **Depends on** [QA-B1](#qa-b1), [APP-B4](#app-b4)
 
 - **Description** Resolve missing operation semantics before promising compatibility. Evaluate a kernel-supplied vDSO for syscall compatibility, typed startup grants and length-version negotiation. Test compatible trailing fields and rejection of truncated structures.
+- **Linux compatibility decision** Before freeze, record a VM-first route for unmodified binaries in [EVOLVE-D6](#evolve-d6), separate from recompiled MOVE-B tools. Keep Linux syscalls and their semantics outside Quartz. Leave any future restricted execution mode behind versioned feature negotiation and a separate isolation review. No v1 dependency on a guest implementation.
 - **How to implement** Review each proposed operation, cancellation point, right, feature and service version. Publish compatibility rules, extension registry and a previous-client fixture. Record deliberate changes in an ADR.
 - **Acceptance criteria** Both targets run the frozen client. Unsupported major versions fail deterministically and incompatible layout changes fail CI.
 - **Compatibility** Publish the supported orion-rt API and versioned binary contracts. Preserve shipped syscall encodings for static clients or provide tested compatibility veneers. Keep frozen v1 clients in recurring local CI on both architectures. Never silently reuse a number.
@@ -5245,7 +5258,7 @@ New compute features remain optional to boot and login. **Work area** `user/driv
 - **Check** Hardware
 
 <a id="evolve-d"></a>
-### EVOLVE-D · Enabler · Isolate Linux device drivers in guests
+### EVOLVE-D · Enabler · Isolate Linux drivers, tools and applications in guests
 
 **Target** Post-v1 research. Keep guest control capability-scoped. Start with synthetic devices. Hardware qualification requires separate authorization.
 
@@ -5300,6 +5313,16 @@ New compute features remain optional to boot and login. **Work area** `user/driv
 - **How to implement** Give each task a fresh VM, bounded vCPUs, a private copy-on-write branch and explicit gateway grants. Exclude shared daemon sockets, host credentials and raw devices. Keep approval and publication on the host.
 - **Acceptance criteria** Two synthetic tasks cannot read each other’s branch or reach host control sockets. After cancellation or crash revoke network and memory, discard unapproved writes and prove the next task starts clean.
 - **Check** Review
+
+<a id="evolve-d6"></a>
+#### EVOLVE-D6 · Run an unmodified Linux application in a desktop window
+
+**Priority** P3 · **Status** Backlog · **Depends on** [EVOLVE-D2](#evolve-d2), [GUI-C2](#gui-c2), [GUI-B2](#gui-b2), [QA-B2](#qa-b2)
+
+- **Description** Run an ordinary Linux binary in a budgeted guest with an individually labelled Orion window. Keep the guest separate from driver and agent VMs.
+- **How to implement** Use a guest display bridge and a confined host surface client. Route input only while focused. Copy and validate bounded frame descriptors once. Give file, clipboard and gateway access only by explicit revocable grants. Exclude raw devices, host home directories, credentials and display capture.
+- **Acceptance criteria** Open, resize and close a synthetic app. Verify focus loss, trusted attention, denial of ungranted file and network access, malformed surface rejection and revocation. Crash the guest, reclaim its resources and keep native windows responsive. Measure launch time, frame latency and idle CPU use.
+- **Check** Review the protocol and demonstrate the synthetic guest workflow before enabling the feature.
 
 <a id="phone"></a>
 ## Epic PHONE · Move from virtual Arm to mobile devices

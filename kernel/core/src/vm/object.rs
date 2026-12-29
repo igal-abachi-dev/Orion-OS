@@ -144,6 +144,10 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     pub(super) fn device_test(&mut self) -> &mut Aliases<'a, M> {
         &mut self.aliases
     }
+    pub(crate) fn query(&self, id: ObjectId) -> Result<(u64, bool), Error> {
+        let o = self.objects.get(id, Kind::Vmo)?;
+        Ok((o.bytes, o.sealed.get()))
+    }
     pub(crate) fn can_seal(&self, id: ObjectId) -> Result<(), Error> {
         let obj = self.objects.get(id, Kind::Vmo)?;
         if obj.sealed.get() {

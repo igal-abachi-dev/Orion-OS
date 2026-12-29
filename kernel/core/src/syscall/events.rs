@@ -281,6 +281,28 @@ fn control<'a, H: Platform>(
         return Err(Error::Busy);
     }
     let slot = rows.iter().position(Option::is_none).ok_or(Error::Quota)?;
+    // Protect one registration for each possible BSP payer. The other
+    // half is shared. Recompute on attach only, so removing any row or
+    // retiring a process needs no reservation transfer or allocation.
+    let mut payers = [0; 32];
+    let mut distinct = 0;
+    let mut used = 0;
+    let mut own = 0;
+    for row in rows.iter().flatten() {
+        used += 1;
+        own += usize::from(row._charge.billed_to(caller.budget()));
+        let payer = row._charge.payer_key();
+        if !payers[..distinct].contains(&payer) {
+            *payers.get_mut(distinct).ok_or(Error::Quota)? = payer;
+            distinct += 1;
+        }
+    }
+    if own >= 16
+        || (own != 0 && used - distinct >= REG - payers.len())
+        || (own == 0 && distinct == payers.len())
+    {
+        return Err(Error::Quota);
+    }
     let source = event.try_into()?;
     if caps.inspect(owner, source)?.object.kind() == Kind::Endpoint {
         if mask != 1 {

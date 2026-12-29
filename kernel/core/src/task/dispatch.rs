@@ -51,7 +51,13 @@ pub enum Notice {
 pub trait Machine<'a, H: Platform, E: Observer<H>, T: Context, const N: usize> {
     fn now(&self) -> u64;
     fn idle(&mut self, until: Option<u64>);
-    fn enter(&mut self, vm: &mut Memory<'a, H>, space: Space, context: &mut T, stop: u64) -> Trap;
+    fn enter(
+        &mut self,
+        vm: &mut Memory<'a, H>,
+        space: Space,
+        context: &mut T,
+        turn: sched::Turn,
+    ) -> Trap;
     fn make(&mut self, hardware: &H, launch: Launch) -> Result<T>;
     fn failure(&mut self, _: &T, _: u64, _: Error) {}
     fn intercept(&mut self, _: &Memory<'a, H>, _: &super::Caller<'a>, _: &mut T) -> Result<bool> {
@@ -103,7 +109,7 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
             &mut caps.store_mut().vm,
             caller.space(),
             context,
-            sched::deadline(now, dispatch.ns, next),
+            dispatch.slice.turn(next),
         );
         let exit = matches!(trap,Trap::Call(op,args) if op==Syscall::ThreadExit as u64 && args[1..]==[0;5]);
         let dead = exit || matches!(trap, Trap::Fault(_) | Trap::Rejected(_));
@@ -195,7 +201,8 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
         // expired calls before sampling endpoint readiness or matching.
         let now = cpu.now();
         if ipc::next(caps).is_some_and(|d| d <= now) {
-            ipc::drain(caps, tasks, || now)?;
+            tasks.service(id, now)?;
+            ipc::drain_at(caps, tasks, now, || cpu.now())?;
         }
         if ipc::request(caps, tasks, id, op, args, now, supervised)? {
             tasks.service(id, cpu.now())?;

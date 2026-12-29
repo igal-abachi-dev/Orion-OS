@@ -9,7 +9,7 @@ pub(super) fn denials(trace: &Trace, build: u64) -> bool {
         .into_iter()
         .all(|op| {
             trace.count(Some(op), Error::Denied) > 0
-                && trace.records().any(|raw| {
+                && trace.latest_denial(op).is_some_and(|raw| {
                     Record::decode(&raw).is_some_and(|r| {
                         r.build == build
                             && r.cpu == 0

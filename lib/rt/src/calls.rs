@@ -69,11 +69,9 @@ fn six(
     [mut a, mut b, mut c, mut d, mut e, mut f]: [u64; 6],
 ) -> Result<[u64; 6], CallError> {
     let status: u64;
-    // SAFETY: Internal veneers restrict VM operations to the reserved mapping
-    // arena, away from the program, heap, TLS and stack. IPC wrappers
-    // validate deadline mode. Only medium mode passes a writable descriptor
-    // that stays exclusively borrowed through the synchronous return.
-    // All six result registers are read back and memory may change.
+    // SAFETY: VM veneers only map the reserved arena. IPC validates mode and
+    // exclusively borrows writable medium descriptors until return. All six
+    // registers are in/out and the syscall may change memory.
     unsafe {
         core::arch::asm!("syscall",inout("rax")op=>status,inout("rdi")a,inout("rsi")b,inout("rdx")c,inout("r10")d,inout("r8")e,inout("r9")f,out("rcx")_,out("r11")_);
     }
@@ -252,8 +250,12 @@ pub fn wait_many(set: u64, count: u64, deadline: u64) -> Result<[u64; 4], CallEr
 pub fn endpoint() -> Reply {
     call(Op::EndpointCreate as u64, [1, 0, 0, 0, 0, 0])
 }
+pub fn object_query(handle: u64) -> Result<[u64; 4], CallError> {
+    words(Op::ObjectQuery as u64, [handle, 0, 0, 0, 0, 0])
+}
 #[derive(Clone, Copy)]
 pub enum Action {
+    Grant,
     Call,
     Receive,
     Reply,
@@ -262,6 +264,7 @@ pub enum Action {
 impl Action {
     fn number(self) -> u64 {
         let op = match self {
+            Self::Grant => Op::CapGrant,
             Self::Call => Op::IpcCall,
             Self::Receive => Op::IpcRecv,
             Self::Reply => Op::IpcReply,
@@ -274,6 +277,48 @@ impl Action {
             self.number(),
             [h, quartz_abi::ipc::deadline(ns, false)?, a, b, c, d],
         )
+    }
+    #[inline(never)]
+    pub fn transfer(
+        self,
+        h: u64,
+        ns: u64,
+        input: &[u8],
+        output: &mut [u8],
+        offers: &[(u64, R)],
+        accept: u8,
+    ) -> Result<[u64; 6], CallError> {
+        use quartz_abi::ipc;
+        if input.len().max(output.len()) > ipc::MAX
+            || offers.len() > 2
+            || accept > 2
+            || (matches!(self, Self::Reply) && (!output.is_empty() || accept != 0))
+            || (matches!(self, Self::Receive) && (!offers.is_empty() || !input.is_empty()))
+            || (matches!(self, Self::Grant) && offers.is_empty())
+        {
+            return Err(quartz_abi::Error::Invalid.into());
+        }
+        let mut storage = [0u8; 4096 + 48 + ipc::MAX];
+        let skip = storage.as_ptr().align_offset(4096);
+        let p = &mut storage[skip..][..48 + ipc::MAX];
+        p[0] = 2;
+        p[2] = 48;
+        p[4..6].copy_from_slice(&(input.len() as u16).to_le_bytes());
+        p[6..8].copy_from_slice(&(output.len() as u16).to_le_bytes());
+        p[8] = offers.len() as u8;
+        p[9] = accept;
+        for (i, (handle, rights)) in offers.iter().enumerate() {
+            let at = 16 + i * 16;
+            p[at..at + 8].copy_from_slice(&handle.to_le_bytes());
+            p[at + 8..at + 16].copy_from_slice(&rights.bits().to_le_bytes());
+        }
+        p[48..48 + input.len()].copy_from_slice(input);
+        let out = six(
+            self.number(),
+            [h, ipc::deadline(ns, true)?, p.as_mut_ptr() as u64, 0, 0, 0],
+        )?;
+        output.copy_from_slice(&p[48..48 + output.len()]);
+        Ok(out)
     }
     #[inline(never)]
     pub fn medium(

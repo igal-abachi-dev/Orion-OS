@@ -176,6 +176,9 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         }
         Ok(0)
     }
+    pub(super) fn published_reply(&self) -> Option<CapId> {
+        self.life.pending()
+    }
     fn issue_reply(&self, caps: &mut Caps<'a, H>, b: &'a Budget<'a>) -> Checked<CapId> {
         let proc = self.process.ok_or(Error::Stale)?;
         let token = caps.store_mut().replies.insert(b, proc)?;

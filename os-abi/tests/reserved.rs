@@ -50,7 +50,6 @@ fn user_f1_reservations_are_unique_and_inert() {
 #[test]
 fn user_e10_extensions_cannot_dispatch() {
     for (op, n) in [
-        (ObjectQuery, 84),
         (PagerCreate, 88),
         (VmoCreatePaged, 89),
         (PagerSupply, 90),
@@ -78,4 +77,14 @@ fn user_e10_extensions_cannot_dispatch() {
         quartz_abi::wire::SysResult::decode(&bytes).err(),
         Some(Error::Invalid)
     );
+}
+
+#[test]
+fn ipc_b2_object_query_requires_an_installed_handler() {
+    assert_eq!(Syscall::try_from(84), Ok(Syscall::ObjectQuery));
+    assert_eq!(
+        quartz_abi::ReservedSyscall::try_from(84),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(dispatch::<()>(84, 0, |_| None), Err(Error::Unsupported));
 }

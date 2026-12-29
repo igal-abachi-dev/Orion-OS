@@ -13,6 +13,8 @@ use quartz_abi::{
 };
 type Words = [u64; 6];
 type Answer = Checked<Option<Words>>;
+mod grants;
+use grants::{Offers, Pins};
 pub(super) struct Endpoint {
     pub(super) writers: u64,
     readers: u64,
@@ -72,13 +74,16 @@ struct PageInfo {
 struct Message {
     data: [u64; 4],
     page: Option<PageInfo>,
+    offers: Offers,
 }
 impl Message {
     fn fits(&self, dest: Option<PageInfo>) -> bool {
         match (self.page, dest) {
             (None, None) => true,
             (Some(p), Some(d)) => {
-                p.mapping.frame != d.mapping.frame && p.header.length <= d.header.capacity
+                p.mapping.frame != d.mapping.frame
+                    && p.header.length <= d.header.capacity
+                    && p.header.send <= d.header.accept
             }
             _ => false,
         }
@@ -141,6 +146,7 @@ struct Wait<'a> {
     committed: bool,
     server: Option<Lease>,
     msg: Message,
+    pins: Pins,
     error: Option<Error>,
 }
 impl Wait<'_> {
@@ -162,8 +168,11 @@ impl<'a> Queue<'a> {
     pub(super) fn closed(&mut self, cap: crate::cap::Resolved) {
         for w in self.rows.iter_mut().flatten() {
             let matches = |s: &Lease| s.hold.as_ref().is_some_and(|h| h.snapshot() == cap);
-            if w.error.is_none() && (matches(&w.actor) || w.server.as_ref().is_some_and(matches)) {
-                w.error = Some(if matches(&w.actor) {
+            let offered = w.pins.iter().flatten().any(|h| h.snapshot() == cap);
+            if w.error.is_none()
+                && (offered || matches(&w.actor) || w.server.as_ref().is_some_and(matches))
+            {
+                w.error = Some(if offered || matches(&w.actor) {
                     Error::Cancelled
                 } else {
                     Error::PeerGone
@@ -174,13 +183,16 @@ impl<'a> Queue<'a> {
     }
     pub(super) fn revoke(&mut self, b: Branch<'_>) {
         for w in self.rows.iter_mut().flatten() {
-            if w.actor.revoked(b) || w.server.as_ref().is_some_and(|s| s.revoked(b)) {
+            if w.actor.revoked(b)
+                || w.server.as_ref().is_some_and(|s| s.revoked(b))
+                || w.pins.iter().flatten().any(|h| b.contains(&h.snapshot()))
+            {
                 w.error = Some(Error::Cancelled);
                 self.dirty = true;
             }
         }
     }
-    pub(super) fn retired(&mut self, signals: &mut events::Signals<'a>) -> Option<LineageHold> {
+    pub(super) fn retired(&mut self) -> Option<LineageHold> {
         if !self.dirty {
             return None;
         }
@@ -190,8 +202,8 @@ impl<'a> Queue<'a> {
                 .hold
                 .take()
                 .or_else(|| w.server.as_mut()?.hold.take())
+                .or_else(|| w.pins.iter_mut().find_map(Option::take))
             {
-                signals.release(w.ep);
                 return Some(h);
             }
         }
@@ -226,6 +238,7 @@ fn unqueue<H: Platform>(caps: &mut Caps<'_, H>, w: &Wait<'_>) {
 }
 fn release<H: Platform>(caps: &mut Caps<'_, H>, w: Wait<'_>) {
     unqueue(caps, &w);
+    grants::release(caps, w.pins);
     events::unpin(caps, w.actor.hold);
     if let Some(s) = w.server {
         events::unpin(caps, s.hold)
@@ -282,7 +295,16 @@ pub fn drain<H: Platform, T: Context, const N: usize>(
     tasks: &mut Registry<'_, T, N>,
     clock: impl Fn() -> u64,
 ) -> Checked<()> {
-    let now = clock();
+    drain_at(caps, tasks, clock(), clock)
+}
+// The matching cutoff is fixed. Measure the actual work of each wake
+// independently so its blocked payer is billed only for that interval.
+pub(crate) fn drain_at<H: Platform, T: Context, const N: usize>(
+    caps: &mut Caps<'_, H>,
+    tasks: &mut Registry<'_, T, N>,
+    now: u64,
+    clock: impl Fn() -> u64,
+) -> Checked<()> {
     for i in 0..32 {
         let store = caps.store_mut();
         let Some(w) = &store.queue.rows[i] else {
@@ -337,7 +359,11 @@ fn snapshot<H: Platform>(
         if receive && data != [0; 4] {
             return Err(Error::Invalid);
         }
-        return Ok(Message { data, page: None });
+        return Ok(Message {
+            data,
+            page: None,
+            offers: [None; 2],
+        });
     }
     // Runtime stacks are private, immutable extents outside VmMap's arena.
     // A blocked thread owns the stack until cancellation or completion.
@@ -357,9 +383,10 @@ fn snapshot<H: Platform>(
     let mut b = [0; 16];
     vm.copy(c.budget(), c.space(), address, Buffer::FromUser(&mut b))?;
     let header = Header::decode(b)?;
-    if receive && header.length != 0 {
+    if receive && (header.length != 0 || header.send != 0) {
         return Err(Error::Invalid);
     }
+    let offers = grants::snapshot(vm, c, address, header.send)?;
     if header.length != 0 {
         vm.copy(
             c.budget(),
@@ -370,6 +397,7 @@ fn snapshot<H: Platform>(
     }
     Ok(Message {
         data: [0; 4],
+        offers,
         page: Some(PageInfo {
             address,
             header,
@@ -394,8 +422,9 @@ fn rendezvous<'a, H: Platform, T: Context, const N: usize>(
         release(caps, call);
         return Ok(());
     }
-    let result = call.msg.deliver(
-        &mut store.vm,
+    let result = call.msg.commit(
+        caps,
+        call.actor.owner,
         active,
         tasks.caller(recv.actor.thread)?,
         recv.msg.page,
@@ -403,6 +432,7 @@ fn rendezvous<'a, H: Platform, T: Context, const N: usize>(
     );
     match result {
         Ok(mut out) => {
+            grants::release(caps, core::mem::take(&mut call.pins));
             out[4] = call
                 .actor
                 .hold
@@ -452,12 +482,21 @@ fn post<'a, H: Platform, T: Context, const N: usize>(
     if w.call && w.msg.page.is_some() {
         tasks.stash(w.actor.thread, bytes)?;
     }
-    let hold = events::pin(caps, w.actor.owner, w.actor.handle)?;
+    let pins = grants::pin(caps, w.actor.owner, &w.msg.offers)?;
+    let hold = match events::pin(caps, w.actor.owner, w.actor.handle) {
+        Ok(h) => h,
+        Err(e) => {
+            grants::release(caps, pins);
+            return Err(e);
+        }
+    };
     if let Err(e) = tasks.park(w.actor.thread) {
+        grants::release(caps, pins);
         events::unpin(caps, Some(hold));
         return Err(e);
     }
     w.actor.hold = Some(hold);
+    w.pins = pins;
     let store = caps.store_mut();
     let call = w.call;
     if call {
@@ -537,10 +576,18 @@ impl Request {
             op == Op::IpcRecv,
             &mut bytes,
         )?;
-        if op == Op::IpcReply && msg.page.is_some_and(|p| p.header.capacity != 0) {
+        if op == Op::IpcReply
+            && msg
+                .page
+                .is_some_and(|p| p.header.capacity != 0 || p.header.accept != 0)
+        {
             return Err(Error::Invalid);
         }
-        let call = op == Op::IpcCall;
+        if op == Op::CapGrant && msg.offers[0].is_none() {
+            return Err(Error::Invalid);
+        }
+        let call = matches!(op, Op::IpcCall | Op::CapGrant);
+        grants::validate(caps, owner, &msg.offers)?;
         let handle = if matches!(op, Op::IpcReply | Op::IpcReplyRecv) {
             let store = caps.store_mut();
             let (i, w) = store
@@ -571,8 +618,12 @@ impl Request {
             {
                 return Err(Error::Denied);
             }
-            let out = msg.deliver(
-                &mut caps.store_mut().vm,
+            if msg.offers.iter().flatten().any(|(h, _)| *h == handle) {
+                return Err(Error::Denied);
+            }
+            let out = msg.commit(
+                caps,
+                owner,
                 caller.space(),
                 tasks.caller(slot)?,
                 dest,
@@ -590,6 +641,9 @@ impl Request {
             target.try_into()?
         };
         let caller = tasks.caller(thread)?;
+        if call && msg.offers.iter().flatten().any(|(h, _)| *h == handle) {
+            return Err(Error::Denied);
+        }
         let ep = caps
             .lookup(
                 owner,
@@ -618,7 +672,15 @@ impl Request {
             call,
             committed: *committed,
             server: None,
-            msg,
+            msg: if call {
+                msg
+            } else {
+                Message {
+                    offers: [None; 2],
+                    ..msg
+                }
+            },
+            pins: [None, None],
             error: None,
         };
         post(caps, tasks, w, now, &bytes)?;
@@ -634,8 +696,14 @@ pub fn request<'a, H: Platform, T: Context, const N: usize>(
     now: u64,
     child: bool,
 ) -> Checked<bool> {
-    let Ok(op @ (Op::EndpointCreate | Op::IpcCall | Op::IpcRecv | Op::IpcReply | Op::IpcReplyRecv)) =
-        Op::try_from(op)
+    let Ok(
+        op @ (Op::EndpointCreate
+        | Op::CapGrant
+        | Op::IpcCall
+        | Op::IpcRecv
+        | Op::IpcReply
+        | Op::IpcReplyRecv),
+    ) = Op::try_from(op)
     else {
         return Ok(false);
     };

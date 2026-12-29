@@ -98,6 +98,15 @@ pub(super) fn run(
                 calls::start(t)?;
                 // The child spins without issuing another syscall.
                 super::workers::progress();
+                // Yields alone can finish inside the child's exhausted
+                // quota window. Give it two complete refill periods with
+                // the parent parked. The lab still requires a real IRQ.
+                let event = calls::event()?;
+                let until = calls::clock_read()?.saturating_add(60_000_000);
+                if calls::event_wait(event, 1, until) != Err(Error::Timeout.into()) {
+                    return Err(Error::Invalid.into());
+                }
+                calls::close(event)?;
                 if calls::wait(p) != Err(Error::Busy.into()) {
                     return Err(Error::Invalid.into());
                 }

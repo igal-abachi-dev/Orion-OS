@@ -37,6 +37,7 @@ struct Thread<T> {
 pub struct Dispatch {
     pub thread: ObjectId,
     pub ns: u64,
+    pub(super) slice: crate::sched::Slice,
 }
 mod workers;
 pub struct Registry<'a, T, const N: usize> {
@@ -232,6 +233,7 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
         Ok(Some(Dispatch {
             thread,
             ns: slice.ns,
+            slice,
         }))
     }
     pub fn finish(&mut self, now: u64, why: Switch) -> Result<(), Error> {

@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn ipc_b1_denials_survive_unrelated_poll_pressure() {
+    let mut d = Diagnostics::<2>::new(7, 0);
+    let first = d.subject();
+    let peer = d.subject();
+    d.failure(first, Syscall::TaskStop as u64, Error::Denied, 3);
+    for t in 4..104 {
+        d.failure(peer, Syscall::TaskWait as u64, Error::Busy, t);
+    }
+    assert_eq!(d.dropped(), 99);
+    assert_eq!(d.count(Some(Syscall::TaskWait), Error::Busy), 100);
+    let denial = Record::decode(&d.latest_denial(Syscall::TaskStop).unwrap()).unwrap();
+    assert_eq!(denial.subject, first);
+    assert_eq!(denial.tick, 3);
+    assert!(d.latest_denial(Syscall::TaskWait).is_none());
+}
+
+#[test]
 fn ops_a1_wrap_keeps_order_and_denial_counts() {
     let mut d = Diagnostics::<3>::new(0x1234, 7);
     let first = d.subject();

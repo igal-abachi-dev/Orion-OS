@@ -374,8 +374,8 @@ fn check(
             "MEM-C3" => 2,
             "MEM-C4" => 3,
             "USER-B3" => 4,
-            "OPS-A5" | "USER-C1" | "IPC-A1" | "IPC-A2" | "IPC-A3" | "IPC-B1" | "USER-G3"
-            | "USER-G5" | "USER-G9" => 5,
+            "OPS-A5" | "USER-C1" | "IPC-A1" | "IPC-A2" | "IPC-A3" | "IPC-B1" | "IPC-B2"
+            | "USER-G3" | "USER-G5" | "USER-G9" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
@@ -432,6 +432,10 @@ fn check(
         }
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
+        }
+        if case == "IPC-B2" {
+            e.markers
+                .push("[QZ:GRANT] pair moved query rollback revoke reclaimed".into());
         }
         if case == "IPC-B1" {
             for i in [0, 1] {
@@ -876,6 +880,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "IPC-A1" => &[19, 20, 21, 22],
         "IPC-A3" => &[37, 38],
         "IPC-B1" => &[40, 41],
+        "IPC-B2" => &[42],
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],

@@ -18,7 +18,7 @@ const MED: u64 = u64::MAX - 1;
 struct Host {
     current: Cell<Space>,
     fail: Cell<Option<Space>>,
-    fail_copy: bool,
+    fail_copy: Cell<bool>,
     leaves: BTreeMap<(Space, Page), Mapping>,
     bytes: RefCell<BTreeMap<Frame, [u8; 4096]>>,
     reads: Vec<(Space, u64, usize)>,
@@ -86,7 +86,7 @@ impl UserAccess for Host {
                 out.copy_from_slice(&self.page(s)[off..off + out.len()]);
             }
             Buffer::ToUser(data) => {
-                if self.fail_copy {
+                if self.fail_copy.replace(false) {
                     return Err(Error::Invalid);
                 }
                 self.page(s)[off..off + data.len()].copy_from_slice(data)
@@ -131,6 +131,7 @@ impl Context for State {
 }
 struct Rig<'a> {
     b: &'a Budget<'a>,
+    quota: &'a CpuQuota<'a>,
     caps: Caps<'a, Host>,
     tasks: Registry<'a, State, 8>,
     ids: [ObjectId; 3],
@@ -231,7 +232,7 @@ fn run(alias: bool, test: impl FnOnce(&mut Rig<'_>)) {
         Cost::default(),
     )
     .unwrap();
-    let q = CpuQuota::new(100, 100).unwrap();
+    let q = CpuQuota::new(50, 100).unwrap();
     {
         let mut tasks = Registry::<State, 8>::default();
         let ids = std::array::from_fn(|_| tasks.admit(&b, &q, State::default()).unwrap());
@@ -240,7 +241,7 @@ fn run(alias: bool, test: impl FnOnce(&mut Rig<'_>)) {
             Host {
                 current: Cell::new(LAB),
                 fail: Cell::new(None),
-                fail_copy: false,
+                fail_copy: Cell::new(false),
                 leaves: BTreeMap::new(),
                 bytes: RefCell::default(),
                 reads: vec![],
@@ -279,6 +280,7 @@ fn run(alias: bool, test: impl FnOnce(&mut Rig<'_>)) {
         });
         let mut f = Rig {
             b: &b,
+            quota: &q,
             caps,
             tasks,
             ids,
@@ -290,7 +292,9 @@ fn run(alias: bool, test: impl FnOnce(&mut Rig<'_>)) {
         test(&mut f);
         f.host().current.set(LAB);
         for id in ids {
-            Calls::retire(&mut f.caps, f.tasks.caller(id).unwrap()).unwrap();
+            if let Ok(caller) = f.tasks.caller(id) {
+                Calls::retire(&mut f.caps, caller).unwrap();
+            }
         }
         assert_eq!(b.used().queued, 0);
     }
@@ -498,9 +502,238 @@ fn ipc_b1_receiver_first_rejects_mixed_modes_and_restores_root_after_failure() {
         f.err(0, Error::Quota);
         assert!(f.host().active(Space(3)));
         assert_eq!(f.take(1), None);
+        f.host().fail_copy.set(true);
+        f.send(0, Op::IpcReply, h, MODE, [ADDR, 0, 0, 0]);
+        f.err(0, Error::Invalid);
+        assert!(f.host().active(Space(3)));
+        assert_eq!(f.b.used().pinned, 0);
+        assert_eq!(f.take(1), None);
         f.send(0, Op::IpcReply, h, MODE, [ADDR, 0, 0, 0]);
         f.ok(0);
         f.ok(1);
         assert_eq!(&f.host().page(Space(4))[16..24], b"ok\0\0\0\0\0\0");
     });
+}
+
+#[test]
+fn ipc_b1_dispatch_expiry_charges_service_and_wake_but_never_idle() {
+    use quartz_core::{sched::Turn, task::dispatch::*};
+    struct Driver {
+        poll: bool,
+        event: u64,
+        set: u64,
+        ticks: Cell<&'static [u64]>,
+        server_started: bool,
+        completed: [bool; 3],
+    }
+    impl<'a> Machine<'a, Host, (), State, 8> for Driver {
+        fn now(&self) -> u64 {
+            let times = self.ticks.get();
+            if times.len() > 1 {
+                self.ticks.set(&times[1..]);
+            }
+            times[0]
+        }
+        fn idle(&mut self, at: Option<u64>) {
+            assert!(!self.poll);
+            match at {
+                Some(10) => self.ticks.set(&[10, 10, 13]),
+                Some(20) => self.ticks.set(&[20]),
+                _ => panic!("unexpected wake {at:?}"),
+            }
+        }
+        fn enter(
+            &mut self,
+            vm: &mut Memory<'a, Host>,
+            space: Space,
+            c: &mut State,
+            turn: Turn,
+        ) -> Trap {
+            vm.platform().switch(space).unwrap();
+            let slot = space.0 as usize - 3;
+            if slot == 0 && !self.server_started {
+                self.server_started = true;
+                assert_eq!(turn.start(0), 10);
+                if self.poll {
+                    // Return at 9, cross the deadline during syscall handling,
+                    // then spend three units waking the timed-out sender.
+                    self.ticks.set(&[9, 10, 10, 13]);
+                    return Trap::Call(Op::WaitMany as u64, [self.set, 1, 0, 0, 0, 0]);
+                }
+                return Trap::Call(Op::EventWait as u64, [self.event, 1, 20, 0, 0, 0]);
+            }
+            if slot < 2 {
+                assert_eq!(c.out.take(), Some((Error::Timeout as u64, [0; 6])));
+            }
+            assert!(!self.completed[slot]);
+            self.completed[slot] = true;
+            Trap::Call(Op::ThreadExit as u64, [0; 6])
+        }
+        fn make(&mut self, _: &Host, _: Launch) -> Result<State, Error> {
+            Err(Error::Unsupported)
+        }
+    }
+    for poll in [true, false] {
+        run(false, |f| {
+            let set = f.local(Op::WaitSetCreate, [0; 6])[0];
+            let event = f.local(Op::EventCreate, [0; 6])[0];
+            f.local(Op::WaitSetControl, [set, 1, 42, f.r.raw(), 1, 0]);
+            f.call(1, 10);
+            let mut d = Driver {
+                poll,
+                event,
+                set,
+                ticks: Cell::new(&[0]),
+                server_started: false,
+                completed: [false; 3],
+            };
+            drive(
+                &mut f.tasks,
+                &mut f.caps,
+                &mut Child::in_registry(()),
+                &mut d,
+                None,
+                3,
+            )
+            .unwrap();
+            assert_eq!(d.completed, [true; 3]);
+            assert_eq!(f.quota.slice(20), Ok(if poll { 37 } else { 47 }));
+        });
+    }
+}
+
+#[test]
+fn ipc_b1_stack_extent_and_revocation_with_no_budget_left() {
+    run(false, |f| {
+        for bad in [0, STACK - STACK_BYTES - 4096, STACK, ADDR + 1, u64::MAX] {
+            f.send(1, Op::IpcCall, f.c[0].raw(), MED, [bad, 0, 0, 0]);
+            f.err(1, Error::Invalid);
+            assert!(f.host().reads.is_empty());
+        }
+        f.call(1, INF);
+        f.call(2, INF);
+        let pressure = f.b.charge(f.b.available()).unwrap();
+        f.caps.revoke(0, f.root, &mut Calls::default()).unwrap();
+        f.drain();
+        f.err(1, Error::Cancelled);
+        f.err(2, Error::Cancelled);
+        drop(pressure);
+        assert_eq!(f.b.used().queued, 0);
+    })
+}
+
+fn transfers(f: &mut Rig<'_>, i: usize, src: &[(CapId, R)], accept: u8) {
+    let s = Space(i as u64 + 3);
+    f.host().message(s, b"", 1);
+    let mut p = f.host().page(s);
+    p[0] = 2;
+    p[2] = 48;
+    p[8] = src.len() as u8;
+    p[9] = accept;
+    for (i, (id, r)) in src.iter().enumerate() {
+        let off = 16 + i * 16;
+        p[off..off + 8].copy_from_slice(&id.raw().to_le_bytes());
+        p[off + 8..off + 16].copy_from_slice(&r.bits().to_le_bytes());
+    }
+}
+fn offer(f: &mut Rig<'_>) -> (CapId, CapId) {
+    let root = ipc::create(&mut f.caps, f.tasks.caller(f.ids[1]).unwrap()).unwrap();
+    let source = f
+        .caps
+        .derive(1, f.b, root, R::CALL | R::GRANT, Some(90))
+        .unwrap();
+    (root, source)
+}
+#[test]
+fn ipc_b2_move_pair_preserves_badge_and_revocation() {
+    run(false, |f| {
+        let (a, x) = offer(f);
+        let (_, y) = offer(f);
+        transfers(f, 1, &[(x, R::CALL), (y, R::CALL)], 0);
+        f.send(1, Op::CapGrant, f.c[0].raw(), MED, [ADDR, 0, 0, 0]);
+        assert_eq!(f.take(1), None);
+        f.host().page(Space(4))[16..48].fill(0);
+        transfers(f, 0, &[], 2);
+        f.recv(MED);
+        let msg = f.ok(0);
+        assert_eq!([msg[0], msg[1], msg[4]], [0, 2, 41]);
+        assert_ne!(msg[2], msg[3]);
+        for (src, raw) in [(x, msg[2]), (y, msg[3])] {
+            assert_eq!(f.caps.inspect(1, src), Err(Error::Stale));
+            let cap = f.caps.inspect(0, raw.try_into().unwrap()).unwrap();
+            assert_eq!((cap.rights, cap.badge), (R::CALL, Some(90)));
+        }
+        f.caps.revoke(1, a, &mut Calls::default()).unwrap();
+        assert_eq!(
+            f.caps.inspect(0, msg[2].try_into().unwrap()),
+            Err(Error::Stale)
+        );
+        assert!(f.caps.inspect(0, msg[3].try_into().unwrap()).is_ok());
+        f.host().message(Space(3), b"", 0);
+        f.send(0, Op::IpcReply, msg[5], MODE, [ADDR, 0, 0, 0]);
+        f.ok(0);
+        f.ok(1);
+    })
+}
+#[test]
+fn ipc_b2_rollback_every_reservation_and_cancel_on_revoke() {
+    for fail in 0..=3 {
+        run(false, |f| {
+            let (a, x) = offer(f);
+            let (_, y) = offer(f);
+            transfers(f, 1, &[(x, R::CALL), (y, R::CALL)], 0);
+            f.call(1, MED);
+            assert_eq!(f.take(1), None);
+            if fail == 3 {
+                f.caps.revoke(1, a, &mut Calls::default()).unwrap();
+                f.drain();
+                f.err(1, Error::Cancelled);
+                assert!(f.caps.inspect(1, y).is_ok());
+                return;
+            }
+            let base = f.b.used().slots;
+            let pressure =
+                f.b.charge(Cost {
+                    slots: f.b.available().slots - fail,
+                    ..Cost::default()
+                })
+                .unwrap();
+            transfers(f, 0, &[], 2);
+            f.host().fail_copy.set(fail == 2);
+            f.recv(MED);
+            let err = if fail == 2 {
+                Error::Invalid
+            } else {
+                Error::Quota
+            };
+            f.err(0, err);
+            f.err(1, err);
+            drop(pressure);
+            assert_eq!(f.b.used().slots, base);
+            assert!(f.caps.inspect(1, x).is_ok() && f.caps.inspect(1, y).is_ok());
+        })
+    }
+}
+#[test]
+fn ipc_b2_no_implicit_consent_or_escalation() {
+    run(false, |f| {
+        let (_, x) = offer(f);
+        transfers(f, 0, &[], 0);
+        f.recv(MED);
+        for (src, err) in [
+            (vec![(x, R::CALL), (x, R::CALL)], Error::Invalid),
+            (vec![(x, R::RECEIVE)], Error::Denied),
+            (vec![(f.c[0], R::CALL)], Error::Denied),
+            (vec![(x, R::CALL)], Error::Invalid),
+        ] {
+            transfers(f, 1, &src, 0);
+            f.call(1, MED);
+            f.err(1, err);
+            assert_eq!(f.take(0), None);
+            assert!(f.caps.inspect(1, x).is_ok());
+        }
+        f.caps.close(0, f.r).unwrap();
+        f.drain();
+        f.err(0, Error::Cancelled);
+    })
 }

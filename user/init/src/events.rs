@@ -30,7 +30,10 @@ pub(super) fn run(thread: Thread<'_>, tag: u64) -> ! {
     {
         exit(10)
     }
-    let stop = clock_read().unwrap_or_else(|_| exit(11)) + 10_000_000;
+    // A 10 ms deadline can expire during a quota refill before EventWait
+    // is issued. Cover several 20 ms windows and still require the lab's
+    // real idle transition, timeout and independent clock checks.
+    let stop = clock_read().unwrap_or_else(|_| exit(11)) + 100_000_000;
     if event_wait(h, 1, stop) != Err(Error::Timeout.into())
         || !clock_read().is_ok_and(|n| n >= stop)
         || !clock.cached().is_ok_and(|n| n > early)

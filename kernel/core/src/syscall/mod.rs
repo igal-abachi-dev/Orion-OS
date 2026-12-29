@@ -49,7 +49,7 @@ pub struct Inventory<'a, H: Platform> {
 }
 impl<H: Platform> References for Inventory<'_, H> {
     fn handle(&mut self, cap: crate::cap::Resolved, opening: bool) {
-        if !opening && cap.object.kind() == Kind::Endpoint {
+        if !opening && matches!(cap.object.kind(), Kind::Endpoint | Kind::Vmo | Kind::Event) {
             self.queue.closed(cap)
         }
         self.signals.handle(cap, opening)
@@ -59,9 +59,11 @@ impl<H: Platform> References for Inventory<'_, H> {
         self.signals.revoke(branch)
     }
     fn retired_wait(&mut self) -> Option<crate::cap::LineageHold> {
-        self.signals
-            .retired()
-            .or_else(|| self.queue.retired(&mut self.signals))
+        self.signals.retired().or_else(|| {
+            let hold = self.queue.retired()?;
+            self.release(hold.snapshot().object);
+            Some(hold)
+        })
     }
     fn acquire(&mut self, id: ObjectId) -> Checked<()> {
         match id.kind() {

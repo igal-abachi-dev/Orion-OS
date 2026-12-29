@@ -131,3 +131,71 @@ pub(super) fn run(t: Thread<'_>, role: u64) -> ! {
     }
     exit(0x73)
 }
+
+pub(super) fn grants(h: u64, client: bool) -> ! {
+    use quartz_abi::{Kind, Rights as R};
+    let end = (1 << 63) - 2;
+    let mut payload = [0; 4];
+    let info = Ok([Kind::Endpoint.wire(), R::CALL.bits(), 0, 0]);
+    if client {
+        let root = endpoint().unwrap_or_else(|_| exit(30));
+        let make = || derive(root, R::CALL | R::GRANT).unwrap_or_else(|_| exit(31));
+        let (x, y) = (make(), make());
+        if Grant.transfer(h, end, b"bad", &mut [], &[(x, R::CALL), (x, R::CALL)], 0)
+            != Err(Error::Invalid.into())
+            || object_query(x).is_err()
+            || object_query(y).is_err()
+        {
+            exit(32)
+        }
+        if Grant.transfer(
+            h,
+            end,
+            b"move",
+            &mut payload,
+            &[(x, R::CALL), (y, R::CALL)],
+            0,
+        ) != Ok([2, 0, 0, 0, 0, 0])
+            || payload != *b"ok\0\0"
+            || object_query(x) != Err(Error::Stale.into())
+            || object_query(y) != Err(Error::Stale.into())
+        {
+            exit(33)
+        }
+        if revoke(root) != Ok(0)
+            || Call.short(h, FOREVER, [1; 4]) != Ok([2, 2, 2, 2, 0, 0])
+            || close(h) != Ok(0)
+        {
+            exit(34)
+        }
+        exit(0x74)
+    }
+    let msg = Receive
+        .transfer(h, end, &[], &mut payload, &[], 2)
+        .unwrap_or_else(|_| exit(35));
+    if msg[..2] != [4, 2]
+        || msg[2] == msg[3]
+        || msg[4] != 0xbad6e
+        || payload != *b"move"
+        || object_query(msg[2]) != info
+        || object_query(msg[3]) != info
+        || derive(msg[2], R::CALL) != Err(Error::Denied.into())
+        || Reply.medium(msg[5], 0, b"ok", &mut []) != Ok([0; 6])
+    {
+        exit(36)
+    }
+    let after = Receive
+        .short(h, FOREVER, [0; 4])
+        .unwrap_or_else(|_| exit(37));
+    if after[..5] != [1, 1, 1, 1, 0xbad6e]
+        || object_query(msg[2]) != Err(Error::Stale.into())
+        || object_query(msg[3]) != Err(Error::Stale.into())
+        || Reply.short(after[5], 0, [2; 4]) != Ok([0; 6])
+    {
+        exit(38)
+    }
+    if Receive.short(h, FOREVER, [0; 4]) != Err(Error::PeerGone.into()) {
+        exit(39)
+    }
+    exit(0x73)
+}

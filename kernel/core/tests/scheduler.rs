@@ -4,6 +4,35 @@ use quartz_core::{
     sched::*,
 };
 
+#[test]
+fn ipc_b1_slow_switch_charged_before_user_quantum() {
+    let bank = budget(1);
+    let q = CpuQuota::new(5_000_000, 20_000_000).unwrap();
+    let mut s = Scheduler::<1>::new();
+    s.admit(0, &bank, &q, Band::Normal).unwrap();
+    let selected = 100;
+    let ready = selected + 1_200_000;
+    let slice = s.pick(selected).unwrap().unwrap();
+    let stop = slice.turn(None).start(ready);
+    assert_eq!(stop, ready + QUANTUM_NS);
+    assert_eq!(slice.turn(Some(200)).start(ready), 200);
+    s.finish(stop, Switch::Yield).unwrap();
+    assert_eq!(s.spent(0), Ok(2_200_000));
+    let next = s.pick(stop).unwrap().unwrap();
+    assert_eq!(
+        next.turn(None).start(stop + 2_600_000),
+        selected + 5_000_000
+    );
+    assert_eq!(
+        next.turn(None).start(stop + 3_000_000),
+        selected + 5_000_000
+    );
+    s.finish(selected + 5_000_000, Switch::Expired).unwrap();
+    assert_eq!(s.pick(selected + 5_000_000), Ok(None));
+    let tail = s.pick(39_700_000).unwrap().unwrap();
+    assert_eq!(tail.turn(None).start(40_100_000), 40_000_000);
+}
+
 fn budget(n: u64) -> Budget<'static> {
     Budget::new(
         Cost {

@@ -72,7 +72,8 @@ registry!(
     WaitMany = 70,
     WaitSetCreate = 85,
     WaitSetControl = 86,
-    ThreadYield = 87
+    ThreadYield = 87,
+    ObjectQuery = 84
 );
 pub mod ipc;
 pub mod launch;
@@ -97,7 +98,6 @@ registry!(
     VcpuReadState = 78,
     VcpuWriteState = 79,
     VcpuInjectInterrupt = 80,
-    ObjectQuery = 84,
     PagerCreate = 88,
     VmoCreatePaged = 89,
     PagerSupply = 90,
@@ -139,6 +139,28 @@ pub enum Kind {
     Debug,
     Clock,
     CodeFactory,
+}
+impl Kind {
+    /// Stable ObjectQuery codes. Independent of compiler layout.
+    pub const fn wire(self) -> u64 {
+        match self {
+            Self::Vmo => 1,
+            Self::AddressSpace => 2,
+            Self::Endpoint => 3,
+            Self::Reply => 4,
+            Self::Event => 5,
+            Self::WaitSet => 6,
+            Self::Process => 7,
+            Self::Thread => 8,
+            Self::Budget => 9,
+            Self::Irq => 10,
+            Self::Device => 11,
+            Self::Dma => 12,
+            Self::Debug => 13,
+            Self::Clock => 14,
+            Self::CodeFactory => 15,
+        }
+    }
 }
 
 #[repr(transparent)]

@@ -268,7 +268,14 @@ pub(crate) fn queue_pending() -> bool {
     arm(1);
     // Current count can reach zero before vector 48 reaches IRR.
     // Re-arming in that gap can cancel the very request being tested.
-    (0..100_000).any(|_| read(Input::Pending32) & (1 << 16) != 0)
+    let until = now().saturating_add(50_000_000);
+    while read(Input::Pending32) & (1 << 16) == 0 {
+        if now() >= until {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+    true
 }
 #[cfg(feature = "lab")]
 pub(crate) fn probe_pending() -> bool {

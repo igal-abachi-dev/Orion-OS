@@ -58,6 +58,20 @@ frames after rollback. The synthetic failure switch is absent from bare builds.
 
 ## Single-core service bounds
 
+IPC-B1 reserves a 1 KiB medium snapshot per thread inside the charged
+thread slab. A blocked sender owns that slot until completion. A receiver
+can reject the format or capacity without consuming its receive. The BSP
+has one pending request per thread and 64 wait registrations. Each payer
+has one reserved registration and can compete for extra rows up to a total
+of 16. All rows consume queued budget, including the reserved one.
+
+CPU time is charged from selection through address-space setup and user
+execution. The 1 ms user quantum starts after switching and publishing the
+clock. The original budget, refill boundary and any earlier wake deadline
+still apply. Early interrupts never reset the quantum. When a deadline
+passes during a syscall, charge service to the caller up to the matching
+cutoff and charge wake work to each waiter, excluding idle time.
+
 An owner can populate at most 128 slots in the BSP profile. Each lookup
 binary-searches the ordered directory. Tombstones stay inside that owner's
 partition. Allocation may reorder directory indices, without relocating

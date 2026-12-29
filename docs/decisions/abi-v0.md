@@ -372,7 +372,9 @@ a fresh nonzero 32-bit generation. Rearm (2) and remove (3) require that
 generation and zero source and mask. Duplicate keys are Busy. Reuse never
 restores a generation. Exhaustion fails with Quota. Each registration
 retains the object and a revocable issuer hold and costs one queued unit.
-The BSP pool has 64 entries and each payer is capped at 16. An event can
+The BSP pool has 64 entries and each payer is capped at 16. The first
+registration of each of 32 payers is reserved. Additional registrations
+share the other 32 entries and all registrations consume quota. An event can
 represent notifications from a future IRQ binding, endpoint, peer death
 or VM adapter. These producers require their own authority checks.
 

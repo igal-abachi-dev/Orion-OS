@@ -27,6 +27,7 @@ fn bucket(op: Option<Syscall>) -> usize {
         Some(Syscall::WaitSetCreate) => 37,
         Some(Syscall::WaitSetControl) => 38,
         Some(Syscall::IpcReplyRecv) => 39,
+        Some(Syscall::ObjectQuery) => 41,
         _ => 40,
     }
 }
@@ -46,7 +47,7 @@ fn reason_index(reason: Error) -> usize {
     }
 }
 pub struct Diagnostics<const N: usize> {
-    counts: [[u32; 10]; 41],
+    counts: [[u32; 10]; 42],
     next: u64,
     #[cfg(any(test, feature = "lab"))]
     build: u64,
@@ -54,6 +55,8 @@ pub struct Diagnostics<const N: usize> {
     cpu: u16,
     #[cfg(any(test, feature = "lab"))]
     buffer: [[u8; 32]; N],
+    #[cfg(any(test, feature = "lab"))]
+    denials: [[u8; 32]; 42],
     #[cfg(any(test, feature = "lab"))]
     written: usize,
     #[cfg(any(test, feature = "lab"))]
@@ -64,7 +67,7 @@ pub struct Diagnostics<const N: usize> {
 impl<const N: usize> Diagnostics<N> {
     pub const fn new(_build: u64, _cpu: u16) -> Self {
         Self {
-            counts: [[0; 10]; 41],
+            counts: [[0; 10]; 42],
             next: 1,
             #[cfg(any(test, feature = "lab"))]
             build: _build,
@@ -72,6 +75,8 @@ impl<const N: usize> Diagnostics<N> {
             cpu: _cpu,
             #[cfg(any(test, feature = "lab"))]
             buffer: [[0; 32]; N],
+            #[cfg(any(test, feature = "lab"))]
+            denials: [[0; 32]; 42],
             #[cfg(any(test, feature = "lab"))]
             written: 0,
             #[cfg(any(test, feature = "lab"))]
@@ -109,6 +114,9 @@ impl<const N: usize> Diagnostics<N> {
 #[cfg(any(test, feature = "lab"))]
 impl<const N: usize> Diagnostics<N> {
     fn push(&mut self, r: Record) {
+        if N != 0 && r.reason == Error::Denied {
+            self.denials[bucket(r.operation)] = r.encode();
+        }
         if self.written == N {
             self.dropped = self.dropped.saturating_add(1);
             if N == 0 {
@@ -123,6 +131,12 @@ impl<const N: usize> Diagnostics<N> {
     }
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+    /// Unrelated polling may wrap the chronological ring. Retain one
+    /// bounded sample per operation in checked builds only.
+    pub fn latest_denial(&self, op: Syscall) -> Option<[u8; 32]> {
+        let raw = self.denials[bucket(Some(op))];
+        (Record::decode(&raw)?.operation == Some(op)).then_some(raw)
     }
     pub fn records(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
         self.buffer[self.oldest..]
