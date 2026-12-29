@@ -260,3 +260,32 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
         Ok(())
     }
 }
+
+#[cfg(feature = "lab")]
+pub struct Snapshot {
+    pub task: u64,
+    pub state: &'static str,
+    pub wait: &'static str,
+    pub peer: u64,
+    pub cost: crate::mem::Cost,
+}
+#[cfg(feature = "lab")]
+impl<'a, T, const N: usize> Registry<'a, T, N> {
+    pub fn inspect<H: crate::syscall::Platform>(
+        &self,
+        caps: &mut crate::syscall::Caps<'a, H>,
+        owner: usize,
+        grant: quartz_abi::CapId,
+        thread: ObjectId,
+    ) -> Result<Snapshot, Error> {
+        let payer = self.caller(thread)?.budget();
+        let (wait, peer) = crate::syscall::inspect_wait(caps, owner, grant, payer, thread)?;
+        Ok(Snapshot {
+            task: thread.label(),
+            state: self.ready.state(self.thread(thread)?.slot)?,
+            wait,
+            peer,
+            cost: payer.used(),
+        })
+    }
+}

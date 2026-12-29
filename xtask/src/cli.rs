@@ -21,6 +21,7 @@ Commands:
   test-boot --arch x86_64|aarch64|all --case ID
                                Boot a case under QEMU in a disposable run directory.
   cases                        List every case in tests/cases.json.
+  qdbg BUILD LOG               Decode a bounded lab log with a matching 16-digit build tag.
   secret-scan PATH             Fail if PATH holds private keys or credential-shaped strings.
   repro-check                  Build the host tool twice and compare the outputs.
   reference [--run]            Catalog (or run) the os1/os2 reference baseline; never a Quartz gate.
@@ -106,6 +107,23 @@ pub fn run(args: &[String]) -> Exit {
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             Exit::Ok
+        }
+        "qdbg" => {
+            let [build, path] = rest else {
+                return usage_error("qdbg BUILD LOG");
+            };
+            match crate::qdbg::file(std::path::Path::new(path), build) {
+                Ok(lines) => {
+                    for line in lines {
+                        println!("{line}")
+                    }
+                    Exit::Ok
+                }
+                Err(reason) => {
+                    eprintln!("qdbg rejected capture ({reason})");
+                    Exit::Failed
+                }
+            }
         }
         "doctor" => cmd_doctor(rest),
         "image" => {

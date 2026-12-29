@@ -1,5 +1,6 @@
 //! Task lifecycle and scheduling. The owner serializes transitions and tears down
 //! mappings only after leaving the task's stack and address space.
+pub mod dispatch;
 mod registry;
 use quartz_abi::{
     CapId, Error, Rights,

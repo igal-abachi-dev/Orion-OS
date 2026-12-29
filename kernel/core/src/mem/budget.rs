@@ -97,6 +97,11 @@ impl Budget<'static> {
     }
 }
 impl Budget<'_> {
+    #[cfg(feature = "lab")]
+    pub(crate) fn under(&self, root: &Budget<'_>) -> bool {
+        core::iter::successors(Some(self), |b| b.reservation.as_ref().map(|c| c.owner))
+            .any(|b| core::ptr::eq(b, root))
+    }
     pub fn used(&self) -> Cost {
         self.used.get()
     }

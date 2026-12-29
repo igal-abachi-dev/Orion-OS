@@ -1,0 +1,610 @@
+//! BSP rendezvous. No outstanding kernel continuation. The endpoint owns
+//! one precharged medium snapshot slot and the registry bounds all waiters.
+use super::*;
+use crate::{
+    cap::{Branch, LineageHold},
+    mem::Charge,
+    task::{Caller, Registry, dispatch::Context},
+};
+use core::sync::atomic::{AtomicU64, Ordering};
+use quartz_abi::{
+    Syscall as Op,
+    ipc::{Header, MAX, MODE},
+};
+type Words = [u64; 6];
+type Answer = Checked<Option<Words>>;
+pub(super) struct Endpoint {
+    pub(super) writers: u64,
+    readers: u64,
+    pub(super) pending: usize,
+    medium: Option<u64>,
+    bytes: [u8; MAX],
+}
+impl Endpoint {
+    pub(super) fn handle(&mut self, r: Rights, open: bool) {
+        for (right, count) in [
+            (Rights::CALL, &mut self.writers),
+            (Rights::RECEIVE, &mut self.readers),
+        ] {
+            if r.require(right).is_ok() {
+                if open { *count += 1 } else { *count -= 1 }
+            }
+        }
+    }
+}
+pub fn create<'a, H: Platform>(caps: &mut Caps<'a, H>, caller: &Caller<'a>) -> Checked<CapId> {
+    let b = caller.budget();
+    let id = caps.store_mut().signals.endpoints.insert(
+        b,
+        Endpoint {
+            readers: 0,
+            writers: 0,
+            pending: 0,
+            medium: None,
+            bytes: [0; MAX],
+        },
+    )?;
+    let result = caps.grant(
+        caller.owner(),
+        b,
+        id,
+        Rights::CALL | Rights::RECEIVE | Rights::GRANT | Rights::DERIVE | Rights::REVOKE,
+    );
+    caps.store_mut().release(id);
+    result
+}
+struct Lease {
+    thread: ObjectId,
+    owner: usize,
+    handle: CapId,
+    hold: Option<LineageHold>,
+}
+impl Lease {
+    fn revoked(&self, b: Branch<'_>) -> bool {
+        self.hold
+            .as_ref()
+            .is_some_and(|h| b.contains(&h.snapshot()))
+    }
+}
+#[derive(Clone, Copy)]
+struct PageInfo {
+    address: u64,
+    header: Header,
+    mapping: crate::hal::Mapping,
+}
+#[derive(Clone, Copy)]
+struct Message {
+    data: [u64; 4],
+    page: Option<PageInfo>,
+}
+impl Message {
+    fn deliver<H: Platform>(
+        &self,
+        vm: &mut Memory<'_, H>,
+        active: Space,
+        to: &Caller<'_>,
+        dest: Option<PageInfo>,
+        src: &[u8; MAX],
+    ) -> Checked<Words> {
+        let mut out = [0; 6];
+        match (self.page, dest) {
+            (None, None) => out[..4].copy_from_slice(&self.data),
+            (Some(p), Some(d)) => {
+                if p.mapping.frame == d.mapping.frame || p.header.length > d.header.capacity {
+                    return Err(Error::Invalid);
+                }
+                if vm.lookup(to.space(), Page::from_address(d.address)?) != Some(d.mapping) {
+                    return Err(Error::Stale);
+                }
+                if d.header.capacity != 0 {
+                    if active != to.space() {
+                        vm.platform().switch(to.space())?;
+                    }
+                    let result = vm.copy(
+                        to.budget(),
+                        to.space(),
+                        d.address + d.header.offset,
+                        Buffer::ToUser(&src[..d.header.capacity]),
+                    );
+                    if active != to.space() {
+                        vm.platform().switch(active)?;
+                    }
+                    result?;
+                }
+                out[0] = p.header.length as u64;
+            }
+            _ => return Err(Error::Invalid),
+        }
+        Ok(out)
+    }
+}
+struct Wait<'a> {
+    _charge: Charge<'a>,
+    key: u64,
+    ep: ObjectId,
+    actor: Lease,
+    until: u64,
+    call: bool,
+    server: Option<Lease>,
+    msg: Message,
+    error: Option<Error>,
+}
+impl Wait<'_> {
+    fn queued(&self) -> bool {
+        self.call && self.server.is_none()
+    }
+}
+pub(super) struct Queue<'a> {
+    rows: [Option<Wait<'a>>; 32],
+    dirty: bool,
+}
+impl<'a> Queue<'a> {
+    pub(super) fn new() -> Self {
+        Self {
+            rows: [const { None }; 32],
+            dirty: false,
+        }
+    }
+    pub(super) fn closed(&mut self, cap: crate::cap::Resolved) {
+        for w in self.rows.iter_mut().flatten() {
+            let matches = |s: &Lease| s.hold.as_ref().is_some_and(|h| h.snapshot() == cap);
+            if w.error.is_none() && (matches(&w.actor) || w.server.as_ref().is_some_and(matches)) {
+                w.error = Some(if matches(&w.actor) {
+                    Error::Cancelled
+                } else {
+                    Error::PeerGone
+                });
+                self.dirty = true;
+            }
+        }
+    }
+    pub(super) fn revoke(&mut self, b: Branch<'_>) {
+        for w in self.rows.iter_mut().flatten() {
+            if w.actor.revoked(b) || w.server.as_ref().is_some_and(|s| s.revoked(b)) {
+                w.error = Some(Error::Cancelled);
+                self.dirty = true;
+            }
+        }
+    }
+    pub(super) fn retired(&mut self, signals: &mut events::Signals<'a>) -> Option<LineageHold> {
+        if !self.dirty {
+            return None;
+        }
+        for w in self.rows.iter_mut().flatten().filter(|w| w.error.is_some()) {
+            if let Some(h) = w
+                .actor
+                .hold
+                .take()
+                .or_else(|| w.server.as_mut()?.hold.take())
+            {
+                signals.release(w.ep);
+                return Some(h);
+            }
+        }
+        self.dirty = false;
+        None
+    }
+    fn find(&self, ep: ObjectId, call: bool, now: u64) -> Option<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let w = row.as_ref()?;
+                ((w.until == u64::MAX || w.until > now)
+                    && w.ep == ep
+                    && w.call == call
+                    && w.server.is_none()
+                    && w.error.is_none())
+                .then_some((w.key, i))
+            })
+            .min()
+            .map(|(_, i)| i)
+    }
+}
+fn unqueue<H: Platform>(caps: &mut Caps<'_, H>, w: &Wait<'_>) {
+    if w.queued() {
+        let bank = &mut caps.store_mut().signals;
+        if let Ok(ep) = bank.endpoints.get_mut(w.ep) {
+            ep.pending -= 1;
+            if ep.medium == Some(w.key) {
+                ep.medium = None;
+                ep.bytes.fill(0)
+            }
+            bank.notify = true;
+        }
+    }
+}
+fn release<H: Platform>(caps: &mut Caps<'_, H>, w: Wait<'_>) {
+    unqueue(caps, &w);
+    events::unpin(caps, w.actor.hold);
+    if let Some(s) = w.server {
+        events::unpin(caps, s.hold)
+    }
+}
+pub(super) fn retire<H: Platform>(caps: &mut Caps<'_, H>, owner: usize) {
+    for i in 0..32 {
+        let row = &mut caps.store_mut().queue.rows[i];
+        if let Some(w) = row {
+            if w.actor.owner == owner {
+                if let Some(old) = row.take() {
+                    release(caps, old)
+                }
+            } else if w.server.as_ref().is_some_and(|s| s.owner == owner) {
+                w.error = Some(Error::PeerGone)
+            }
+        }
+    }
+}
+pub fn next<H: Platform>(caps: &mut Caps<'_, H>) -> Option<u64> {
+    caps.store_mut()
+        .queue
+        .rows
+        .iter()
+        .flatten()
+        .map(|w| w.until)
+        .filter(|&t| t != u64::MAX)
+        .min()
+}
+fn complete<T: Context, const N: usize>(
+    tasks: &mut Registry<'_, T, N>,
+    id: ObjectId,
+    result: Checked<Words>,
+) -> Checked<()> {
+    let c = tasks.context(id)?.1;
+    c.complete(
+        result.err().map_or(0, |e| e as u64),
+        result.unwrap_or([0; 6]),
+    );
+    tasks.wake(id)
+}
+pub fn drain<H: Platform, T: Context, const N: usize>(
+    caps: &mut Caps<'_, H>,
+    tasks: &mut Registry<'_, T, N>,
+    clock: impl Fn() -> u64,
+) -> Checked<()> {
+    let now = clock();
+    for i in 0..32 {
+        let store = caps.store_mut();
+        let Some(w) = &store.queue.rows[i] else {
+            continue;
+        };
+        let error = if let Some(e) = w.error {
+            e
+        } else if w.until != u64::MAX && w.until <= now {
+            Error::Timeout
+        } else if let Some(s) = &w.server {
+            if tasks.caller(s.thread).is_ok() {
+                continue;
+            }
+            Error::PeerGone
+        } else {
+            let ep = store.signals.endpoints.get(w.ep, Kind::Endpoint)?;
+            if (if w.call { ep.readers } else { ep.writers }) != 0 {
+                continue;
+            }
+            Error::PeerGone
+        };
+        let begin = clock();
+        let w = store.queue.rows[i].take().ok_or(Error::Stale)?;
+        let id = w.actor.thread;
+        release(caps, w);
+        complete(tasks, id, Err(error))?;
+        tasks.deferred(id, begin, clock())?;
+    }
+    Ok(())
+}
+// Increasing even across registry lifetimes. Slot bit 31 separates tokens
+// from CSpace handles. The top word is always a nonzero generation.
+fn ticket() -> Checked<u64> {
+    static NEXT: AtomicU64 = AtomicU64::new(1 << 31);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        (n < MODE).then_some(n + 1)
+    })
+    .map(|n| ((n >> 31) << 32) | (1 << 31) | (n & 0x7fff_ffff))
+    .map_err(|_| Error::Quota)
+}
+fn snapshot<H: Platform>(
+    vm: &mut Memory<'_, H>,
+    c: &Caller<'_>,
+    stack: u64,
+    data: [u64; 4],
+    medium: bool,
+    receive: bool,
+    bytes: &mut [u8; MAX],
+) -> Checked<Message> {
+    if !medium {
+        if receive && data != [0; 4] {
+            return Err(Error::Invalid);
+        }
+        return Ok(Message { data, page: None });
+    }
+    // Runtime stacks are private, immutable extents outside VmMap's arena.
+    // A blocked thread owns the stack until cancellation or completion.
+    let address = data[0];
+    if data[1..] != [0; 3]
+        || !address.is_multiple_of(PAGE)
+        || !(stack - STACK_BYTES..stack).contains(&address)
+    {
+        return Err(Error::Invalid);
+    }
+    let mapping = vm
+        .lookup(c.space(), Page::from_address(address)?)
+        .ok_or(Error::Invalid)?;
+    if mapping.access != Access::ReadWrite || !mapping.user {
+        return Err(Error::Denied);
+    }
+    let mut b = [0; 16];
+    vm.copy(c.budget(), c.space(), address, Buffer::FromUser(&mut b))?;
+    let header = Header::decode(b)?;
+    if receive && header.length != 0 {
+        return Err(Error::Invalid);
+    }
+    if header.length != 0 {
+        vm.copy(
+            c.budget(),
+            c.space(),
+            address + header.offset,
+            Buffer::FromUser(&mut bytes[..header.length]),
+        )?;
+    }
+    Ok(Message {
+        data: [0; 4],
+        page: Some(PageInfo {
+            address,
+            header,
+            mapping,
+        }),
+    })
+}
+
+fn rendezvous<'a, H: Platform, T: Context, const N: usize>(
+    caps: &mut Caps<'a, H>,
+    tasks: &mut Registry<'a, T, N>,
+    i: usize,
+    j: usize,
+    active: Space,
+) -> Checked<()> {
+    let store = caps.store_mut();
+    let mut call = store.queue.rows[i].take().ok_or(Error::Stale)?;
+    let recv = store.queue.rows[j].take().ok_or(Error::Stale)?;
+    let object = store.signals.endpoints.get(call.ep, Kind::Endpoint)?;
+    let result = call.msg.deliver(
+        &mut store.vm,
+        active,
+        tasks.caller(recv.actor.thread)?,
+        recv.msg.page,
+        &object.bytes,
+    );
+    match result {
+        Ok(mut out) => {
+            out[4] = call
+                .actor
+                .hold
+                .as_ref()
+                .ok_or(Error::Stale)?
+                .snapshot()
+                .badge
+                .unwrap_or(0);
+            out[5] = call.key;
+            complete(tasks, recv.actor.thread, Ok(out))?;
+            unqueue(caps, &call);
+            call.server = Some(recv.actor);
+            caps.store_mut().queue.rows[i] = Some(call);
+        }
+        Err(e) => {
+            complete(tasks, recv.actor.thread, Err(e))?;
+            complete(tasks, call.actor.thread, Err(e))?;
+            release(caps, recv);
+            release(caps, call);
+        }
+    }
+    Ok(())
+}
+fn post<'a, H: Platform, T: Context, const N: usize>(
+    caps: &mut Caps<'a, H>,
+    tasks: &mut Registry<'a, T, N>,
+    mut w: Wait<'a>,
+    now: u64,
+    bytes: &[u8; MAX],
+) -> Checked<()> {
+    let store = caps.store_mut();
+    let slot = store
+        .queue
+        .rows
+        .iter()
+        .position(Option::is_none)
+        .ok_or(Error::Quota)?;
+    let peer = store.queue.find(w.ep, !w.call, now);
+    let active = tasks.caller(w.actor.thread)?.space();
+    let ep = store.signals.endpoints.get_mut(w.ep)?;
+    if w.call && w.msg.page.is_some() && ep.medium.is_some() {
+        return Err(Error::Busy);
+    }
+    if peer.is_none() && (if w.call { ep.readers } else { ep.writers }) == 0 {
+        return Err(Error::PeerGone);
+    }
+    if w.until == 0 && (peer.is_none() || w.call) {
+        return Err(Error::Timeout);
+    }
+    let hold = events::pin(caps, w.actor.owner, w.actor.handle)?;
+    if let Err(e) = tasks.park(w.actor.thread) {
+        events::unpin(caps, Some(hold));
+        return Err(e);
+    }
+    w.actor.hold = Some(hold);
+    let store = caps.store_mut();
+    let call = w.call;
+    if call {
+        let ep = store.signals.endpoints.get_mut(w.ep)?;
+        if w.msg.page.is_some() {
+            ep.medium = Some(w.key);
+            ep.bytes.copy_from_slice(bytes);
+        }
+        ep.pending += 1;
+        store.signals.notify = true;
+    }
+    store.queue.rows[slot] = Some(w);
+    if let Some(other) = peer {
+        let (i, j) = if call { (slot, other) } else { (other, slot) };
+        rendezvous(caps, tasks, i, j, active)?;
+    }
+    Ok(())
+}
+struct Request {
+    thread: ObjectId,
+    op: Op,
+    args: [u64; 6],
+    now: u64,
+    stack: u64,
+}
+impl Request {
+    fn send<'a, H: Platform, T: Context, const N: usize>(
+        self,
+        caps: &mut Caps<'a, H>,
+        tasks: &mut Registry<'a, T, N>,
+    ) -> Answer {
+        let Self {
+            thread,
+            op,
+            args: [target, raw, a, b, c, d],
+            now,
+            stack,
+        } = self;
+        let caller = tasks.caller(thread)?;
+        if op == Op::EndpointCreate {
+            if [target, raw, a, b, c, d] != [1, 0, 0, 0, 0, 0] {
+                return Err(Error::Invalid);
+            }
+            return Ok(Some([create(caps, caller)?.raw(), 0, 0, 0, 0, 0]));
+        }
+        let medium = raw != u64::MAX && raw & MODE != 0;
+        let until = if medium { raw ^ MODE } else { raw };
+        if op == Op::IpcReply && until != 0 {
+            return Err(Error::Invalid);
+        }
+        let owner = caller.owner();
+        let mut bytes = [0; MAX];
+        let msg = snapshot(
+            &mut caps.store_mut().vm,
+            caller,
+            stack,
+            [a, b, c, d],
+            medium,
+            op == Op::IpcRecv,
+            &mut bytes,
+        )?;
+        let call = op == Op::IpcCall;
+        let handle = if matches!(op, Op::IpcReply | Op::IpcReplyRecv) {
+            let store = caps.store_mut();
+            let (i, w) = store
+                .queue
+                .rows
+                .iter()
+                .enumerate()
+                .find_map(|(i, r)| {
+                    let w = r.as_ref()?;
+                    (w.key == target && w.call && w.error.is_none()).then_some((i, w))
+                })
+                .ok_or(Error::Stale)?;
+            let server = w.server.as_ref().ok_or(Error::Stale)?;
+            if server.thread != thread {
+                return Err(Error::Denied);
+            }
+            let handle = server.handle;
+            if w.until != u64::MAX && now >= w.until {
+                return Err(Error::Timeout);
+            }
+            let ep = w.ep;
+            let slot = w.actor.thread;
+            let dest = w.msg.page;
+            if caps
+                .lookup(owner, handle, Kind::Endpoint, Rights::RECEIVE)?
+                .object
+                != ep
+            {
+                return Err(Error::Denied);
+            }
+            let out = msg.deliver(
+                &mut caps.store_mut().vm,
+                caller.space(),
+                tasks.caller(slot)?,
+                dest,
+                &bytes,
+            )?;
+            let old = caps.store_mut().queue.rows[i].take().ok_or(Error::Stale)?;
+            release(caps, old);
+            complete(tasks, slot, Ok(out))?;
+            if op == Op::IpcReply {
+                return Ok(Some([0; 6]));
+            }
+            handle
+        } else {
+            target.try_into()?
+        };
+        let caller = tasks.caller(thread)?;
+        let ep = caps
+            .lookup(
+                owner,
+                handle,
+                Kind::Endpoint,
+                if call { Rights::CALL } else { Rights::RECEIVE },
+            )?
+            .object;
+        if until != 0 && until != u64::MAX && until <= now {
+            return Err(Error::Timeout);
+        }
+        let w = Wait {
+            _charge: caller.budget().charge(Cost {
+                queued: 1,
+                ..Cost::default()
+            })?,
+            key: ticket()?,
+            ep,
+            actor: Lease {
+                thread,
+                owner,
+                handle,
+                hold: None,
+            },
+            until,
+            call,
+            server: None,
+            msg,
+            error: None,
+        };
+        post(caps, tasks, w, now, &bytes)?;
+        Ok(None)
+    }
+}
+pub fn request<'a, H: Platform, T: Context, const N: usize>(
+    caps: &mut Caps<'a, H>,
+    tasks: &mut Registry<'a, T, N>,
+    thread: ObjectId,
+    op: u64,
+    args: [u64; 6],
+    now: u64,
+    child: bool,
+) -> Checked<bool> {
+    let Ok(op @ (Op::EndpointCreate | Op::IpcCall | Op::IpcRecv | Op::IpcReply | Op::IpcReplyRecv)) =
+        Op::try_from(op)
+    else {
+        return Ok(false);
+    };
+    let stack = tasks
+        .layout(thread)?
+        .map_or(if child { TOP } else { STACK }, |pair| pair.stack());
+    let result = Request {
+        thread,
+        op,
+        args,
+        now,
+        stack,
+    }
+    .send(caps, tasks);
+    match result {
+        Ok(None) => {}
+        Ok(Some(out)) => tasks.context(thread)?.1.complete(0, out),
+        Err(e) => tasks.context(thread)?.1.complete(e as u64, [0; 6]),
+    }
+    Ok(true)
+}

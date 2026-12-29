@@ -1,13 +1,13 @@
 use quartz_abi::{Error, ReservedSyscall::*, Syscall, dispatch};
 #[test]
-fn user_f9_reply_recv_is_reserved_only() {
-    assert_eq!(IpcReplyRecv as u64, 81);
-    assert_eq!(quartz_abi::ReservedSyscall::try_from(81), Ok(IpcReplyRecv));
-    assert_eq!(Syscall::try_from(81), Err(Error::Unsupported));
+fn user_f9_reply_recv_requires_profile_handler() {
+    assert_eq!(Syscall::IpcReplyRecv as u64, 81);
     assert_eq!(
-        dispatch::<()>(81, 0, |_| panic!("unexpected IPC handler")),
+        quartz_abi::ReservedSyscall::try_from(81),
         Err(Error::Unsupported)
     );
+    assert_eq!(Syscall::try_from(81), Ok(Syscall::IpcReplyRecv));
+    assert_eq!(dispatch::<()>(81, 0, |_| None), Err(Error::Unsupported));
     assert_eq!((Syscall::IpcRecv as u64, Syscall::IpcReply as u64), (6, 7));
 }
 #[test]
@@ -28,7 +28,6 @@ fn user_f1_reservations_are_unique_and_inert() {
         (VcpuReadState, 78),
         (VcpuWriteState, 79),
         (VcpuInjectInterrupt, 80),
-        (IpcReplyRecv, 81),
     ];
     for (op, number) in expected {
         assert_eq!(op as u64, number);

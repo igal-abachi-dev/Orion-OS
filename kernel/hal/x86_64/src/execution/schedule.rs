@@ -22,7 +22,7 @@ pub(super) fn run(
     f: &mut ring::Frame,
     state: &mut xstate::State<'_>,
     stop: u64,
-) -> Checked<(u64, bool)> {
+) -> Checked<(u64, bool, bool)> {
     vm.platform().switch(space)?;
     f.flags |= 1 << 9;
     let mut spurious = false;
@@ -34,7 +34,7 @@ pub(super) fn run(
             // No hardware IRQ was taken. In particular there is no EOI.
             f.vector = 48;
             f.error = 0;
-            return Ok((0, spurious));
+            return Ok((0, spurious, false));
         };
         timer::arm(ns);
         let trap = entry::enter(vm, space, f, state);
@@ -58,7 +58,7 @@ pub(super) fn run(
                 f.vector = 48;
                 f.error = 0;
             }
-            return Ok((address, spurious));
+            return Ok((address, spurious, fired));
         }
     }
 }

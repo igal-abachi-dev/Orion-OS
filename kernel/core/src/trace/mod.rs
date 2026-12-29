@@ -26,7 +26,8 @@ fn bucket(op: Option<Syscall>) -> usize {
         Some(Syscall::WaitMany) => 36,
         Some(Syscall::WaitSetCreate) => 37,
         Some(Syscall::WaitSetControl) => 38,
-        _ => 39,
+        Some(Syscall::IpcReplyRecv) => 39,
+        _ => 40,
     }
 }
 
@@ -45,7 +46,7 @@ fn reason_index(reason: Error) -> usize {
     }
 }
 pub struct Diagnostics<const N: usize> {
-    counts: [[u32; 10]; 40],
+    counts: [[u32; 10]; 41],
     next: u64,
     #[cfg(any(test, feature = "lab"))]
     build: u64,
@@ -63,7 +64,7 @@ pub struct Diagnostics<const N: usize> {
 impl<const N: usize> Diagnostics<N> {
     pub const fn new(_build: u64, _cpu: u16) -> Self {
         Self {
-            counts: [[0; 10]; 40],
+            counts: [[0; 10]; 41],
             next: 1,
             #[cfg(any(test, feature = "lab"))]
             build: _build,

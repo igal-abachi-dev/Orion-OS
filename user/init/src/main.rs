@@ -5,6 +5,8 @@ use orion_rt::{Thread, abort};
 orion_rt::entry!(main);
 #[cfg(feature = "lab")]
 mod events;
+#[cfg(feature = "lab")]
+mod ipc;
 const NAME: [u8; 5] = *b"init\0";
 fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
     let label = thread
@@ -27,6 +29,9 @@ fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
     }
     #[cfg(feature = "lab")]
     {
+        if matches!(scenario, 0x73..=0x76) {
+            ipc::run(thread, scenario)
+        }
         if matches!(scenario, 0x71 | 0x72) {
             events::run(thread, scenario)
         }

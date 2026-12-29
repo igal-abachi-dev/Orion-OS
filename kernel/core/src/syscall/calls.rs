@@ -52,7 +52,7 @@ impl<H: Platform> Invalidate<Inventory<'_, H>> for Calls {
     fn mappings(&mut self, branch: Branch<'_>, store: &mut Inventory<'_, H>) -> bool {
         store.vm.revoke_branch(branch)
     }
-    // No queued transfers or waits before the IPC subsystem starts.
+    // References::revoke_waits owns the queues and releases issuer holds.
     fn waits(&mut self, _: Branch<'_>) {}
     fn transfers(&mut self, _: Branch<'_>) {}
 }
@@ -154,6 +154,7 @@ impl Calls {
             return Err(Error::Busy);
         }
         vm.retire_private(caller.space())?;
+        ipc::retire(caps, caller.owner());
         events::retire(caps, caller.owner());
         caps.close_owner(caller.owner());
         Ok(())

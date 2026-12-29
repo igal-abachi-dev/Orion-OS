@@ -283,6 +283,15 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         self.workers[id] = None;
         Ok(())
     }
+    #[cfg(feature = "lab")]
+    pub(crate) fn state(&self, id: usize) -> Result<&'static str> {
+        Ok(match self.get(id)?.phase {
+            Phase::Ready(_) => "ready",
+            Phase::Blocked => "blocked",
+            Phase::Running(_) => "running",
+            Phase::Dying => "dying",
+        })
+    }
     pub fn spent(&self, id: usize) -> Result<u64> {
         Ok(self.get(id)?.spent)
     }

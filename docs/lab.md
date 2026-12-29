@@ -46,3 +46,14 @@ Records written through `xtask::evidence` go to `out/evidence/<ID>/<run>/record.
 
 Name test functions with the lowercase card ID prefix (`lab_c2_…`, `rig_a3_…`) and register the case in `tests/cases.json`.
 Prefer fake peers (`qemu::fake`) and in-memory fixtures first; boot only when the card requires real firmware.
+
+### Inspecting a lab capture
+
+Run `cargo xtask test-boot --arch x86_64 --case OPS-A5` for a panic,
+a blocked and resumed task, and a bare production check. Use
+`cargo xtask qdbg BUILD LOG` with the first 16 hex digits of the expected
+kernel hash from the matching evidence record and the corresponding
+`out/runs/OPS-A5/<run>/logs/serial.log`. The build tag is a correlation
+check. It does not authenticate the log. Only bounded panic and scoped
+snapshot records are decoded. The debug observer acquires an explicit
+lab grant and loses access when the supervisor revokes its lease.

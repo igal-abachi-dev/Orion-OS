@@ -11,7 +11,7 @@ use quartz_abi::Rights;
 use quartz_core::{
     hal::{Access, PAGE_BYTES as PAGE},
     mem::{Budget, Cost, Pool},
-    syscall::{LAB, Platform},
+    syscall::Platform,
 };
 type Checked<T> = core::result::Result<T, Error>;
 type Trace = quartz_core::trace::Diagnostics<32>;
@@ -24,11 +24,15 @@ use crate::serial;
 use checks::Evidence;
 mod processes;
 #[cfg(feature = "lab")]
+mod qdbg;
+#[cfg(feature = "lab")]
 mod scale;
 #[cfg(feature = "lab")]
 use crate::handoff;
 use crate::traps::{ring, xstate};
-use quartz_core::sched::{CpuQuota, Switch};
+use quartz_core::sched::CpuQuota;
+#[cfg(feature = "lab")]
+use quartz_core::{sched::Switch, syscall::LAB};
 #[cfg(feature = "lab")]
 use quartz_core::{
     sched::{Band, Scheduler},
@@ -100,7 +104,7 @@ fn bootstrap<'a, 'p>(
         )?;
         #[cfg(feature = "lab-log")]
         {
-            let id = caps.store_mut().debug.insert(b, ())?;
+            let id = caps.store_mut().debug.insert(b, None)?;
             boot.handles[2] = caps.grant(0, b, id, Rights::WRITE)?.raw();
             caps.store_mut().release(id);
             boot.count += 1;
@@ -227,7 +231,12 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
                 return Err("scheduler leak");
             }
         }
-        if matches!(handoff::fault(), 37 | 38) {
+        if matches!(handoff::fault(), 40 | 41) {
+            processes::start(setup, pool, bytes)
+                .inspect_err(|e| serial::line(format_args!("[QZ:IPC-ERR] {e:?}")))
+                .map_err(|_| "ipc")?;
+        }
+        if matches!(handoff::fault(), 37..=39) {
             processes::start(setup, pool, bytes)
                 .inspect_err(|e| serial::line(format_args!("[QZ:EVENT-ERR] {e:?}")))
                 .map_err(|_| "events")?;

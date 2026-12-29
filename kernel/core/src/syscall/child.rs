@@ -132,6 +132,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         // slots in its own namespace after mapping invalidation.
         self.grant = None;
         if self.entry != 0 {
+            ipc::retire(caps, 1);
             events::retire(caps, 1);
             caps.close_owner(1);
         } else {

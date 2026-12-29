@@ -41,6 +41,7 @@ registry!(
     IpcCall = 5,
     IpcRecv = 6,
     IpcReply = 7,
+    IpcReplyRecv = 81,
     EventCreate = 8,
     EventSignal = 9,
     EventWait = 10,
@@ -73,6 +74,7 @@ registry!(
     WaitSetControl = 86,
     ThreadYield = 87
 );
+pub mod ipc;
 pub mod launch;
 
 // Numbers only. Keep these out of Syscall and dispatch until the
@@ -95,7 +97,6 @@ registry!(
     VcpuReadState = 78,
     VcpuWriteState = 79,
     VcpuInjectInterrupt = 80,
-    IpcReplyRecv = 81,
     ObjectQuery = 84,
     PagerCreate = 88,
     VmoCreatePaged = 89,
@@ -163,12 +164,14 @@ impl Rights {
     pub const SIGNAL: Self = Self(1 << 9);
     pub const WAIT: Self = Self(1 << 10);
     pub const MANAGE: Self = Self(1 << 11);
+    pub const INSPECT: Self = Self(1 << 12);
     pub const fn bits(self) -> u64 {
         self.0
     }
 
     pub fn decode(kind: Kind, bits: u64) -> Result<Self, Error> {
-        if bits & !0xfff != 0 {
+        let valid = if kind == Kind::Debug { 0x1fff } else { 0xfff };
+        if bits & !valid != 0 {
             return Err(Error::Invalid);
         }
         let lineage = Self::DERIVE | Self::GRANT | Self::REVOKE;
@@ -186,6 +189,9 @@ impl Rights {
             Kind::Budget | Kind::Irq => lineage | Self::MANAGE,
             Kind::Device | Kind::Dma => {
                 lineage | Self::READ | Self::WRITE | Self::MAP | Self::MANAGE
+            }
+            Kind::Debug if bits & Self::INSPECT.bits() != 0 => {
+                Self::INSPECT | Self::DERIVE | Self::REVOKE
             }
             Kind::Debug => lineage | Self::WRITE,
             Kind::Clock => lineage | Self::READ,

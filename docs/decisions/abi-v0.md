@@ -365,3 +365,13 @@ Set close cancels pending set waits and releases all registrations.
 Successful WaitSetCreate discovers 70/85/86 together. Older dispatchers
 return Unsupported. Successful zero-argument ClockRead discovers the
 clock page. The lab-only selector probe remains a separate entry check.
+
+## OPS-A5 lab diagnostics
+
+Bit 12 is INSPECT on Debug only. It cannot combine with WRITE or MANAGE
+and confers no suspend, memory or register access. The lab supervisor
+binds a debug object to a budget subtree. A derived INSPECT lease permits
+one snapshot at a time after a fresh caller-local lookup. Scope follows
+budget ancestry. The receiver, task and wait handles are never serialized.
+Opaque labels correlate a thread with its wait source within one boot.
+No syscall, startup right or production snapshot path is added.

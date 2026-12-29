@@ -1045,16 +1045,18 @@ fn ipc_a3_wait_set_rearm_revoke_peer_loss_and_refunds() {
                 events::request(&mut caps, caller, id, Op::$op as u64, $args, 3).unwrap()
             };
         }
-        for args in [
+        let event = req!(EventCreate, [0; 6]).unwrap().unwrap()[0];
+        // A live wrong-kind handle would give Denied if lookup ran first.
+        for mut args in [
             [0, 1, 1, 1, 0, 0],
             [0, 1, 1, 1, 1, 1],
             [0, 2, 3, 1, 0, 0],
             [0, 3, 1, 0, 1, 0],
             [0, 4, 1, 0, 0, 0],
         ] {
+            args[0] = event;
             assert_eq!(req!(WaitSetControl, args), Err(Error::Invalid));
         }
-        let event = req!(EventCreate, [0; 6]).unwrap().unwrap()[0];
         let set = req!(WaitSetCreate, [0; 6]).unwrap().unwrap()[0];
         let watch = caps
             .derive(0, &b, event.try_into().unwrap(), Rights::WAIT, None)
@@ -1155,6 +1157,171 @@ fn ipc_a3_wait_set_rearm_revoke_peer_loss_and_refunds() {
         caps.close(0, event.try_into().unwrap()).unwrap();
         assert_eq!(events::pop(&mut caps, 15), Some((id, Err(Error::PeerGone))));
         assert_eq!(b.used().queued, 0);
+    }
+    assert_eq!(b.used(), Cost::default());
+}
+
+#[cfg(feature = "lab")]
+#[test]
+fn ops_a5_ancestry_and_lease_expiry() {
+    use quartz_core::{sched::CpuQuota, task::Registry};
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let limit = Cost {
+        objects: 16,
+        slots: 16,
+        tables: 64,
+        threads: 2,
+        ..Cost::default()
+    };
+    let root = Budget::new(limit, Cost::default()).unwrap();
+    let family = root.child_with_limits(Cost::default(), limit).unwrap();
+    let other = root.child_with_limits(Cost::default(), limit).unwrap();
+    let leaf = family.child_with_limits(Cost::default(), limit).unwrap();
+    let q = CpuQuota::new(1, 1).unwrap();
+    {
+        let mut tasks = Registry::<(), 4>::default();
+        let child = tasks.admit(&leaf, &q, ()).unwrap();
+        let sibling = tasks.admit(&other, &q, ()).unwrap();
+        let mut c = Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &root, 1)
+            .unwrap();
+        let scope = c.store_mut().debug.insert(&root, Some(&family)).unwrap();
+        let root_handle = c
+            .grant(
+                3,
+                &root,
+                scope,
+                Rights::INSPECT | Rights::DERIVE | Rights::REVOKE,
+            )
+            .unwrap();
+        c.store_mut().release(scope);
+        let lease = c
+            .derive(3, &root, root_handle, Rights::INSPECT, None)
+            .unwrap();
+        assert_eq!(
+            tasks.inspect(&mut c, 3, lease, child).unwrap().state,
+            "ready"
+        );
+        assert!(matches!(
+            tasks.inspect(&mut c, 3, lease, sibling),
+            Err(Error::Denied)
+        ));
+        c.revoke(3, root_handle, &mut Calls::default()).unwrap();
+        assert!(matches!(
+            tasks.inspect(&mut c, 3, lease, child),
+            Err(Error::Stale)
+        ));
+    }
+    assert_eq!(root.used(), Cost::default());
+}
+
+#[test]
+fn ipc_b1_host_drives_the_guest_dispatcher() {
+    use quartz_core::{
+        sched::CpuQuota,
+        task::{Registry, dispatch::*},
+    };
+    #[derive(Default)]
+    struct State {
+        calls: Calls,
+        step: u8,
+        last: u64,
+        words: [u64; 6],
+    }
+    impl Context for State {
+        fn complete(&mut self, status: u64, words: [u64; 6]) {
+            self.last = status;
+            self.words = words
+        }
+        fn calls(&mut self) -> &mut Calls {
+            &mut self.calls
+        }
+    }
+    #[derive(Default)]
+    struct Host {
+        time: u64,
+        idled: bool,
+        ended: bool,
+    }
+    impl<'a> Machine<'a, Fake<'a>, (), State, 4> for Host {
+        fn now(&self) -> u64 {
+            self.time
+        }
+        fn idle(&mut self, at: Option<u64>) {
+            self.time = at.unwrap();
+            self.idled = true
+        }
+        fn enter(
+            &mut self,
+            _: &mut Memory<'a, Fake<'a>>,
+            space: Space,
+            c: &mut State,
+            stop: u64,
+        ) -> Trap {
+            assert_eq!(space, Space(3));
+            assert!(stop > self.time);
+            self.time += 1;
+            c.step += 1;
+            match c.step {
+                1 => Trap::Expired,
+                2 => Trap::Call(Op::EventCreate as u64, [0; 6]),
+                3 => {
+                    assert_eq!(c.last, 0);
+                    Trap::Call(Op::EventWait as u64, [c.words[0], 1, 50, 0, 0, 0])
+                }
+                4 => {
+                    assert_eq!(self.time, 51);
+                    assert_eq!(c.last, Error::Timeout as u64);
+                    assert_eq!(c.words, [0; 6]);
+                    Trap::Call(u64::MAX, [5; 6])
+                }
+                5 => {
+                    assert_eq!(c.last, Error::Unsupported as u64);
+                    self.ended = true;
+                    Trap::Call(Op::ThreadExit as u64, [0; 6])
+                }
+                _ => panic!(),
+            }
+        }
+        fn make(&mut self, _: &Fake<'a>, _: Launch) -> Result<State, Error> {
+            Err(Error::Unsupported)
+        }
+    }
+    let pool = Pool::new(
+        Bitmap::seed(
+            Box::leak(Box::new([0; 8])),
+            Frame::from_address(0).unwrap(),
+            &[(0, 256 * 4096)],
+        )
+        .unwrap(),
+    );
+    let b = Budget::new(
+        Cost {
+            objects: 16,
+            slots: 16,
+            tables: 80,
+            threads: 2,
+            ..Cost::default()
+        },
+        Cost::default(),
+    )
+    .unwrap();
+    let q = CpuQuota::new(10, 100).unwrap();
+    {
+        let mut tasks = Registry::<State, 4>::default();
+        tasks.admit(&b, &q, State::default()).unwrap();
+        let mut caps =
+            Caps::with_directory(Inventory::new(Vm::new(&pool, Fake::default())), &b, 1).unwrap();
+        let mut m = Host::default();
+        let mut child = Child::in_registry(());
+        drive(&mut tasks, &mut caps, &mut child, &mut m, None, 1).unwrap();
+        assert!(m.ended && m.idled);
     }
     assert_eq!(b.used(), Cost::default());
 }

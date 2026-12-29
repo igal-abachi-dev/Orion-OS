@@ -38,16 +38,28 @@ struct Sleep {
     cancelled: bool,
 }
 pub(super) struct Signals<'a> {
+    pub(super) endpoints: Slab<'a, ipc::Endpoint, GROW, 3>,
     events: Slab<'a, Source, GROW>,
     sets: Slab<'a, Source, GROW>,
     registrations: [Option<Registration<'a>>; REG],
     sleepers: [Option<Sleep>; 32],
     dirty: bool,
-    notify: bool,
+    pub(super) notify: bool,
 }
 impl<'a> Signals<'a> {
+    #[cfg(feature = "lab")]
+    pub(super) fn waiting(&self, thread: ObjectId) -> Option<ObjectId> {
+        self.sleepers
+            .iter()
+            .flatten()
+            .find(|w| w.thread == thread)?
+            .source
+            .as_ref()
+            .map(|h| h.snapshot().object)
+    }
     pub(super) fn new() -> Self {
         Self {
+            endpoints: Slab::new(Kind::Endpoint),
             events: Slab::new(Kind::Event),
             sets: Slab::new(Kind::WaitSet),
             registrations: [const { None }; REG],
@@ -67,11 +79,20 @@ impl<'a> Signals<'a> {
         self.slab(id.kind()).retain(id)
     }
     pub(super) fn release(&mut self, id: ObjectId) {
-        self.slab(id.kind()).release(id)
+        if id.kind() == Kind::Endpoint {
+            self.endpoints.release(id)
+        } else {
+            self.slab(id.kind()).release(id)
+        }
     }
     pub(super) fn handle(&mut self, cap: Resolved, opening: bool) {
         let id = cap.object;
-        if id.kind() == Kind::Event && cap.rights.require(Rights::SIGNAL).is_ok() {
+        if id.kind() == Kind::Endpoint {
+            if let Ok(e) = self.endpoints.get_mut(id) {
+                e.handle(cap.rights, opening);
+                self.notify = true;
+            }
+        } else if id.kind() == Kind::Event && cap.rights.require(Rights::SIGNAL).is_ok() {
             if let Ok(event) = self.events.get_mut(id) {
                 if opening {
                     event.writers += 1
@@ -128,7 +149,7 @@ impl<'a> Signals<'a> {
                     *slot = None
                 }
                 if let Some(h) = h {
-                    self.events.release(h.snapshot().object);
+                    self.release(h.snapshot().object);
                     return Some(h);
                 }
             }
@@ -173,13 +194,17 @@ impl<'a> Signals<'a> {
             let flags = if r.revoked {
                 2u64
             } else {
-                let event = self.events.get(
-                    r.source.as_ref().ok_or(Error::Stale)?.snapshot().object,
-                    Kind::Event,
-                )?;
-                if event.bits & r.mask != 0 {
+                let key = r.source.as_ref().ok_or(Error::Stale)?.snapshot().object;
+                let (bits, writers) = if key.kind() == Kind::Endpoint {
+                    let ep = self.endpoints.get(key, Kind::Endpoint)?;
+                    (u64::from(ep.pending != 0), ep.writers)
+                } else {
+                    let event = self.events.get(key, Kind::Event)?;
+                    (event.bits, event.writers)
+                };
+                if bits & r.mask != 0 {
                     1
-                } else if event.writers == 0 {
+                } else if writers == 0 {
                     4
                 } else {
                     continue;
@@ -197,7 +222,11 @@ impl<'a> Signals<'a> {
         Ok((count != 0).then_some(words))
     }
 }
-fn pin<H: Platform>(caps: &mut Caps<'_, H>, owner: usize, h: CapId) -> Checked<LineageHold> {
+pub(super) fn pin<H: Platform>(
+    caps: &mut Caps<'_, H>,
+    owner: usize,
+    h: CapId,
+) -> Checked<LineageHold> {
     let hold = caps.hold(owner, h)?;
     if let Err(e) = caps.store_mut().acquire(hold.snapshot().object) {
         caps.release_hold(hold);
@@ -205,7 +234,7 @@ fn pin<H: Platform>(caps: &mut Caps<'_, H>, owner: usize, h: CapId) -> Checked<L
     }
     Ok(hold)
 }
-fn unpin<H: Platform>(caps: &mut Caps<'_, H>, hold: Option<LineageHold>) {
+pub(super) fn unpin<H: Platform>(caps: &mut Caps<'_, H>, hold: Option<LineageHold>) {
     if let Some(h) = hold {
         caps.store_mut().release(h.snapshot().object);
         caps.release_hold(h)
@@ -253,7 +282,14 @@ fn control<'a, H: Platform>(
     }
     let slot = rows.iter().position(Option::is_none).ok_or(Error::Quota)?;
     let source = event.try_into()?;
-    caps.lookup(owner, source, Kind::Event, Rights::WAIT)?;
+    if caps.inspect(owner, source)?.object.kind() == Kind::Endpoint {
+        if mask != 1 {
+            return Err(Error::Invalid);
+        }
+        caps.lookup(owner, source, Kind::Endpoint, Rights::RECEIVE)?;
+    } else {
+        caps.lookup(owner, source, Kind::Event, Rights::WAIT)?;
+    }
     let generation = caps
         .store_mut()
         .signals

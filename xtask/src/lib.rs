@@ -15,6 +15,7 @@ pub mod extra;
 pub mod hashing;
 pub mod image;
 pub mod layering;
+pub mod qdbg;
 pub mod qemu;
 pub mod reference;
 pub mod repo;

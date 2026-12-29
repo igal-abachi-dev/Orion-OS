@@ -290,10 +290,11 @@ fn check(
     let bare = case == "USER-G4"
         || matches!(
             case,
-            "USER-D2" | "USER-F3" | "USER-F4" | "USER-E8" | "OPS-A4" | "USER-F11"
+            "USER-D2" | "USER-F3" | "USER-F4" | "USER-E8" | "OPS-A4" | "USER-F11" | "OPS-A5"
         ) && variant == 9;
     let negative = matches!(variant, 29 | 30)
         || variant != 0
+            && variant != 39
             && !case.starts_with("IPC-")
             && !matches!(
                 case,
@@ -329,9 +330,9 @@ fn check(
         }
     }
     let build = crate::hashing::sha256_hex(&elf);
-    if matches!(case, "OPS-A4" | "USER-F11")
+    if matches!(case, "OPS-A4" | "USER-F11" | "OPS-A5")
         && bare
-        && ["injected failure", "[QZ:PANIC] file="]
+        && ["injected failure", "[QZ:PANIC] file=", "[QZ:QDBG]"]
             .iter()
             .any(|s| elf.windows(s.len()).any(|w| w == s.as_bytes()))
     {
@@ -351,14 +352,17 @@ fn check(
         elf[off + 70] = 9;
         stamp_fault(
             &mut elf,
-            if matches!(case, "OPS-A4" | "USER-F11") {
+            if matches!(case, "OPS-A4" | "USER-F11" | "OPS-A5") {
                 17
             } else {
                 2
             },
         );
     }
-    let (drive, expectation) = if matches!(case, "OPS-A4" | "USER-F11") && !bare {
+    let (drive, expectation) = if matches!(case, "OPS-A4" | "USER-F11" | "OPS-A5")
+        && !bare
+        && variant != 39
+    {
         stamp_fault(&mut elf, 17);
         let mut e = quartz_expectation(&stamp_id, &["[QZ:ENTRY]"]);
         e.fault = Some("[QZ:PANIC] file=lib.rs line=".into());
@@ -370,7 +374,8 @@ fn check(
             "MEM-C3" => 2,
             "MEM-C4" => 3,
             "USER-B3" => 4,
-            "USER-C1" | "IPC-A1" | "IPC-A2" | "IPC-A3" | "USER-G3" | "USER-G5" | "USER-G9" => 5,
+            "OPS-A5" | "USER-C1" | "IPC-A1" | "IPC-A2" | "IPC-A3" | "IPC-B1" | "USER-G3"
+            | "USER-G5" | "USER-G9" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
@@ -428,7 +433,19 @@ fn check(
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
         }
-        if case == "IPC-A3" {
+        if case == "IPC-B1" {
+            for i in [0, 1] {
+                e.markers.push(format!(
+                    "[QZ:IPC] delayed={} entries=34 cold_ns=",
+                    i ^ u8::from(variant == 41)
+                ));
+            }
+        }
+        if variant == 39 {
+            e.markers.push("[QZ:QDBG] task=".into());
+            e.markers.push("[QZ:QDBG] task=".into());
+        }
+        if case == "IPC-A3" || variant == 39 {
             e.markers
                 .push("[QZ:EVENT] clock ro batch revoke peer-gone timeout idle recovered pending stale expired".into());
         }
@@ -621,7 +638,7 @@ fn check(
         x86_model: match variant {
             13 | 19 | 24 | 27 => X86Model::Milan,
             14 | 20 | 25 | 28 | 37 => X86Model::Turin,
-            15 | 21 | 26 | 38 => X86Model::GraniteRapids,
+            15 | 21 | 26 | 38 | 41 => X86Model::GraniteRapids,
             22 => X86Model::NoXsave,
             29 => X86Model::Unqualified,
             30 => X86Model::NoArchCaps,
@@ -675,6 +692,13 @@ fn check(
                         .ok_or_else(|| BootError::GuestEvent("invalid CPU sample".into()))?,
                 );
             }
+            if case=="IPC-B1"{
+                let samples=serial.lines().filter(|s|s.starts_with("[QZ:IPC] ")).filter(|line|{
+                    let field=|key:&str|line.split_whitespace().find_map(|s|s.strip_prefix(key)?.parse::<u64>().ok());
+                    matches!((field("cold_ns="),field("median_ns="),field("max_ns=")),(Some(1..),Some(median @ 1..),Some(max)) if max>=median)
+                }).count();
+                if samples!=2{return Err(BootError::GuestEvent("missing latency pairs".into()))}
+            }
             if variant==36 {
                 let sample=serial.lines().find_map(|s|s.strip_prefix("[QZ:SCALE] unrelated=8000 reclaimed "));
                 let field=|key:&str| sample?.split_whitespace().find_map(|s|s.strip_prefix(key)?.parse::<u64>().ok());
@@ -683,7 +707,7 @@ fn check(
                 }
             }
             let mut expected = plan.expectation.clone();
-            if matches!(case, "OPS-A4" | "USER-F11") && !bare {
+            if matches!(case, "OPS-A4" | "USER-F11" | "OPS-A5") && !bare && variant!=39 {
                 let src = std::fs::read_to_string(root.join("kernel/hal/x86_64/src/lib.rs"))
                     .map_err(|e| BootError::Setup(e.to_string()))?;
                 let line = src
@@ -694,6 +718,16 @@ fn check(
                 expected.markers.push(format!(
                     "[QZ:PANIC] file=lib.rs line={line} reason=injected"
                 ));
+            }
+            if case=="OPS-A5" && !bare{
+                let decoded=crate::qdbg::decode(&serial,&build[..16]).map_err(|e|BootError::GuestEvent(e.into()))?;
+                if variant==39 {
+                    if !matches!(&decoded[..],[a,b] if a.contains(" blocked wait event ") && b.contains(" ready wait none ") && a.split_once(" blocked").map(|x|x.0)==b.split_once(" ready").map(|x|x.0)){
+                        return Err(BootError::GuestEvent("missing task transition".into()))
+                    }
+                }else if !matches!(&decoded[..],[p] if p.contains(" panic injected ")){
+                    return Err(BootError::GuestEvent("missing decoded panic".into()))
+                }
             }
             if !exact_trace(&serial, &expected, &build[..16]) {
                 return Err(BootError::GuestEvent(
@@ -755,8 +789,9 @@ fn check(
                 ("USER-E4", _) => "synthetic-vmo-child",
                 ("USER-E1", _) => "frame-backed-tables",
                 ("USER-F8", _) => "nested-ist",
-                ("OPS-A4" | "USER-F11", _) if bare => "bare-no-panic-detail",
-                ("OPS-A4" | "USER-F11", _) => "lab-panic-location",
+                ("OPS-A4" | "USER-F11" | "OPS-A5", _) if bare => "bare-no-panic-detail",
+                ("OPS-A5", _) if variant == 39 => "scoped-wait-snapshot",
+                ("OPS-A4" | "USER-F11" | "OPS-A5", _) => "lab-panic-location",
                 ("USER-F10" | "IPC-A1" | "IPC-A3" | "USER-G3" | "USER-G4", _) => {
                     plan.x86_model.name()
                 }
@@ -831,6 +866,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
     }
     let variants: &[u8] = match case {
         "OPS-A4" | "USER-F11" => &[17, 9],
+        "OPS-A5" => &[17, 39, 9],
         "USER-E6" => &[10, 10],
         "USER-E8" => &[9, 18, 0, 8],
         "USER-E4" => &[18],
@@ -839,6 +875,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "USER-F10" => &[13, 14, 15],
         "IPC-A1" => &[19, 20, 21, 22],
         "IPC-A3" => &[37, 38],
+        "IPC-B1" => &[40, 41],
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],

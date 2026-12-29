@@ -12,6 +12,10 @@ pub struct ObjectId {
     kind: Kind,
 }
 impl ObjectId {
+    #[cfg(feature = "lab")]
+    pub(crate) fn label(self) -> u64 {
+        self.generation
+    }
     pub fn kind(self) -> Kind {
         self.kind
     }

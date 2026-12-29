@@ -60,15 +60,26 @@ pub fn terminate(reply: u64) -> Reply {
         [reply, quartz_abi::task::TERMINATE, 0, 0, 0, 0],
     )
 }
-fn words(op: u64, [mut a, mut b, mut c, mut d, e, f]: [u64; 6]) -> Result<[u64; 4], CallError> {
+fn words(op: u64, args: [u64; 6]) -> Result<[u64; 4], CallError> {
+    let [a, b, c, d, _, _] = six(op, args)?;
+    Ok([a, b, c, d])
+}
+fn six(
+    op: u64,
+    [mut a, mut b, mut c, mut d, mut e, mut f]: [u64; 6],
+) -> Result<[u64; 6], CallError> {
     let status: u64;
     // SAFETY: Internal veneers restrict VM operations to the reserved mapping
     // arena, away from the program, heap, TLS and stack. Registers match ABI v0.
     unsafe {
-        core::arch::asm!("syscall",inout("rax")op=>status,inout("rdi")a,inout("rsi")b,inout("rdx")c,inout("r10")d,inout("r8")e=>_,inout("r9")f=>_,out("rcx")_,out("r11")_);
+        core::arch::asm!("syscall",inout("rax")op=>status,inout("rdi")a,inout("rsi")b,inout("rdx")c,inout("r10")d,inout("r8")e,inout("r9")f,out("rcx")_,out("r11")_);
+    }
+    let out = [a, b, c, d, e, f];
+    if status != 0 && out != [0; 6] {
+        return Err(CallError::Other(u64::MAX));
     }
     CallError::status(status)?;
-    Ok([a, b, c, d])
+    Ok(out)
 }
 pub fn log(handle: u64, bytes: &[u8]) -> Reply {
     call(
@@ -230,4 +241,59 @@ pub fn remove(set: u64, key: u64, generation: u64) -> Reply {
 }
 pub fn wait_many(set: u64, count: u64, deadline: u64) -> Result<[u64; 4], CallError> {
     words(Op::WaitMany as u64, [set, count, deadline, 0, 0, 0])
+}
+
+pub fn endpoint() -> Reply {
+    call(Op::EndpointCreate as u64, [1, 0, 0, 0, 0, 0])
+}
+#[derive(Clone, Copy)]
+pub enum Action {
+    Call,
+    Receive,
+    Reply,
+    ReplyReceive,
+}
+impl Action {
+    fn number(self) -> u64 {
+        let op = match self {
+            Self::Call => Op::IpcCall,
+            Self::Receive => Op::IpcRecv,
+            Self::Reply => Op::IpcReply,
+            Self::ReplyReceive => Op::IpcReplyRecv,
+        };
+        op as u64
+    }
+    pub fn short(self, h: u64, ns: u64, [a, b, c, d]: [u64; 4]) -> Result<[u64; 6], CallError> {
+        six(
+            self.number(),
+            [h, quartz_abi::ipc::deadline(ns, false)?, a, b, c, d],
+        )
+    }
+    #[inline(never)]
+    pub fn medium(
+        self,
+        h: u64,
+        ns: u64,
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<[u64; 6], CallError> {
+        use quartz_abi::ipc;
+        if input.len().max(output.len()) > ipc::MAX {
+            return Err(quartz_abi::Error::Invalid.into());
+        }
+        let mut storage = [0u8; 4096 + 16 + ipc::MAX];
+        let skip = storage.as_ptr().align_offset(4096);
+        let p = &mut storage[skip..][..16 + ipc::MAX];
+        p[0] = 1;
+        p[2] = 16;
+        p[4..6].copy_from_slice(&(input.len() as u16).to_le_bytes());
+        p[6..8].copy_from_slice(&(output.len() as u16).to_le_bytes());
+        p[16..16 + input.len()].copy_from_slice(input);
+        let result = six(
+            self.number(),
+            [h, ipc::deadline(ns, true)?, p.as_mut_ptr() as u64, 0, 0, 0],
+        )?;
+        output.copy_from_slice(&p[16..16 + output.len()]);
+        Ok(result)
+    }
 }

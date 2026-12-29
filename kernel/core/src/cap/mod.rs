@@ -56,7 +56,7 @@ pub trait References {
         false
     }
 }
-impl<T, const N: usize> References for Slab<'_, T, N> {
+impl<T, const N: usize, const WIDTH: usize> References for Slab<'_, T, N, WIDTH> {
     fn acquire(&mut self, id: ObjectId) -> Result<(), Error> {
         self.retain(id)
     }

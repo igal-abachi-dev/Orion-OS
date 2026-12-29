@@ -142,3 +142,13 @@ fn ipc_a3_checked_time_samples() {
         assert_eq!(dispatch::<()>(n, 0, |_| None), Err(Error::Unsupported));
     }
 }
+
+#[test]
+fn ops_a5_inspect_is_separate_from_management() {
+    assert_eq!(R::INSPECT.bits(), 1 << 12);
+    assert_eq!(R::decode(Kind::Debug, R::INSPECT.bits()), Ok(R::INSPECT));
+    assert_eq!(R::INSPECT.require(R::MANAGE), Err(Error::Denied));
+    assert_eq!(R::MANAGE.require(R::INSPECT), Err(Error::Denied));
+    assert!(R::decode(Kind::Thread, R::INSPECT.bits()).is_err());
+    assert!(R::decode(Kind::Debug, (R::WRITE | R::INSPECT).bits()).is_err());
+}

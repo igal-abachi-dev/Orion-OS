@@ -10,6 +10,7 @@ use quartz_abi::{CapId, Error, Kind, Rights};
 mod calls;
 mod child;
 pub mod events;
+pub mod ipc;
 pub use calls::{Calls, Reply};
 pub use child::{Child, Event, Observer, Start, TOP};
 type Checked<T> = Result<T, Error>;
@@ -35,6 +36,7 @@ const GROW: usize = usize::MAX;
 pub type Memory<'a, H> = Vm<'a, 'static, H, GROW, GROW, GROW>;
 
 pub struct Inventory<'a, H: Platform> {
+    queue: ipc::Queue<'a>,
     signals: events::Signals<'a>,
     pub budget: Slab<'a, &'a Budget<'a>, GROW>,
     pub space: Slab<'a, Space, GROW>,
@@ -42,22 +44,29 @@ pub struct Inventory<'a, H: Platform> {
     pub threads: Slab<'a, ObjectId, GROW>,
     pub replies: Slab<'a, ObjectId, GROW>,
     pub factory: Slab<'a, (), 1>,
-    pub debug: Slab<'a, (), 1>,
+    pub debug: Slab<'a, Option<&'a Budget<'a>>, GROW>,
     pub vm: Memory<'a, H>,
 }
 impl<H: Platform> References for Inventory<'_, H> {
     fn handle(&mut self, cap: crate::cap::Resolved, opening: bool) {
+        if !opening && cap.object.kind() == Kind::Endpoint {
+            self.queue.closed(cap)
+        }
         self.signals.handle(cap, opening)
     }
     fn revoke_waits(&mut self, branch: crate::cap::Branch<'_>) {
+        self.queue.revoke(branch);
         self.signals.revoke(branch)
     }
     fn retired_wait(&mut self) -> Option<crate::cap::LineageHold> {
-        self.signals.retired()
+        self.signals
+            .retired()
+            .or_else(|| self.queue.retired(&mut self.signals))
     }
     fn acquire(&mut self, id: ObjectId) -> Checked<()> {
         match id.kind() {
             Kind::Event | Kind::WaitSet => self.signals.retain(id),
+            Kind::Endpoint => self.signals.endpoints.retain(id),
             Kind::Budget => self.budget.retain(id),
             Kind::AddressSpace => self.space.retain(id),
             Kind::CodeFactory => self.factory.retain(id),
@@ -78,6 +87,7 @@ impl<H: Platform> References for Inventory<'_, H> {
     fn release(&mut self, id: ObjectId) {
         match id.kind() {
             Kind::Event | Kind::WaitSet => self.signals.release(id),
+            Kind::Endpoint => self.signals.endpoints.release(id),
             Kind::Budget => self.budget.release(id),
             Kind::AddressSpace => self.space.release(id),
             Kind::CodeFactory => self.factory.release(id),
@@ -97,6 +107,7 @@ impl<'a, H: Platform> Inventory<'a, H> {
     pub fn new(vm: Memory<'a, H>) -> Self {
         Self {
             vm,
+            queue: ipc::Queue::new(),
             signals: events::Signals::new(),
             budget: Slab::new(Kind::Budget),
             space: Slab::new(Kind::AddressSpace),
@@ -208,4 +219,29 @@ pub fn boot_segment<'a, H: Platform>(
     let handle = result.and_then(|_| caps.grant(0, b, id, rights));
     caps.store_mut().vm.close(id)?;
     handle
+}
+
+/// A fresh lookup authorizes each read. No cached privilege survives
+/// revocation. Budget lineage is bounded by child admission.
+#[cfg(feature = "lab")]
+pub(crate) fn inspect_wait<H: Platform>(
+    caps: &mut Caps<'_, H>,
+    owner: usize,
+    grant: CapId,
+    target: &Budget<'_>,
+    thread: ObjectId,
+) -> Checked<(&'static str, u64)> {
+    let id = caps
+        .lookup(owner, grant, Kind::Debug, Rights::INSPECT)?
+        .object;
+    let store = caps.store_mut();
+    let scope = store.debug.get(id, Kind::Debug)?.ok_or(Error::Denied)?;
+    if !target.under(scope) {
+        return Err(Error::Denied);
+    }
+    Ok(match store.signals.waiting(thread) {
+        Some(source) if source.kind() == Kind::Event => ("event", source.label()),
+        Some(source) => ("set", source.label()),
+        None => ("none", 0),
+    })
 }
