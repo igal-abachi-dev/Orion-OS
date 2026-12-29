@@ -191,11 +191,17 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
         let Trap::Call(op, args) = trap else {
             return Err(Error::Invalid);
         };
-        if ipc::request(caps, tasks, id, op, args, cpu.now(), supervised)? {
+        // A deadline can pass between selection and syscall entry. Settle
+        // expired calls before sampling endpoint readiness or matching.
+        let now = cpu.now();
+        if ipc::next(caps).is_some_and(|d| d <= now) {
+            ipc::drain(caps, tasks, || now)?;
+        }
+        if ipc::request(caps, tasks, id, op, args, now, supervised)? {
             tasks.service(id, cpu.now())?;
             continue;
         }
-        if let Some(result) = events::request(caps, tasks.caller(id)?, id, op, args, cpu.now()) {
+        if let Some(result) = events::request(caps, tasks.caller(id)?, id, op, args, now) {
             match result {
                 Ok(None) => {
                     tasks.park(id)?;

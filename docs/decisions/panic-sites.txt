@@ -44,6 +44,7 @@ kernel/core/src/syscall/calls.rs .expect("checkedexclusiveseal");
 kernel/core/src/syscall/child.rs caps.close(0,id).expect("exclusivereservedreply");
 kernel/core/src/syscall/child/build.rs .expect("restoreparentroot");
 kernel/core/src/syscall/child/build.rs self.caps.close(1,id).expect("reservedchildslot");
+kernel/core/src/syscall/ipc.rs assert!(
 kernel/core/src/syscall/mod.rs Kind::Vmo=>self.vm.close(id).expect("liveVMO"),
 kernel/core/src/syscall/mod.rs _=>unreachable!(),
 kernel/core/src/vm/mod.rs .unwrap();

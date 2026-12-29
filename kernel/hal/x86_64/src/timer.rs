@@ -19,6 +19,8 @@ enum Input {
     Id = 0x802,
     Version = 0x803,
     Current = 0x839,
+    #[cfg(feature = "lab")]
+    Pending32 = 0x821,
 }
 #[repr(u32)]
 enum Output {
@@ -262,15 +264,18 @@ static IDLE_IRQS: AtomicU32 = AtomicU32::new(0);
 /// Leave vector 48 pending with IF masked. Exercise the STI shadow at
 /// HLT, then queue another expiry before the first user slice is armed.
 #[cfg(feature = "lab")]
+pub(crate) fn queue_pending() -> bool {
+    arm(1);
+    // Current count can reach zero before vector 48 reaches IRR.
+    // Re-arming in that gap can cancel the very request being tested.
+    (0..100_000).any(|_| read(Input::Pending32) & (1 << 16) != 0)
+}
+#[cfg(feature = "lab")]
 pub(crate) fn probe_pending() -> bool {
-    fn queue() -> bool {
-        arm(1);
-        (0..100_000).any(|_| read(Input::Current) == 0)
-    }
     let before = IDLE_IRQS.load(Ordering::Relaxed);
-    if !queue() {
+    if !queue_pending() {
         return false;
     }
     halt_masked();
-    IDLE_IRQS.load(Ordering::Relaxed) != before && queue()
+    IDLE_IRQS.load(Ordering::Relaxed) != before && queue_pending()
 }

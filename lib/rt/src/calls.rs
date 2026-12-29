@@ -70,13 +70,19 @@ fn six(
 ) -> Result<[u64; 6], CallError> {
     let status: u64;
     // SAFETY: Internal veneers restrict VM operations to the reserved mapping
-    // arena, away from the program, heap, TLS and stack. Registers match ABI v0.
+    // arena, away from the program, heap, TLS and stack. IPC wrappers
+    // validate deadline mode. Only medium mode passes a writable descriptor
+    // that stays exclusively borrowed through the synchronous return.
+    // All six result registers are read back and memory may change.
     unsafe {
         core::arch::asm!("syscall",inout("rax")op=>status,inout("rdi")a,inout("rsi")b,inout("rdx")c,inout("r10")d,inout("r8")e,inout("r9")f,out("rcx")_,out("r11")_);
     }
     let out = [a, b, c, d, e, f];
     if status != 0 && out != [0; 6] {
         return Err(CallError::Other(u64::MAX));
+    }
+    if op == Op::IpcReplyRecv as u64 && status & quartz_abi::ipc::REPLIED != 0 {
+        return Err(CallError::AfterReply(status ^ quartz_abi::ipc::REPLIED));
     }
     CallError::status(status)?;
     Ok(out)
@@ -278,7 +284,9 @@ impl Action {
         output: &mut [u8],
     ) -> Result<[u64; 6], CallError> {
         use quartz_abi::ipc;
-        if input.len().max(output.len()) > ipc::MAX {
+        if input.len().max(output.len()) > ipc::MAX
+            || matches!(self, Self::Reply) && !output.is_empty()
+        {
             return Err(quartz_abi::Error::Invalid.into());
         }
         let mut storage = [0u8; 4096 + 16 + ipc::MAX];

@@ -1714,6 +1714,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 - **Review requirement** Benchmark basic IPC after removing redundant CPUID and same-root CR3 reloads. Keep the existing predictor protection pending separate review.
 
 - **Description** Deliver small control messages with trustworthy sender identity.
+- **Regression requirements** Before closing, run USER-G10 and IPC-A3 at least 50 times each. Retain every result, identify failed checks and collect bounded guest thread and timer diagnostics on hangs. Test that a bad format or oversized send fails only its sender, independent medium senders can queue, and ReplyRecv exposes which half failed. Exercise close, recycle, revoke, death, expiry and forged badges on the host. Refresh local CI including OPS-A5.
 - **ABI** Keep the short path register-only. Negotiate a bounded medium payload up to 1024 bytes in a versioned IPC page, independent of the transfer count. Snapshot declared bytes once, validate offsets and receiver capacity before commit, clear unused outputs and test alias, truncation and stale-tail cases. Keep large payloads in shared VMOs.
 - **Additional acceptance** Resolve the [register proposal](docs/decisions/abi-v0.md#m3-proposal-pending-abi-review) before implementation. Cover R8/R9 badge and reply, a register deadline without a page, bounded snapshots of only used descriptor bytes in a negotiated format, and IpcReplyRecv (81). Test timeout after reply commit, no duplicate delivery, error clearing and the original v0 decoder.
 - **Additional acceptance** Benchmark with realistic delayed work as well as immediate replies. Alternate run order, measure both warm and cold runs and report tail latency.
@@ -1768,7 +1769,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-B4](#ipc-b4)
 
-- **Description** Measure and validate direct server handoff.
+- **Description** Measure and validate direct server handoff. Compare separate event signal and wait with an atomic combined prototype at the empty-ring transition. Check no lost wakes. Evaluate eager XSAVEOPT or XSAVEC only with CPU qualification and isolation proofs. Never expose lazy vector state. Keep entry barriers and conservative exit fallback until vendor review.
 - **How to implement** Compare the reference scheduler with a direct switch after IPC-B4. Check rights, priority, affinity, cancellation, donation, quotas and revocation. Fall back on ambiguity. Compare current barriers with a candidate that issues IBPB at changes of mutually untrusted protection domains. Preserve kernel-entry protection independently. Require vendor-specific review of eIBRS, BHI, return prediction, SMT and microcode before reducing IBPB. Retain conservative fallback on unknown features. Benchmark same-domain, cross-domain, interrupted and nested calls with identical rights checks.
 - **Acceptance criteria** Differential traces match. Simulate expired quotas, higher priority ready tasks, cancellation and endpoint revocation at each handoff boundary. Record p50/p95/p99, switch count, barrier count, payload length, clock source, warm-up and alternating test order. TCG validates behavior only. Under 2,000 cycles on a 5900X is an unverified warm call/reply target. Record CPU, microcode, enabled protections and measured costs separately.
 - **VM readiness** Record trust-domain boundaries and the cost of predictor barriers with the XSAVE policy. Document how future host and guest transitions will be covered. Never infer coverage from TCG latency.
@@ -1784,7 +1785,7 @@ A client can revoke a running server’s data access and reconnect after a crash
 
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-B3](#ipc-b3)
 
-- **Description** Implement FutexWait and FutexWake across different virtual addresses.
+- **Description** Implement FutexWait and FutexWake across different virtual addresses. Reserve a zero-required owner field for future validated lock-owner donation. Reject unknown flags and nonzero owners until negotiated.
 - **How to implement** Key queues by VMO generation and aligned offset. Compare and register atomically. Cancel on unmap or death and let callers retry spurious wakes.
 - **Acceptance criteria** Different aliases wake the same waiter. A changed value prevents sleeping. Unmap races finish without lost wakes.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C1`
@@ -1794,6 +1795,7 @@ A client can revoke a running server’s data access and reconnect after a crash
 
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-C1](#ipc-c1)
 
+- **Doorbells** Use event notifications and WaitMany across ring clients and interrupts. Test a hostile producer changing a descriptor after its single private snapshot. Exhaustively model arming, recheck, publish, wait, signal and peer death. Never spin on one CPU. Any future multicore spin must be bounded and billed to the caller.
 - **Description** Move bulk data without extending the syscall payload. Batch completions and signal only sleeping peers. Recheck after arming to avoid lost wakes. Test batches of 1 and 64, packet sizes, wake counts and tail latency.
 - **How to implement** Use one producer and consumer, sequence numbers, release/acquire publication, credits and checked copied descriptors. Sleep on bounded waits when full.
 - **Acceptance criteria** Wraparound preserves order and unread data. Invalid peer indices cannot cause an out-of-range access.
@@ -1815,6 +1817,7 @@ A client can revoke a running server’s data access and reconnect after a crash
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-C3](#ipc-c3)
 
 - **Description** Give init a generation-aware service registry.
+- **Concurrent supervision** Replace the single outstanding child with independently charged records. Keep at least two children running under one supervisor, restart one without interrupting its sibling, check independent wait, stop and fault tokens, and prove that exhausted admission cannot consume recovery capacity.
 - **ABI** Negotiate bounded named startup handles before launching services. Require explicit grants, reject duplicate tags and excess rights, unwind all on failure. Keep v0 and v1 startup decoders distinct. Verify legacy ProcCreate (16) stays retired following USER-G8. Never reuse its number.
 - **Additional acceptance** Log and discard late results from an old generation. Re-read authoritative state on restart before retrying work.
 - **How to implement** Start a test server with a private endpoint. On death invalidate its generation, wake callers, respawn within a restart budget and issue a fresh endpoint.
@@ -1858,6 +1861,7 @@ Only declared services and budgets reach a process. **Work area** `user/init/`, 
 
 **Priority** P0 · **Status** Backlog · **Depends on** [MEM-A2](#mem-a2), [USER-G6](#user-g6)
 
+- **Generated clients** Choose register IPC, a bounded descriptor, an event-backed shared ring or a shared VMO from the operation schema, payload bounds and granted rights. Never silently broaden access.
 - **Review requirement** Keep the driver contract typed. Require handles for device-group DMA leases, no raw physical ranges. Start with bounce buffers across trust domains.
 
 - **Description** Version Ring 3 interfaces independently.
@@ -2244,6 +2248,7 @@ Each CPU owns initialization state before sharing the scheduler. **Work area** `
 **Priority** P0 · **Status** Backlog · **Depends on** [IPC-C5](#ipc-c5), [QA-A2](#qa-a2)
 
 - **Description** Specify lock order and CPU-local state.
+- **Hardware gate** Before untrusted native workloads on Zen 3 and related CPUs, verify vendor microcode policy and return-prediction coverage, implement and test required return-stack filling, and exercise nonzero barrier paths on a qualified CPU or feature-exposing VM. A zero mask in TCG does not exercise IBPB. Keep the conservative path and reject unqualified configurations. See also per-CPU entry state in SMP-A2.
 - **Additional acceptance** Qualify transient execution controls by CPU, microcode and guest exposure before production use. Require KPTI or verified RDCL immunity for shared supervisor mappings. Treat unknown as unqualified. Evaluate eIBRS, BHI mitigation and return-stack stuffing separately. Measure IBPB on entry, exit and protection-domain changes with IPC-B1, preserving protection when features are absent. No inference from motherboard model or QEMU.
 - **How to implement** Start with a bounded kernel lock, per-CPU trap stacks and interrupt masking guards. Model lock acquisition, nested interrupts and exits with a fake HAL.
 - **Acceptance criteria** Checked builds catch reversed acquisition or sleep under lock. Two interleaved task exits free resources once.
@@ -2267,7 +2272,7 @@ Each CPU owns initialization state before sharing the scheduler. **Work area** `
 
 **Priority** P1 · **Status** Backlog · **Depends on** [SMP-A2](#smp-a2)
 
-- **Description** Qualify PCID and tagged translation invalidation.
+- **Description** Qualify PCID and tagged translation invalidation. Evaluate caching entry validation against a root and mapping generation. Invalidate on all translation, permission and revocation changes, including rollback.
 - **How to implement** Model per-CPU tags, reuse generations, KPTI pairs, migration and feature fallback. Keep flushing until SMP-A3 remote invalidation and revocation tests pass.
 - **Acceptance criteria** Compare PCID enabled and disabled. A recycled tag cannot see old mappings. Require remote acknowledgement before reuse and retain the full-flush fallback.
 - **Check** `cargo xtask test-host --case SMP-A5`

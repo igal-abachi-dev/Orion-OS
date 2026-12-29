@@ -263,6 +263,25 @@ fn launch(
             ),
         };
 
+    if matches!(plan.case, "IPC-A3" | "USER-G10")
+        && matches!(
+            verdict,
+            Verdict::Fail(Failure::NoProgress { .. } | Failure::Timeout { .. })
+        )
+    {
+        let mut query = |cmd: &str| {
+            qmp.execute(
+                "human-monitor-command",
+                Some(json!({"command-line":cmd})),
+                Duration::from_secs(3),
+            )
+            .ok()
+            .and_then(|s| s.as_str().map(str::to_owned))
+            .unwrap_or_default()
+        };
+        let state = hang_state(&query("info registers"), &query("info lapic"));
+        let _ = util::write_json(&run.sub("evidence").join("hang.json"), &state);
+    }
     // Confirm the guest is still alive at the end, then stop it.
     let final_status = if matches!(verdict, Verdict::Pass) {
         qmp.execute("query-status", None, Duration::from_secs(10))
@@ -462,3 +481,35 @@ mod quartz;
 pub use quartz::quartz;
 #[cfg(test)]
 use quartz::quartz_expectation;
+
+#[test]
+fn ipc_b1_hang_report_omits_addresses_and_general_registers() {
+    let v = hang_state(
+        "RAX=0bad RIP=deadcafe CPL=3 HLT=1 RFL=00000202",
+        "LVT Timer 0x00000030\nTimer DCR=0x03 initial_count=2047 current_count=0\nbase=deadcafe",
+    );
+    let text = v.to_string();
+    assert!(text.contains("2047") && text.contains("CPL=3") && text.contains("HLT=1"));
+    assert!(!text.contains("dead") && !text.contains("RAX"));
+}
+
+// Only the synthetic BSP's scheduling state. Do not persist a raw register dump.
+fn hang_state(regs: &str, apic: &str) -> Value {
+    let fields: Vec<_> = regs
+        .split_ascii_whitespace()
+        .filter(|s| s.starts_with("CPL=") || s.starts_with("HLT=") || s.starts_with("RFL="))
+        .take(3)
+        .collect();
+    let timers: Vec<_> = apic
+        .lines()
+        .map(str::trim)
+        .filter(|s| {
+            s.starts_with("Timer")
+                || s.starts_with("LVT Timer")
+                || s.starts_with("IRR")
+                || s.starts_with("ISR")
+        })
+        .take(6)
+        .collect();
+    json!({"thread":fields,"apic":timers})
+}

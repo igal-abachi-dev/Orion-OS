@@ -275,6 +275,21 @@ fn launch_group<'a>(
                 let (caller, context) = tasks.context(id)?;
                 boot.count = 1;
                 boot.handles[0] = pair[caller.owner()];
+                if caller.owner() == 0 {
+                    let event = syscall::events::request(
+                        &mut caps,
+                        caller,
+                        id,
+                        Syscall::EventCreate as u64,
+                        [0; 6],
+                        timer::now(),
+                    )
+                    .ok_or(Error::Invalid)??
+                    .ok_or(Error::Invalid)?[0];
+                    boot.handles[1] = event;
+                    boot.count = 2;
+                    probe.binding = Some((pair[0].try_into()?, event));
+                }
                 context.frame.rdx =
                     0x73 + caller.owner() as u64 + 2 * u64::from(handoff::fault() == 41);
             }
@@ -339,10 +354,12 @@ fn launch_group<'a>(
             0,
         )?;
         if f.vector != 48 || f.pc != 0 {
+            serial::line(format_args!("[QZ:EVENT-CHECK] pre-entry expiry"));
             return Err(Error::Invalid);
         }
         f.pc = pc;
         if !timer::probe_pending() {
+            serial::line(format_args!("[QZ:EVENT-CHECK] pending timer"));
             return Err(Error::Invalid);
         }
     }
@@ -412,10 +429,32 @@ impl<'a, 'p: 'a> Machine<'a, &'a mut User<'p>, Evidence, Context<'a>, BSP_SLOTS>
         if self.lab.profile == Profile::Rendezvous && space == quartz_core::hal::Space(4) {
             self.lab.probe.resume(f)
         }
+        // The original pending timer can legitimately be consumed in
+        // idle or on a turn with almost no quota left. Inject into a
+        // fresh turn and still require a real early CPL3 IRQ, never
+        // extending the scheduler's original absolute deadline.
+        #[cfg(feature = "lab")]
+        if self.lab.profile == Profile::Events
+            && !schedule::EARLY.load(core::sync::atomic::Ordering::Relaxed)
+            && stop.saturating_sub(timer::now()) >= 500_000
+            && !timer::queue_pending()
+        {
+            return Trap::Rejected(Error::Invalid);
+        }
+        #[cfg(feature="lab")]
+        let before=timer::now();
         let result = schedule::run(vm, space, f, &mut c.state, stop);
+        #[cfg(feature="lab")]
+        if self.lab.profile==Profile::Init{
+            let p=&mut self.lab.probe;
+            let index=usize::from(space==quartz_core::hal::Space(4));
+            p.dispatches[index]+=1;
+            if matches!(result,Ok((_,_,false)))&&f.vector==48{p.expired[index]+=1;}
+            if index==1{p.last_child=(f.vector,stop.saturating_sub(before),timer::now().saturating_sub(before));}
+        }
         #[cfg(feature = "lab")]
         if self.lab.profile == Profile::Rendezvous && result.is_ok() && f.vector == ring::SYSCALL {
-            self.lab.probe.trap(f)
+            self.lab.probe.trap(space, f)
         }
         match result {
             Err(e) => Trap::Rejected(e),

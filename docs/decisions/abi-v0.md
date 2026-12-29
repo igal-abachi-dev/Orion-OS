@@ -14,7 +14,7 @@ layouts require a major version change. Never reuse a retired operation.
 
 ## Reservations after VmoSeal
 
-USER-F1 and USER-F9 reserve names and numbers only. These entries are deliberately
+The remaining reservations designate names and numbers only. These entries are deliberately
 absent from the callable registry. Until each implementation has a reviewed
 argument layout, authority contract and feature negotiation, an invocation
 returns Unsupported before any handler runs. No startup grants change.
@@ -36,7 +36,6 @@ returns Unsupported before any handler runs. No startup grants change.
 | 78 | `VcpuReadState` | Virtualization |
 | 79 | `VcpuWriteState` | Virtualization |
 | 80 | `VcpuInjectInterrupt` | Virtualization |
-| 81 | `IpcReplyRecv` | One-shot reply followed by a bounded receive |
 | 84 | `ObjectQuery` | Authorized handle metadata |
 | 88–90 | `PagerCreate`, `VmoCreatePaged`, `PagerSupply` | File pager |
 | 91 | `VmoRestrict` | Irreversible restrictions |
@@ -121,17 +120,58 @@ The lab boot package is bound to the kernel by a digest. Authenticating the
 kernel itself remains a TRUST gate. New untrusted data requires explicit factory authority to become code. Recheck sealing on both map
 and protect, independent of the handle ceiling.
 
-### M3 proposal pending ABI review
+<a id="m3-proposal-pending-abi-review"></a>
+### IPC-B1 endpoint profile 1
 
-For a negotiated short IPC profile, use the second input word for the absolute
-deadline, leaving four payload words and one endpoint or bound reply handle.
-Revalidate receive authority on the bound endpoint. Specify separately what
-happens if the reply commits and the next receive times out. Never resend it.
-On successful receive propose R8 and R9 for the kernel badge and one-use reply
-handle after the four words. Review X5 and X6 and their clobbers for Arm.
-Clear all outputs on failure. Specify a versioned bounded descriptor snapshot
-before reading only declared bytes. Keep the v0 register and page checks below
-unchanged until negotiation, runtime wrappers and negative tests are ready.
+EndpointCreate (4) takes 1 followed by five zero words. It allocates an
+endpoint against the creator's budget and returns a local issuer with
+CALL, RECEIVE, GRANT, DERIVE and REVOKE. A trusted issuer gives each
+client only a badged CALL handle and the server a RECEIVE handle. Never
+grant an unbadged DERIVE issuer to an untrusted client. The kernel
+obtains the badge from the caller's handle, with zero for no badge.
+
+IpcCall (5), IpcRecv (6), IpcReply (7) and IpcReplyRecv (81) use
+endpoint or reply token, absolute monotonic deadline in ns, and four
+inline words. Short receive requires four zeros. Zero polls, so a call
+that must wait for a reply times out without delivery. Pure reply uses
+zero. Decode all ones first as untimed short. Short finite deadlines lie
+below 2^63. For medium messages set bit 63 on a finite deadline less
+than 2^63−1. Unsupported ranges fail before entering the kernel.
+
+A successful receive returns four words followed by badge and a single-use
+reply token. The token's low slot word has bit 31 set, outside the CSpace
+range. The remaining 63 bits encode an increasing serial with nonzero
+generation. Exhaustion returns Quota without wrapping. The token binds the
+exact receiving thread generation, live receive handle, caller and
+transaction. No derivation, grant or redirection is allowed. A pure reply
+returns six zeros. Calls return four words and two zeros.
+
+A combined reply consumes the token at commit, then starts the next receive
+on the bound endpoint. A failure after commit sets bit 63 of the status
+word with the receive error in the remaining bits. The runtime exposes
+AfterReply(raw). This includes a subsequent timeout, cancellation or
+reservation failure. Never resend a committed reply. Before commit an error
+has no such bit. All six result words are zero on every error. A timed-out
+client must still allow for possible service side effects.
+
+The medium descriptor address replaces the first inline word and the
+other three words must be zero. The aligned page must be inside the
+current thread's private loader-owned stack outside VmMap's arena. Keep
+the stack alive while blocked. Recheck the saved destination mapping,
+reject same-frame delivery and restore the active root even on failure.
+The 16-byte little-endian header has four u16 fields (version 1, offset,
+length, capacity) followed by eight zero bytes. Offset is at least 16
+and both extents fit the page. Length and capacity are each at most
+1024. Receive supplies zero length. Pure reply supplies zero capacity.
+Combined reply snapshots the outgoing bytes before reusing the buffer.
+Only declared bytes are read, once, into a precharged per-thread slot.
+The first result word gives delivered length, with unused words and the
+remainder of the declared output capacity zeroed. An incompatible format
+or oversized sender fails alone. The same receive can accept the next
+queued request. WaitSetControl accepts a RECEIVE endpoint with mask 1.
+Readiness observes pending calls without consuming them or losing a
+simultaneous event notification. The original v0 wire records below
+remain distinct.
 
 ## Register contract
 
@@ -139,7 +179,10 @@ x86-64 uses RAX for the operation and status. RDI, RSI, RDX, R10, R8, R9
 carry the arguments. The first four argument registers carry output words.
 RCX, R11, flags and argument registers are clobbered. AArch64 uses X8 for
 the operation, X0-X5 for arguments, X0 for status and X1-X4 for results.
-X0-X5, X8 and NZCV are clobbered. Unused outputs must be zero.
+X0-X5, X8 and NZCV are clobbered. Endpoint profile 1 uses all six
+x86-64 argument registers for results, with R8 and R9 for badge and
+reply. The planned Arm profile uses X1-X6 and also clobbers X6.
+Arm execution has no guest implementation yet. Unused outputs must be zero.
 IPC takes endpoint, control and four inline words. Calls, receives and
 waits are cancellation points. Never implicitly restart a committed call.
 

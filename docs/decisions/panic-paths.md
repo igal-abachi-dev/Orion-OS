@@ -38,3 +38,11 @@ mapping or failed restore indicates broken kernel bookkeeping. Continue
 to fail closed in that case. Sparse blocks, cross-root revocation, failed
 unmap and rollback tests cover those transitions. The additional inline
 scale tests run only under the host test configuration.
+
+IPC-B1 cross-root delivery starts under the exclusive dispatcher with the
+sender or receiver's root active and live. Failure to activate the other
+root or to copy a payload is recoverable. Recheck the active root even
+after a failed switch. An inability to reinstall the original live root
+means the HAL broke its invariant. Halt before replying or resuming a
+thread in another address space. The fake in kernel/core/tests/ipc.rs
+injects a failure after changing the active root.

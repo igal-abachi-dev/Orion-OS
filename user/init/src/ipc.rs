@@ -9,12 +9,15 @@ pub(super) fn run(t: Thread<'_>, role: u64) -> ! {
     let until = (1 << 63) - 2;
     let mut data = [0x77; 1024];
     let delayed = role >= 0x75;
-    if role % 2 == 0 {
+    if role.is_multiple_of(2) {
         if Receive.short(h, 0, [0; 4]) != Err(Error::Denied.into()) {
             exit(1)
         }
+        if Call.short(h, FOREVER, [99, 122, 133, 144]) != Ok([99, 0, 0, 0, 0, 0]) {
+            exit(18)
+        }
         for i in 1..=34 {
-            if Call.short(h, FOREVER, [i, 22, 33, 44]) != Ok([i + 1, 222, 333, 444, 0, 0]) {
+            if Call.short(h, FOREVER, [i, 122, 133, 144]) != Ok([i + 1, 222, 333, 444, 0, 0]) {
                 exit(2)
             }
         }
@@ -28,6 +31,9 @@ pub(super) fn run(t: Thread<'_>, role: u64) -> ! {
         if Call.medium(h, until, b"too long", &mut []) != Err(Error::Invalid.into()) {
             exit(4)
         }
+        if Call.medium(h, until, b"ok", &mut []) != Ok([0; 6]) {
+            exit(16)
+        }
         if close(h) != Ok(0) {
             exit(5)
         }
@@ -37,11 +43,44 @@ pub(super) fn run(t: Thread<'_>, role: u64) -> ! {
     if close(local) != Ok(0) || Call.short(h, 0, [1; 4]) != Err(Error::Denied.into()) {
         exit(7)
     }
+    // Keep a real call pending while the BSP timer interrupts synthetic
+    // user work. A separate set observes the interrupt without clearing it.
+    let irq = t.boot.handles[1];
+    let notify = wait_set().unwrap_or_else(|_| exit(19));
+    let both = wait_set().unwrap_or_else(|_| exit(20));
+    let a = attach(both, 11, h, 1).unwrap_or_else(|_| exit(21));
+    let b = attach(both, 22, irq, 1).unwrap_or_else(|_| exit(22));
+    let c = attach(notify, 33, irq, 1).unwrap_or_else(|_| exit(23));
+    let mut ready = false;
+    for _ in 0..32 {
+        for x in 0..500_000 {
+            core::hint::black_box(x);
+        }
+        if wait_many(notify, 1, 0) == Ok([33, c | 1 << 32, 0, 0]) {
+            ready = true;
+            break;
+        }
+    }
+    if !ready
+        || wait_many(both, 2, 0) != Ok([11, a | 1 << 32, 22, b | 1 << 32])
+        || wait_many(both, 2, 0) != Err(Error::Timeout.into())
+        || event_wait(irq, 1, 0) != Ok(1)
+    {
+        exit(24)
+    }
+    let probe = Receive.short(h, 0, [0; 4]).unwrap_or_else(|_| exit(25));
+    if probe[..5] != [99, 122, 133, 144, 0xbad6e]
+        || close(notify) != Ok(0)
+        || close(both) != Ok(0)
+        || Reply.short(probe[5], 0, [99, 0, 0, 0]) != Ok([0; 6])
+    {
+        exit(26)
+    }
     let mut msg = Receive
         .short(h, FOREVER, [0; 4])
         .unwrap_or_else(|_| exit(8));
     for i in 1..=34 {
-        if msg[..5] != [i, 22, 33, 44, 0xbad6e] || msg[5] == 0 {
+        if msg[..5] != [i, 122, 133, 144, 0xbad6e] || msg[5] == 0 {
             exit(9)
         }
         // Process a batch of synthetic records in the delayed half.
@@ -59,7 +98,7 @@ pub(super) fn run(t: Thread<'_>, role: u64) -> ! {
             [i + 1, 222, 333, 444],
         );
         if i == 34 {
-            if result != Err(Error::Timeout.into())
+            if result != Err(orion_rt::CallError::AfterReply(Error::Timeout as u64))
                 || Reply.short(token, 0, [1; 4]) != Err(Error::Stale.into())
             {
                 exit(10)
@@ -77,10 +116,15 @@ pub(super) fn run(t: Thread<'_>, role: u64) -> ! {
     {
         exit(13)
     }
-    if Receive.medium(h, until, &[], &mut data[..2]) != Err(Error::Invalid.into())
-        || data != [0xaa; 1024]
+    let retry = Receive
+        .medium(h, until, &[], &mut data[..2])
+        .unwrap_or_else(|_| exit(14));
+    if retry[..5] != [2, 0, 0, 0, 0xbad6e]
+        || &data[..2] != b"ok"
+        || data[2..].iter().any(|&v| v != 0xaa)
+        || Reply.medium(retry[5], 0, &[], &mut []) != Ok([0; 6])
     {
-        exit(14)
+        exit(17)
     }
     if Receive.short(h, FOREVER, [0; 4]) != Err(Error::PeerGone.into()) {
         exit(15)

@@ -1,5 +1,7 @@
 //! Endpoint profile 1. Independent of the frozen v0 IPC page decoder.
 use crate::Error;
+/// Status bit only on a failed receive following a committed reply.
+pub const REPLIED: u64 = 1 << 63;
 pub const MODE: u64 = 1 << 63;
 pub const MAX: usize = 1024;
 pub fn deadline(ns: u64, medium: bool) -> Result<u64, Error> {

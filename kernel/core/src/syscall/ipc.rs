@@ -1,4 +1,4 @@
-//! BSP rendezvous. No outstanding kernel continuation. The endpoint owns
+//! BSP rendezvous. No outstanding kernel continuation. Each thread owns
 //! one precharged medium snapshot slot and the registry bounds all waiters.
 use super::*;
 use crate::{
@@ -17,8 +17,6 @@ pub(super) struct Endpoint {
     pub(super) writers: u64,
     readers: u64,
     pub(super) pending: usize,
-    medium: Option<u64>,
-    bytes: [u8; MAX],
 }
 impl Endpoint {
     pub(super) fn handle(&mut self, r: Rights, open: bool) {
@@ -40,8 +38,6 @@ pub fn create<'a, H: Platform>(caps: &mut Caps<'a, H>, caller: &Caller<'a>) -> C
             readers: 0,
             writers: 0,
             pending: 0,
-            medium: None,
-            bytes: [0; MAX],
         },
     )?;
     let result = caps.grant(
@@ -78,6 +74,15 @@ struct Message {
     page: Option<PageInfo>,
 }
 impl Message {
+    fn fits(&self, dest: Option<PageInfo>) -> bool {
+        match (self.page, dest) {
+            (None, None) => true,
+            (Some(p), Some(d)) => {
+                p.mapping.frame != d.mapping.frame && p.header.length <= d.header.capacity
+            }
+            _ => false,
+        }
+    }
     fn deliver<H: Platform>(
         &self,
         vm: &mut Memory<'_, H>,
@@ -97,17 +102,25 @@ impl Message {
                     return Err(Error::Stale);
                 }
                 if d.header.capacity != 0 {
-                    if active != to.space() {
-                        vm.platform().switch(to.space())?;
-                    }
-                    let result = vm.copy(
-                        to.budget(),
-                        to.space(),
-                        d.address + d.header.offset,
-                        Buffer::ToUser(&src[..d.header.capacity]),
-                    );
-                    if active != to.space() {
-                        vm.platform().switch(active)?;
+                    let result = (|| {
+                        if active != to.space() {
+                            vm.platform().switch(to.space())?
+                        }
+                        vm.copy(
+                            to.budget(),
+                            to.space(),
+                            d.address + d.header.offset,
+                            Buffer::ToUser(&src[..d.header.capacity]),
+                        )
+                    })();
+                    // A failed switch can have already changed the active root.
+                    // Never retry a copy after a successful write.
+                    if !vm.platform().active(active) {
+                        let restored = vm.platform().switch(active);
+                        assert!(
+                            restored.is_ok() && vm.platform().active(active),
+                            "lost IPC source root"
+                        );
                     }
                     result?;
                 }
@@ -125,6 +138,7 @@ struct Wait<'a> {
     actor: Lease,
     until: u64,
     call: bool,
+    committed: bool,
     server: Option<Lease>,
     msg: Message,
     error: Option<Error>,
@@ -206,10 +220,6 @@ fn unqueue<H: Platform>(caps: &mut Caps<'_, H>, w: &Wait<'_>) {
         let bank = &mut caps.store_mut().signals;
         if let Ok(ep) = bank.endpoints.get_mut(w.ep) {
             ep.pending -= 1;
-            if ep.medium == Some(w.key) {
-                ep.medium = None;
-                ep.bytes.fill(0)
-            }
             bank.notify = true;
         }
     }
@@ -230,7 +240,8 @@ pub(super) fn retire<H: Platform>(caps: &mut Caps<'_, H>, owner: usize) {
                     release(caps, old)
                 }
             } else if w.server.as_ref().is_some_and(|s| s.owner == owner) {
-                w.error = Some(Error::PeerGone)
+                w.error = Some(Error::PeerGone);
+                caps.store_mut().queue.dirty = true;
             }
         }
     }
@@ -245,14 +256,23 @@ pub fn next<H: Platform>(caps: &mut Caps<'_, H>) -> Option<u64> {
         .filter(|&t| t != u64::MAX)
         .min()
 }
+fn status(error: Error, committed: bool) -> u64 {
+    error as u64
+        | if committed {
+            quartz_abi::ipc::REPLIED
+        } else {
+            0
+        }
+}
 fn complete<T: Context, const N: usize>(
     tasks: &mut Registry<'_, T, N>,
     id: ObjectId,
     result: Checked<Words>,
+    committed: bool,
 ) -> Checked<()> {
     let c = tasks.context(id)?.1;
     c.complete(
-        result.err().map_or(0, |e| e as u64),
+        result.err().map_or(0, |e| status(e, committed)),
         result.unwrap_or([0; 6]),
     );
     tasks.wake(id)
@@ -287,8 +307,9 @@ pub fn drain<H: Platform, T: Context, const N: usize>(
         let begin = clock();
         let w = store.queue.rows[i].take().ok_or(Error::Stale)?;
         let id = w.actor.thread;
+        let committed = w.committed;
         release(caps, w);
-        complete(tasks, id, Err(error))?;
+        complete(tasks, id, Err(error), committed)?;
         tasks.deferred(id, begin, clock())?;
     }
     Ok(())
@@ -367,13 +388,18 @@ fn rendezvous<'a, H: Platform, T: Context, const N: usize>(
     let store = caps.store_mut();
     let mut call = store.queue.rows[i].take().ok_or(Error::Stale)?;
     let recv = store.queue.rows[j].take().ok_or(Error::Stale)?;
-    let object = store.signals.endpoints.get(call.ep, Kind::Endpoint)?;
+    if !call.msg.fits(recv.msg.page) {
+        store.queue.rows[j] = Some(recv);
+        complete(tasks, call.actor.thread, Err(Error::Invalid), false)?;
+        release(caps, call);
+        return Ok(());
+    }
     let result = call.msg.deliver(
         &mut store.vm,
         active,
         tasks.caller(recv.actor.thread)?,
         recv.msg.page,
-        &object.bytes,
+        tasks.packet(call.actor.thread)?,
     );
     match result {
         Ok(mut out) => {
@@ -386,14 +412,14 @@ fn rendezvous<'a, H: Platform, T: Context, const N: usize>(
                 .badge
                 .unwrap_or(0);
             out[5] = call.key;
-            complete(tasks, recv.actor.thread, Ok(out))?;
+            complete(tasks, recv.actor.thread, Ok(out), false)?;
             unqueue(caps, &call);
             call.server = Some(recv.actor);
             caps.store_mut().queue.rows[i] = Some(call);
         }
         Err(e) => {
-            complete(tasks, recv.actor.thread, Err(e))?;
-            complete(tasks, call.actor.thread, Err(e))?;
+            complete(tasks, recv.actor.thread, Err(e), recv.committed)?;
+            complete(tasks, call.actor.thread, Err(e), false)?;
             release(caps, recv);
             release(caps, call);
         }
@@ -417,14 +443,14 @@ fn post<'a, H: Platform, T: Context, const N: usize>(
     let peer = store.queue.find(w.ep, !w.call, now);
     let active = tasks.caller(w.actor.thread)?.space();
     let ep = store.signals.endpoints.get_mut(w.ep)?;
-    if w.call && w.msg.page.is_some() && ep.medium.is_some() {
-        return Err(Error::Busy);
-    }
     if peer.is_none() && (if w.call { ep.readers } else { ep.writers }) == 0 {
         return Err(Error::PeerGone);
     }
     if w.until == 0 && (peer.is_none() || w.call) {
         return Err(Error::Timeout);
+    }
+    if w.call && w.msg.page.is_some() {
+        tasks.stash(w.actor.thread, bytes)?;
     }
     let hold = events::pin(caps, w.actor.owner, w.actor.handle)?;
     if let Err(e) = tasks.park(w.actor.thread) {
@@ -436,10 +462,6 @@ fn post<'a, H: Platform, T: Context, const N: usize>(
     let call = w.call;
     if call {
         let ep = store.signals.endpoints.get_mut(w.ep)?;
-        if w.msg.page.is_some() {
-            ep.medium = Some(w.key);
-            ep.bytes.copy_from_slice(bytes);
-        }
         ep.pending += 1;
         store.signals.notify = true;
     }
@@ -447,6 +469,27 @@ fn post<'a, H: Platform, T: Context, const N: usize>(
     if let Some(other) = peer {
         let (i, j) = if call { (slot, other) } else { (other, slot) };
         rendezvous(caps, tasks, i, j, active)?;
+        // A malformed sender cannot consume the receive. Try the next
+        // pending sender in FIFO order, bounded by the registry size.
+        while !call && caps.store_mut().queue.rows[j].is_some() {
+            let q = &mut caps.store_mut().queue;
+            let r = q.rows[j].as_ref().ok_or(Error::Stale)?;
+            if let Some(index) = q.find(r.ep, true, now) {
+                rendezvous(caps, tasks, index, j, active)?;
+            } else {
+                if r.until == 0 {
+                    let poll = q.rows[j].take().ok_or(Error::Stale)?;
+                    complete(
+                        tasks,
+                        poll.actor.thread,
+                        Err(Error::Timeout),
+                        poll.committed,
+                    )?;
+                    release(caps, poll);
+                }
+                break;
+            }
+        }
     }
     Ok(())
 }
@@ -462,6 +505,7 @@ impl Request {
         self,
         caps: &mut Caps<'a, H>,
         tasks: &mut Registry<'a, T, N>,
+        committed: &mut bool,
     ) -> Answer {
         let Self {
             thread,
@@ -493,6 +537,9 @@ impl Request {
             op == Op::IpcRecv,
             &mut bytes,
         )?;
+        if op == Op::IpcReply && msg.page.is_some_and(|p| p.header.capacity != 0) {
+            return Err(Error::Invalid);
+        }
         let call = op == Op::IpcCall;
         let handle = if matches!(op, Op::IpcReply | Op::IpcReplyRecv) {
             let store = caps.store_mut();
@@ -533,7 +580,8 @@ impl Request {
             )?;
             let old = caps.store_mut().queue.rows[i].take().ok_or(Error::Stale)?;
             release(caps, old);
-            complete(tasks, slot, Ok(out))?;
+            complete(tasks, slot, Ok(out), false)?;
+            *committed = true;
             if op == Op::IpcReply {
                 return Ok(Some([0; 6]));
             }
@@ -568,6 +616,7 @@ impl Request {
             },
             until,
             call,
+            committed: *committed,
             server: None,
             msg,
             error: None,
@@ -593,6 +642,7 @@ pub fn request<'a, H: Platform, T: Context, const N: usize>(
     let stack = tasks
         .layout(thread)?
         .map_or(if child { TOP } else { STACK }, |pair| pair.stack());
+    let mut committed = false;
     let result = Request {
         thread,
         op,
@@ -600,11 +650,28 @@ pub fn request<'a, H: Platform, T: Context, const N: usize>(
         now,
         stack,
     }
-    .send(caps, tasks);
+    .send(caps, tasks, &mut committed);
     match result {
         Ok(None) => {}
         Ok(Some(out)) => tasks.context(thread)?.1.complete(0, out),
-        Err(e) => tasks.context(thread)?.1.complete(e as u64, [0; 6]),
+        Err(e) => tasks
+            .context(thread)?
+            .1
+            .complete(status(e, committed), [0; 6]),
     }
     Ok(true)
+}
+
+/// The boot-only IRQ fixture must observe a pending call, not a reply.
+#[cfg(feature = "lab")]
+pub fn pending<H: Platform>(
+    caps: &mut Caps<'_, H>,
+    owner: usize,
+    handle: CapId,
+    now: u64,
+) -> Checked<bool> {
+    let ep = caps
+        .lookup(owner, handle, Kind::Endpoint, Rights::RECEIVE)?
+        .object;
+    Ok(caps.store_mut().queue.find(ep, true, now).is_some())
 }

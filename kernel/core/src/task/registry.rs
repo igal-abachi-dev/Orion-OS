@@ -31,6 +31,7 @@ struct Thread<T> {
     layout: Option<ThreadLayout>,
     slot: usize,
     started: bool,
+    packet: [u8; quartz_abi::ipc::MAX],
     context: T,
 }
 pub struct Dispatch {
@@ -137,6 +138,7 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
                 context,
                 slot,
                 layout,
+                packet: [0; quartz_abi::ipc::MAX],
                 started: layout.is_none(),
             },
         )?;
@@ -155,6 +157,18 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
     }
     fn thread(&self, id: ObjectId) -> Result<&Thread<T>, Error> {
         self.threads.get(id, Kind::Thread)
+    }
+    // One independently charged snapshot per admitted thread. No allocation on IPC.
+    pub(crate) fn stash(
+        &mut self,
+        id: ObjectId,
+        packet: &[u8; quartz_abi::ipc::MAX],
+    ) -> Result<(), Error> {
+        self.threads.get_mut(id)?.packet.copy_from_slice(packet);
+        Ok(())
+    }
+    pub(crate) fn packet(&self, id: ObjectId) -> Result<&[u8; quartz_abi::ipc::MAX], Error> {
+        Ok(&self.thread(id)?.packet)
     }
     pub fn caller(&self, id: ObjectId) -> Result<&Caller<'a>, Error> {
         self.processes.get(self.thread(id)?.process, Kind::Process)
@@ -271,6 +285,21 @@ pub struct Snapshot {
 }
 #[cfg(feature = "lab")]
 impl<'a, T, const N: usize> Registry<'a, T, N> {
+    /// Lab watchdog. Only aggregate scheduling facts, no addresses or handles.
+    pub fn watchdog(&self, now: u64) -> [(usize, usize, u64); 2] {
+        let mut result = [(0, 0, 0); 2];
+        for id in self.slots.iter().flatten() {
+            if let Ok(c) = self.caller(*id)
+                && let Some(row) = result.get_mut(c.owner())
+                && let Ok(t) = self.thread(*id)
+            {
+                row.0 += 1;
+                row.1 += usize::from(self.ready.state(t.slot) == Ok("ready"));
+                row.2 = c.quota.slice(now).unwrap_or_default();
+            }
+        }
+        result
+    }
     pub fn inspect<H: crate::syscall::Platform>(
         &self,
         caps: &mut crate::syscall::Caps<'a, H>,

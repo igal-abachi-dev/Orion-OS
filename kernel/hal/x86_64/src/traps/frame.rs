@@ -48,10 +48,10 @@ impl Frame {
         }
     }
     /// Apply only to a hardware capture. RF can be synthesized on interrupt.
-    /// There is no single-step contract yet. Drop TF, RF, AC and ID while
+    /// There is no single-step contract yet. Drop TF, NT, RF, AC and ID while
     /// preserving arithmetic flags, DF and IF. Privileged bits remain invalid.
     pub(crate) fn normalize_captured(&mut self) {
-        self.flags &= !((1 << 8) | (1 << 16) | (1 << 18) | (1 << 21));
+        self.flags &= !((1 << 8) | (1 << 14) | (1 << 16) | (1 << 18) | (1 << 21));
     }
     pub(crate) fn valid(&self) -> bool {
         self.cs == CS

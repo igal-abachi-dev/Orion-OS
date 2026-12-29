@@ -46,6 +46,32 @@ impl<'a> Checks<'_, 'a> {
         let probe = &mut self.probe;
         match n {
             Notice::Drained => {
+                if matches!(handoff::fault(), 34 | 35 | 37..=39) && !probe.reported {
+                    let now = timer::now();
+                    let first = *probe.first.get_or_insert(now);
+                    if now.saturating_sub(first) > 3_000_000_000 {
+                        probe.reported = true;
+                        serial::line(format_args!("[QZ:RUNS] entries={:?} expired={:?} child=(vector,turn_ns,actual_ns){:?}",probe.dispatches,probe.expired,probe.last_child));
+                        serial::line(format_args!(
+                            "[QZ:WATCH] owners={:?} managed={} running={}",
+                            tasks.watchdog(now),
+                            probe.stopped,
+                            managed.running()
+                        ));
+                        serial::line(format_args!(
+                            "[QZ:STALL] last={:?} started={} completed={} child_yields={} parent_yields={} irqs={} traps={} ready={:?} next={:?}",
+                            probe.last,
+                            probe.started,
+                            probe.completed,
+                            probe.child_yields,
+                            probe.yields[0],
+                            probe.irqs,
+                            probe.traps,
+                            tasks.next_ready(now),
+                            syscall::events::next(caps)
+                        ));
+                    }
+                }
                 if let Some((id, lease)) = self.inspection
                     && syscall::events::next(caps).is_none()
                 {
@@ -63,6 +89,25 @@ impl<'a> Checks<'_, 'a> {
                 ));
             }
             Notice::Interrupt(id, child) => {
+                probe.irqs += 1;
+                if let Some((handle, event)) = probe.binding
+                    && tasks.caller(id)?.owner() == 0
+                    && syscall::ipc::pending(caps, 0, handle, timer::now())?
+                {
+                    let result = syscall::events::request(
+                        caps,
+                        tasks.caller(id)?,
+                        id,
+                        Syscall::EventSignal as u64,
+                        [event, 1, 0, 0, 0, 0],
+                        timer::now(),
+                    )
+                    .ok_or(Error::Invalid)??;
+                    if result != Some([0; 4]) {
+                        return Err(Error::Invalid);
+                    }
+                    probe.binding = None;
+                }
                 if child && probe.started == 2 && probe.traps == 8 {
                     probe.spinner_preempted = true;
                 }
@@ -82,6 +127,7 @@ impl<'a> Checks<'_, 'a> {
             Notice::Completed => probe.completed += 1,
             Notice::Returned(id, op, status) => {
                 let owner = tasks.caller(id)?.owner();
+                probe.last = Some((owner, op, status));
                 if profile == Profile::Pairs {
                     probe.observe(owner, op, status)?
                 }
@@ -155,6 +201,12 @@ impl<'a> Checks<'_, 'a> {
 }
 #[derive(Default)]
 pub(super) struct Probe {
+    first: Option<u64>,
+    reported: bool,
+    last: Option<(usize, u64, u64)>,
+    irqs: u64,
+    pub(super) dispatches:[u64;2],pub(super) expired:[u64;2],pub(super) last_child: (u64,u64,u64),
+    pub(super) binding: Option<(CapId, u64)>,
     samples: [[u64; 17]; 2],
     start: Option<u64>,
     entries: usize,
@@ -179,23 +231,39 @@ pub(super) struct Probe {
 }
 #[cfg(feature = "lab")]
 impl Probe {
-    pub(super) fn trap(&mut self, f: &ring::Frame) {
-        if self.rounds >= 34 {
+    pub(super) fn trap(&mut self, space: quartz_core::hal::Space, f: &ring::Frame) {
+        let client = space == quartz_core::hal::Space(4);
+        // The final combined reply can complete before the client runs.
+        // Stop counting at its entry, while still timing until client resume.
+        if self.rounds == 34 || (self.rounds == 33 && self.entries == 68) {
             return;
         }
-        if f.rax == Syscall::IpcCall as u64 {
-            self.start = Some(timer::now());
+        if self.entries == 0 && (!client || f.rax != Syscall::IpcCall as u64 || f.rdx != 1) {
+            return;
         }
-        if self.start.is_some()
-            && (self.rounds > 0
-                || f.rax == Syscall::IpcCall as u64
-                || f.rax == Syscall::IpcReplyRecv as u64)
+        // A cold caller can arrive before the initial receive is installed.
+        if self.rounds == 0 && self.entries == 1 && f.rax != Syscall::IpcReplyRecv as u64 {
+            return;
+        }
+        if client
+            && self.entries == 2 * self.rounds
+            && f.rax == Syscall::IpcCall as u64
+            && f.rdx == self.rounds as u64 + 1
         {
-            self.entries += 1
+            self.start = Some(timer::now());
+        } else if client
+            || self.entries != 2 * self.rounds + 1
+            || f.rax != Syscall::IpcReplyRecv as u64
+            || f.rdx != self.rounds as u64 + 2
+        {
+            self.entries = 1000;
+            return;
         }
+        self.entries += 1;
     }
     pub(super) fn resume(&mut self, f: &ring::Frame) {
         if f.rax == 0
+            && self.entries == 2 * self.rounds + 2
             && f.r10 == 444
             && let Some(t) = self.start.take()
         {
@@ -234,7 +302,11 @@ impl Probe {
     pub(super) fn check(&self, profile: Profile, trace: &Trace, build: u64) -> Checked<()> {
         match profile {
             Profile::Rendezvous => {
-                if self.rounds != 34 || self.entries != 68 || self.retired != 2 {
+                if self.rounds != 34
+                    || self.entries != 68
+                    || self.retired != 2
+                    || self.binding.is_some()
+                {
                     serial::line(format_args!(
                         "[QZ:IPC-COUNT] rounds={} entries={} retired={}",
                         self.rounds, self.entries, self.retired
@@ -308,6 +380,16 @@ impl Probe {
                         || (self.started, self.completed, self.stopped, self.traps)
                             != (13, 12, 1, 41)
                     {
+                        serial::line(format_args!(
+                            "[QZ:GROUP-CHECK] yields={} child={} irq={} started={} completed={} stopped={} traps={}",
+                            self.yields[0],
+                            self.child_yields,
+                            self.spinner_preempted,
+                            self.started,
+                            self.completed,
+                            self.stopped,
+                            self.traps
+                        ));
                         return Err(Error::Invalid);
                     }
                     serial::line(format_args!(

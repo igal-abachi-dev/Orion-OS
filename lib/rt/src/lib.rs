@@ -8,6 +8,8 @@ use quartz_abi::wire::Bootstrap;
 pub enum CallError {
     Known(quartz_abi::Error),
     Other(u64),
+    /// The reply committed. Only the following receive failed.
+    AfterReply(u64),
 }
 impl From<quartz_abi::Error> for CallError {
     fn from(error: quartz_abi::Error) -> Self {
