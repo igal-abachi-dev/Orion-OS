@@ -199,3 +199,106 @@ pub(super) fn grants(h: u64, client: bool) -> ! {
     }
     exit(0x73)
 }
+
+/// 43 loses an acknowledgement, 44 and 45 lose the receiver on
+/// opposite sides of delivery. Each role has a single successful exit.
+pub(super) fn cancel(h: u64, role: u64) -> ! {
+    use orion_rt::mutation::{Unconfirmed, send};
+    let id = core::num::NonZeroU64::new(55).unwrap_or_else(|| exit(40));
+    if role.is_multiple_of(2) {
+        let (deadline, cause) = if role == 0x7a {
+            (
+                clock_read().unwrap_or_else(|_| exit(41)) + 300_000_000,
+                Error::Timeout,
+            )
+        } else {
+            (FOREVER, Error::PeerGone)
+        };
+        let result = send(id, [1, 7, 0], |words| Call.short(h, deadline, words));
+        if result
+            != Err(Unconfirmed {
+                id,
+                cause: Some(cause.into()),
+            })
+        {
+            exit(42)
+        }
+        if role == 0x7a {
+            // Query the same operation, never repeat the mutation.
+            if Call.short(h, FOREVER, [id.get(), 2, 0, 0]) != Ok([55, 7, 0, 0, 0, 0]) {
+                exit(43)
+            }
+        } else if Call.short(h, FOREVER, [id.get(), 2, 0, 0]) != Err(Error::PeerGone.into()) {
+            exit(44)
+        }
+        exit(0x74)
+    }
+    let set = wait_set().unwrap_or_else(|_| exit(45));
+    let generation = attach(set, 8, h, 1).unwrap_or_else(|_| exit(46));
+    if role == 0x7d {
+        if wait_many(set, 1, FOREVER) != Ok([8, generation | (1 << 32), 0, 0]) {
+            exit(47)
+        }
+        exit(0x73)
+    }
+    let first = Receive
+        .short(h, FOREVER, [0; 4])
+        .unwrap_or_else(|_| exit(48));
+    if first[..5] != [55, 1, 7, 0, 0xbad6e] {
+        exit(49)
+    }
+    if role == 0x7b {
+        exit(0x73)
+    }
+    let query = Receive
+        .short(h, FOREVER, [0; 4])
+        .unwrap_or_else(|_| exit(50));
+    if query[..5] != [55, 2, 0, 0, 0xbad6e]
+        || first[5] == query[5]
+        || Reply.short(first[5], 0, [55, 7, 0, 0]) != Err(Error::Stale.into())
+        || Reply.short(query[5], 0, [first[0], first[2], 0, 0]) != Ok([0; 6])
+        || wait_many(set, 1, FOREVER) != Ok([8, generation | (4 << 32), 0, 0])
+        || rearm(set, 8, generation) != Ok(0)
+        || wait_many(set, 1, 0) != Err(Error::Timeout.into())
+        || Receive.short(h, 0, [0; 4]) != Err(Error::PeerGone.into())
+    {
+        exit(51)
+    }
+    exit(0x73)
+}
+
+pub(super) fn inherit(t: Thread<'_>, role: u64) -> ! {
+    let [h, back, ..] = t.boot.handles;
+    match role {
+        0x81 => {
+            if t.boot.count != 0 {
+                exit(52)
+            }
+            for _ in 0..8 {
+                if yield_now() != Ok(0) {
+                    exit(53)
+                }
+            }
+            exit(0x75)
+        }
+        0x80 => {
+            if Call.short(h, FOREVER, [55; 4]) != Ok([66, 66, 66, 66, 0, 0]) {
+                exit(54)
+            }
+            exit(0x74)
+        }
+        _ => {
+            let msg = Receive
+                .short(h, FOREVER, [0; 4])
+                .unwrap_or_else(|_| exit(55));
+            if msg[..5] != [55, 55, 55, 55, 0xbad6e]
+                || Call.short(back, FOREVER, [0; 4]) != Err(Error::Busy.into())
+                || Reply.short(msg[5], 0, [66; 4]) != Ok([0; 6])
+                || Receive.short(h, FOREVER, [0; 4]) != Err(Error::PeerGone.into())
+            {
+                exit(56)
+            }
+            exit(0x73)
+        }
+    }
+}

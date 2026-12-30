@@ -375,7 +375,7 @@ fn check(
             "MEM-C4" => 3,
             "USER-B3" => 4,
             "OPS-A5" | "USER-C1" | "IPC-A1" | "IPC-A2" | "IPC-A3" | "IPC-B1" | "IPC-B2"
-            | "USER-G3" | "USER-G5" | "USER-G9" => 5,
+            | "IPC-B3" | "IPC-B4" | "USER-G3" | "USER-G5" | "USER-G9" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
@@ -432,6 +432,14 @@ fn check(
         }
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
+        }
+        if case == "IPC-B4" {
+            e.markers
+                .push("[QZ:INHERIT] input server display cycle rejected".into());
+        }
+        if case == "IPC-B3" {
+            e.markers
+                .push(format!("[QZ:CANCEL] scenario={variant} peers=2"));
         }
         if case == "IPC-B2" {
             e.markers
@@ -881,6 +889,8 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "IPC-A3" => &[37, 38],
         "IPC-B1" => &[40, 41],
         "IPC-B2" => &[42],
+        "IPC-B3" => &[43, 44, 45],
+        "IPC-B4" => &[46],
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],

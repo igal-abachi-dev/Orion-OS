@@ -135,6 +135,8 @@ pub fn run_builtin(name: &str, arch: Option<&str>) -> Outcome {
         ("ops-a5", Some("x86_64")) => crate::qemu::boot::quartz(&root, "OPS-A5"),
         ("ipc-b1", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-B1"),
         ("ipc-b2", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-B2"),
+        ("ipc-b3", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-B3"),
+        ("ipc-b4", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-B4"),
         ("boot-c1", Some("x86_64")) => crate::qemu::boot::quartz(&root, "BOOT-C1"),
         ("lab-c5", Some(a)) => crate::qemu::boot::lab_c5(&root, a),
         ("rig-b2", _) => crate::trust::vm::rig_b2(&root),

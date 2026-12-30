@@ -26,6 +26,7 @@ struct Registration<'a> {
     mask: u64,
     source: Option<LineageHold>,
     armed: bool,
+    last_client_reported: bool,
     revoked: bool,
     remove: bool,
 }
@@ -85,11 +86,11 @@ impl<'a> Signals<'a> {
             self.slab(id.kind()).release(id)
         }
     }
-    pub(super) fn handle(&mut self, cap: Resolved, opening: bool) {
+    pub(super) fn handle(&mut self, owner: usize, cap: Resolved, opening: bool) {
         let id = cap.object;
         if id.kind() == Kind::Endpoint {
             if let Ok(e) = self.endpoints.get_mut(id) {
-                e.handle(cap.rights, opening);
+                e.handle(owner, cap.rights, opening);
                 self.notify = true;
             }
         } else if id.kind() == Kind::Event && cap.rights.require(Rights::SIGNAL).is_ok() {
@@ -205,6 +206,15 @@ impl<'a> Signals<'a> {
                 if bits & r.mask != 0 {
                     1
                 } else if writers == 0 {
+                    // A move opens the destination before closing its source.
+                    // Once no CALL authority survives, it cannot be derived
+                    // again. Rearming must not synthesize another edge.
+                    if key.kind() == Kind::Endpoint {
+                        if r.last_client_reported {
+                            continue;
+                        }
+                        r.last_client_reported = true;
+                    }
                     4
                 } else {
                     continue;
@@ -340,6 +350,7 @@ fn control<'a, H: Platform>(
         mask,
         source: Some(hold),
         armed: true,
+        last_client_reported: false,
         revoked: false,
         remove: false,
     });

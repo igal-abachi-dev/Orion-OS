@@ -16,6 +16,7 @@ pub struct CpuQuota<'a> {
     limit: u64,
     period: u64,
     state: Cell<Usage>,
+    completion: Cell<Usage>,
     parent: Option<&'a CpuQuota<'a>>,
     depth: u8,
 }
@@ -28,6 +29,7 @@ impl CpuQuota<'static> {
             limit,
             period,
             state: Cell::default(),
+            completion: Cell::default(),
             parent: None,
             depth: 0,
         })
@@ -65,6 +67,39 @@ impl CpuQuota<'_> {
         self.lineage().try_fold(u64::MAX - now, |cap, q| {
             Ok(cap.min(q.left(now)?).min(q.period - now % q.period))
         })
+    }
+    // Shared by all workers of this server. This independently refilling
+    // sublimit can never bypass a depleted parent or grant extra CPU.
+    fn completion_limit(&self) -> u64 {
+        (self.limit / 8).clamp(1, 250_000)
+    }
+    pub(crate) fn reserve(&self, now: u64) -> Result<u64, Error> {
+        let last = self.completion.get();
+        let used = if last.through / self.period == now / self.period {
+            last.used
+        } else {
+            0
+        };
+        Ok(self.slice(now)?.min(self.completion_limit() - used))
+    }
+    pub(super) fn complete(&self, start: u64, end: u64) -> Result<bool, Error> {
+        let left = self.reserve(start)?;
+        let late = self.account(start, end)?;
+        let elapsed = end - start;
+        let limit = self.completion_limit();
+        let last = self.completion.get();
+        let used = if start / self.period != end / self.period {
+            end % self.period
+        } else if last.through / self.period == start / self.period {
+            last.used.saturating_add(elapsed)
+        } else {
+            elapsed
+        };
+        self.completion.set(Usage {
+            through: end,
+            used: used.min(limit),
+        });
+        Ok(late || elapsed > left)
     }
     /// An exhausted ancestor can delay the entire subtree. A returned
     /// deadline is a hint. Recheck on wake in case a sibling ran.

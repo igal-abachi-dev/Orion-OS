@@ -2,7 +2,7 @@
 
 The registry in `os-abi/src/lib.rs` fixes syscall numbers 0–31 and rights
 bits 0–11 from the plan. No global flag bits are assigned. Numeric object
-kinds are internal. A mask defines the maximum valid rights for its kind.
+kinds use explicit wire codes for ObjectQuery. A mask defines the maximum valid rights for its kind.
 Holding an integer or constructing a mask confers no authority. Each use
 requires a caller-local live handle. Reply tokens cannot be delegated.
 
@@ -36,7 +36,6 @@ returns Unsupported before any handler runs. No startup grants change.
 | 78 | `VcpuReadState` | Virtualization |
 | 79 | `VcpuWriteState` | Virtualization |
 | 80 | `VcpuInjectInterrupt` | Virtualization |
-| 84 | `ObjectQuery` | Authorized handle metadata |
 | 88–90 | `PagerCreate`, `VmoCreatePaged`, `PagerSupply` | File pager |
 | 91 | `VmoRestrict` | Irreversible restrictions |
 
@@ -106,6 +105,7 @@ or Other(raw) for an unrecognized nonzero u64. Neither implies retry.
 | Operation | Required local authority |
 | --- | --- |
 | CapClose / CapDerive / CapRevoke | Live local handle / DERIVE plus requested subset / REVOKE |
+| ObjectQuery / CapGrant | Published local handle / endpoint CALL and GRANT plus requested subset on each moved handle |
 | VmoCreate / VmoSeal | Bound budget MANAGE / CodeFactory MANAGE and source rights listed below |
 | VmMap / VmProtect / VmUnmap | MAP on both objects, authorized access for map or protect, exact original extent for protect or unmap |
 | ProcCreateEmpty | Manager MANAGE and bound budget MANAGE |
@@ -172,6 +172,69 @@ queued request. WaitSetControl accepts a RECEIVE endpoint with mask 1.
 Readiness observes pending calls without consuming them or losing a
 simultaneous event notification. The original v0 wire records below
 remain distinct.
+
+### IPC-B3 · Cancellation and peer loss
+
+Each queued call owns a unique transaction serial. Until delivery it
+retains its offers and remains cancellable without transferring ownership.
+Delivery commits the grant and binds the serial to the receiving thread as
+its one-shot reply token. The first cancellation marks the row unavailable
+for matching and replies. Draining consumes it once, releases queue charges
+and wakes the surviving caller. Caller death removes the row directly.
+Successful reply consumes the row at commit. A late reply cannot reach a
+new call, even if it uses the same thread, handle and stack page.
+
+Timeout, cancellation or peer loss alone cannot establish whether a
+mutation took effect. For inline mutations the optional `orion_rt::mutation`
+helper sends a fresh nonzero service request ID in word zero and checks the
+echo. It returns the ID on an unconfirmed outcome without retrying. Query
+that ID within the same authenticated service session. Service-side durable
+completion records and protocol-specific retry rules belong to BUS-A1.
+The ID carries no authority and is separate from the kernel reply token.
+
+An armed endpoint registration reports flag 4 once per registration
+generation when no CALL handle survives. Rearming does not repeat this
+edge. A move installs its new handle before closing the old one under
+exclusive access. Revocation of the monitored handle itself takes
+precedence and reports flag 2. Direct receives still return PeerGone
+while there are no clients. Event-source level checks are unchanged.
+
+### IPC-B2 · stardust-ipc grants and object metadata
+
+ObjectQuery (84) takes a caller-local handle followed by five zeros. It
+returns a stable kind, effective rights, readable VMO length in bytes and
+zero. Other extents are zero. Sealing removes WRITE from reported and
+transferable rights. Unpublished fault replies return Stale. No object
+address, budget totals, badge or internal identity is disclosed.
+
+| Code | Kind | Code | Kind | Code | Kind |
+| --- | --- | --- | --- | --- | --- |
+| 1 | VMO | 6 | Wait set | 11 | Device |
+| 2 | Address space | 7 | Process | 12 | DMA |
+| 3 | Endpoint | 8 | Thread | 13 | Debug |
+| 4 | Fault reply | 9 | Budget | 14 | Clock |
+| 5 | Event | 10 | IRQ | 15 | Code factory |
+
+CapGrant (1) is a synchronous endpoint call requiring one or two moves.
+IpcCall, IpcRecv, IpcReply and IpcReplyRecv also support the version 2
+medium page. Bytes 8 and 9 give outgoing count and incoming slot capacity
+respectively, each from 0 to 2. Bytes 10–15 are zero. Payload offset is
+at least 48. Each used descriptor at 16 and 32 is a pair of little-endian
+u64 words giving a distinct local source handle and a nonempty rights
+subset. A pure receive sends none. A pure reply accepts none. The receiver
+consents to a count, never to a sender-selected slot. Return words are
+length, moved count, two new local handles, badge and token. Unused words
+are zero. The version 1 decoder still requires zeros for both counts.
+
+The dispatcher snapshots descriptors once, holds their issuer and object
+while queued and rechecks them under the dispatcher lock. Each move
+requires GRANT, preserves any badge and keeps parent revocation effective.
+Only endpoints, events and VMOs are eligible. VmoCreate and EventCreate
+do not issue GRANT. Those moves need explicit provisioning. Same-process
+moves and moving the rendezvous handle itself are rejected. Reserve
+receiver slots against its budget before copying. If either reservation
+or the copy fails, release provisional slots and keep both sources.
+Once delivered, timeout or peer death cannot restore sender ownership.
 
 ## Register contract
 
@@ -380,7 +443,8 @@ or VM adapter. These producers require their own authority checks.
 
 WaitMany (70) takes set, capacity (1 or 2) and absolute deadline. Each
 register pair contains the key followed by generation in bits 0–31 and
-flags in bits 32–63 (ready 1, cancelled 2). Unused pairs are zero.
+flags in bits 32–63 (ready 1, cancelled 2, peer gone 4). For endpoint
+registrations peer loss is one-shot as defined in IPC-B3. Unused pairs are zero.
 Delivery disarms that registration. Recheck source state before rearm.
 This call never consumes source bits. Continue rotating after the last
 result, leaving excess results armed. A revoked registration reports

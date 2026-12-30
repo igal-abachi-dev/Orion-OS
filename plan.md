@@ -184,14 +184,18 @@ Propose ABI v0 below. Preserve the blueprint’s numbers 0–25 and reserve expl
 | 64 extension | `VmoSeal` | [Explicit code authority](docs/decisions/abi-v0.md#code-authority-extension-user-d9) and permanent object sealing. Ordinary VMOs lack EXECUTE. Slots 32–63 stay reserved. |
 | 82–83 | ProcCreateEmpty, ProcLoad | Versioned, budget-bound process construction and sealed code. |
 | 87 | ThreadYield | [Caller only, charged elapsed time](docs/decisions/abi-v0.md#scheduling-extensions-ipc-a2). |
-| 84–86, 88–91 reserved | ObjectQuery, wait sets, pager and VmoRestrict | [ABI review](docs/decisions/abi-v0.md#pre-scheduler-validation-user-e10) before activation. |
-| 65–81 reserved | [Resource, wait, VMO, debug, IPC and virtual CPU numbers](docs/decisions/abi-v0.md#reservations-after-vmoseal) | Return `Unsupported` until individually specified and enabled. |
+| 70, 81, 84–86 | WaitMany, IpcReplyRecv, ObjectQuery, WaitSetCreate, WaitSetControl | [ABI v0](docs/decisions/abi-v0.md) defines the active operations. |
+| 65–69, 71–80, 88–91 reserved | Resource, VMO, debug, IPC, virtual CPU and pager operations | Return `Unsupported` until individually specified and enabled. |
 
 Start rights bits 0–11 in order with `READ WRITE EXECUTE MAP DERIVE GRANT REVOKE CALL RECEIVE SIGNAL WAIT MANAGE`. Restrict valid masks by object type. Use little-endian fixed-width fields, `repr(C)`, explicit padding, integer tags decoded with checked conversion, maximum sizes, a version/feature handshake and generated layout tests. Never deserialize arbitrary Rust enums, references or `usize`. Specify errors including denied, stale, invalid, busy, quota, timeout, cancelled, peer gone and unsupported.
 
 Define syscall number in RAX or X8, six argument words in RDI/RSI/RDX/R10/R8/R9 or X0–X5, status in RAX or X0 and documented output registers. Use four inline payload words plus endpoint and control. Use a bounded registered IPC page for extra descriptors, deadlines and at most two transferred caps initially. Review the proposed short IPC profile with a register deadline, two additional receive results and combined reply/receive before IPC-B1. Publish clobbers, cancellation points and restart rules. Version each service protocol independently.
 
 ### Memory, IPC and scheduling invariants
+
+Orion's IPC is named `stardust-ipc`. Quartz implements endpoint authority,
+delivery and scheduling. User-mode libraries handle service protocols and
+shared rings.
 
 1. **Memory ownership.** Begin with a checked frame bitmap, eager zeroed pages, guarded stacks and fallible allocation. Follow the [core storage policy](docs/decisions/core-storage.md) for precharged dynamic metadata and allocation-free steady-state scheduling and IPC. Track per-frame mapping rights across all aliases. Reject simultaneous writable and executable access, including through DMA. Validate every user range for overflow, permissions and every page, then copy with fault recovery or pin for a bounded operation. Complete cross-CPU TLB invalidation before reuse. Add lazy zero fill, private CoW faults, read-only file-backed mappings and clean-cache eviction after eager mapping passes stress. Reserve pinned memory for pagers. Start without swap.
 2. **Call and transfer.** Use [synchronous endpoints](https://docs.sel4.systems/Tutorials/ipc.html) for control. Reserve receiver space, recheck authority at delivery and commit handle moves atomically with message delivery. Before commit a failure preserves sender ownership. After commit a timeout cannot silently undo work. Use request IDs and queryable completion for mutations. Cancel waits on death and discard late replies. Add a direct thread switch only after measuring the simple path.
@@ -294,6 +298,12 @@ Write and verify GPT, filesystems, inactive boot assets and system image. Provis
 - Recovery must work with no network and a damaged ESP via separate signed rescue media. Offer read-only checks, verified export, restore, boot repair and rollback with distinct prompts. Test lost credentials, corrupt roots, expired update metadata and recovery on a replacement disk.
 
 ## Desktop and identity
+
+Build the user-mode compositor and its Wayland-inspired ownership protocol
+first. The desktop name remains open between Nebula and Aurora.
+[Desktop UI notes](desktop-ui.md) describe the Spatial Glass & Matte-Surface
+direction, with frosted layers, crisp vector geometry and spring motion.
+Retain solid high-contrast surfaces and reduced motion as accessible options.
 
 ### From boot to an unlocked session
 

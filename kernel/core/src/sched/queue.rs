@@ -53,14 +53,36 @@ impl Turn {
         self.0
     }
 }
+#[derive(Clone, Copy)]
+pub(crate) struct Loan<'a> {
+    pub quota: &'a CpuQuota<'a>,
+    pub band: Band,
+    pub reserve: bool,
+}
 struct Worker<'a> {
     _charge: Charge<'a>,
     quota: &'a CpuQuota<'a>,
+    loan: Option<Loan<'a>>,
     ceiling: Band,
     band: Band,
     weight: u16,
     phase: Phase,
     spent: u64,
+}
+impl Worker<'_> {
+    fn payer(&self) -> &CpuQuota<'_> {
+        self.loan.map_or(self.quota, |l| l.quota)
+    }
+    fn charge(&self, start: u64, end: u64) -> Result<bool> {
+        if self.loan.is_some_and(|l| l.reserve) {
+            self.quota.complete(start, end)
+        } else {
+            self.payer().account(start, end)
+        }
+    }
+    fn priority(&self) -> Band {
+        self.loan.map_or(self.band, |l| self.band.max(l.band))
+    }
 }
 pub struct Scheduler<'a, const N: usize> {
     workers: [Option<Worker<'a>>; N],
@@ -123,6 +145,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         self.workers[id] = Some(Worker {
             _charge: charge,
             quota,
+            loan: None,
             ceiling,
             band: ceiling,
             weight: 100,
@@ -161,6 +184,25 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         self.ticket = next;
         Ok(())
     }
+    #[cfg(feature = "lab")]
+    pub(crate) fn boosted(&self, id: usize) -> Result<bool> {
+        let w = self.get(id)?;
+        Ok(w.priority() > w.band && w.loan.is_some_and(|loan| !loan.reserve))
+    }
+    pub(crate) fn base(&self, id: usize) -> Result<(Band, &'a CpuQuota<'a>)> {
+        let w = self.get(id)?;
+        Ok((w.band, w.quota))
+    }
+    pub(crate) fn funding(&mut self, id: usize, loan: Option<Loan<'a>>) -> Result<()> {
+        self.get_mut(id)?.loan = loan;
+        Ok(())
+    }
+    pub(crate) fn completion_only(&self, id: usize, now: u64) -> Result<bool> {
+        let Some(loan) = self.get(id)?.loan else {
+            return Ok(false);
+        };
+        Ok(loan.reserve || loan.quota.slice(now)? == 0)
+    }
     pub fn pick(&mut self, now: u64) -> Result<Option<Slice>> {
         if self.running.is_some() {
             return Err(Error::Busy);
@@ -175,15 +217,19 @@ impl<'a, const N: usize> Scheduler<'a, N> {
             let Phase::Ready(ticket) = w.phase else {
                 continue;
             };
-            let allowance = w.quota.slice(now)?;
+            let allowance = if w.loan.is_some_and(|l| l.reserve) {
+                w.quota.reserve(now)?
+            } else {
+                w.payer().slice(now)?
+            };
             let ns = allowance.min(QUANTUM_NS);
             if ns == 0 {
                 continue;
             }
             // Even a series of short high-priority yields cannot starve ordinary work.
             let key = (
-                self.burst >= MAX_RT_BURST && w.band == Band::Normal,
-                w.band,
+                self.burst >= MAX_RT_BURST && w.priority() == Band::Normal,
+                w.priority(),
                 core::cmp::Reverse(ticket),
             );
             if order.is_none_or(|k| key > k) {
@@ -198,7 +244,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         if let Some(slice) = best {
             let w = self.get_mut(slice.id)?;
             w.phase = Phase::Running(now);
-            self.burst = if w.band == Band::Normal {
+            self.burst = if w.priority() == Band::Normal {
                 0
             } else {
                 self.burst.saturating_add(1)
@@ -219,7 +265,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
             .flatten()
             .filter(|w| matches!(w.phase, Phase::Ready(_)))
         {
-            let at = w.quota.ready_at(now)?;
+            let at = w.payer().ready_at(now)?;
             wake = Some(wake.map_or(at, |old: u64| old.min(at)));
         }
         Ok(wake)
@@ -228,6 +274,12 @@ impl<'a, const N: usize> Scheduler<'a, N> {
     /// The dispatcher binds deferred work to its original payer even if
     /// that worker is already parked. Never charge an idle interval.
     pub fn service(&mut self, id: usize, start: u64, end: u64) -> Result<()> {
+        self.debit(id, start, end, false)
+    }
+    pub(crate) fn served(&mut self, id: usize, end: u64) -> Result<()> {
+        self.debit(id, self.through, end, true)
+    }
+    fn debit(&mut self, id: usize, start: u64, end: u64, active: bool) -> Result<()> {
         if self.running.is_some() {
             return Err(Error::Busy);
         }
@@ -235,7 +287,11 @@ impl<'a, const N: usize> Scheduler<'a, N> {
             return Err(Error::Invalid);
         }
         let w = self.get_mut(id)?;
-        let late = w.quota.account(start, end)?;
+        let late = if active {
+            w.charge(start, end)?
+        } else {
+            w.quota.account(start, end)?
+        };
         w.spent = w.spent.saturating_add(end - start);
         if late {
             self.late = self.late.saturating_add(1);
@@ -255,7 +311,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         let Phase::Running(start) = w.phase else {
             return Err(Error::Invalid);
         };
-        let late = w.quota.account(start, now)?;
+        let late = w.charge(start, now)?;
         w.spent = w.spent.saturating_add(now - start);
         w.phase = match why {
             Switch::Block => Phase::Blocked,

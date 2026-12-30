@@ -76,6 +76,16 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
         quota: &'a CpuQuota<'a>,
         context: T,
     ) -> Result<ObjectId, Error> {
+        self.admit_at(budget, quota, context, Band::Normal)
+    }
+    /// Trusted admission only. Users cannot select a scheduling band.
+    pub fn admit_at(
+        &mut self,
+        budget: &'a Budget<'a>,
+        quota: &'a CpuQuota<'a>,
+        context: T,
+        band: Band,
+    ) -> Result<ObjectId, Error> {
         let owner = self
             .owners
             .iter()
@@ -91,7 +101,7 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
                 authority: None,
             },
         )?;
-        match self.insert(process, None, context) {
+        match self.insert(process, None, context, band) {
             Ok(id) => {
                 self.owners[owner] = true;
                 Ok(id)
@@ -107,6 +117,7 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
         process: ObjectId,
         layout: Option<ThreadLayout>,
         context: T,
+        band: Band,
     ) -> Result<ObjectId, Error> {
         let caller = self.processes.get(process, Kind::Process)?;
         let reserved = self
@@ -143,10 +154,7 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
                 started: layout.is_none(),
             },
         )?;
-        if let Err(e) = self
-            .ready
-            .admit(slot, caller.budget, caller.quota, Band::Normal)
-        {
+        if let Err(e) = self.ready.admit(slot, caller.budget, caller.quota, band) {
             self.threads.close(thread)?;
             return Err(e);
         }
@@ -191,7 +199,7 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
             }
         }
         self.processes.retain(process)?;
-        let result = self.insert(process, Some(layout), context);
+        let result = self.insert(process, Some(layout), context, Band::Normal);
         if result.is_err() {
             self.processes.close(process)?
         }
@@ -224,6 +232,10 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
             self.processes.get(t.process, Kind::Process)?,
             &mut t.context,
         ))
+    }
+    #[cfg(feature = "lab")]
+    pub(crate) fn boosted(&self, id: ObjectId) -> Result<bool, Error> {
+        self.ready.boosted(self.thread(id)?.slot)
     }
     pub fn pick(&mut self, now: u64) -> Result<Option<Dispatch>, Error> {
         let Some(slice) = self.ready.pick(now)? else {
@@ -258,7 +270,36 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
     }
     pub fn service(&mut self, id: ObjectId, now: u64) -> Result<(), Error> {
         let slot = self.thread(id)?.slot;
-        self.ready.service(slot, self.ready.boundary(), now)
+        self.ready.served(slot, now)
+    }
+    pub(crate) fn base(&self, thread: ObjectId) -> Result<(Band, &'a CpuQuota<'a>), Error> {
+        self.ready.base(self.thread(thread)?.slot)
+    }
+    pub(crate) fn completion_only(&self, thread: ObjectId, now: u64) -> Result<bool, Error> {
+        self.ready.completion_only(self.thread(thread)?.slot, now)
+    }
+    pub(crate) fn clear_funding(&mut self) -> Result<(), Error> {
+        for (i, t) in self.slots.iter().enumerate() {
+            if t.is_some() {
+                self.ready.funding(i, None)?;
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn fund(
+        &mut self,
+        thread: ObjectId,
+        loan: crate::sched::Loan<'a>,
+    ) -> Result<(), Error> {
+        self.ready.funding(self.thread(thread)?.slot, Some(loan))
+    }
+    pub(crate) fn sole(&self, owner: usize) -> Option<ObjectId> {
+        let mut live = self.slots.iter().flatten().copied().filter(|&id| {
+            self.caller(id).is_ok_and(|c| c.owner() == owner)
+                && self.thread(id).is_ok_and(|t| t.started)
+        });
+        let first = live.next()?;
+        live.next().is_none().then_some(first)
     }
     /// The caller must detach mappings and close the CSpace before slot reuse.
     pub fn reap(&mut self, id: ObjectId) -> Result<(), Error> {

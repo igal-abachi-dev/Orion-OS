@@ -48,11 +48,11 @@ pub struct Inventory<'a, H: Platform> {
     pub vm: Memory<'a, H>,
 }
 impl<H: Platform> References for Inventory<'_, H> {
-    fn handle(&mut self, cap: crate::cap::Resolved, opening: bool) {
+    fn handle(&mut self, owner: usize, cap: crate::cap::Resolved, opening: bool) {
         if !opening && matches!(cap.object.kind(), Kind::Endpoint | Kind::Vmo | Kind::Event) {
             self.queue.closed(cap)
         }
-        self.signals.handle(cap, opening)
+        self.signals.handle(owner, cap, opening)
     }
     fn revoke_waits(&mut self, branch: crate::cap::Branch<'_>) {
         self.queue.revoke(branch);

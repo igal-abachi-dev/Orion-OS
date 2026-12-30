@@ -109,7 +109,7 @@ pub(super) enum Profile {
 pub(super) fn start(setup: &mut Setup, pool: &Pool<'static>, archive: &[u8]) -> Checked<()> {
     #[cfg(feature = "lab")]
     let profile = match handoff::fault() {
-        40..=42 => Profile::Rendezvous,
+        40..=46 => Profile::Rendezvous,
         37..=39 => Profile::Events,
         33 => Profile::Workers,
         34 => Profile::Group,
@@ -197,6 +197,8 @@ fn launch_group<'a>(
     let profile = launch.profile;
     let count = match profile {
         #[cfg(feature = "lab")]
+        Profile::Rendezvous if handoff::fault() == 46 => 3,
+        #[cfg(feature = "lab")]
         Profile::Pairs | Profile::Rendezvous => 2,
         #[cfg(feature = "lab")]
         Profile::Group => 3,
@@ -216,6 +218,21 @@ fn launch_group<'a>(
             calls: Calls::default(),
             subject: trace.subject(),
         };
+        #[cfg(feature = "lab")]
+        let id = if profile == Profile::Rendezvous && handoff::fault() == 46 {
+            use quartz_core::sched::Band;
+            let band = if core::ptr::eq(b, &banks[1]) {
+                Band::Input
+            } else if core::ptr::eq(b, &banks[2]) {
+                Band::Display
+            } else {
+                Band::Normal
+            };
+            tasks.admit_at(b, q, context, band)?
+        } else {
+            tasks.admit(b, q, context)?
+        };
+        #[cfg(not(feature = "lab"))]
         let id = tasks.admit(b, q, context)?;
         let caller = tasks.context(id)?.0;
         user.attach(caller.space(), b)?;
@@ -237,20 +254,33 @@ fn launch_group<'a>(
 
     #[cfg(feature = "lab")]
     let pair = if profile == Profile::Rendezvous {
-        let server = tasks.caller(ids[0].ok_or(Error::Invalid)?)?;
-        let root = syscall::ipc::create(&mut caps, server)?;
+        // The survivor owns the endpoint storage, including when the
+        // receiver dies before the caller can close its last reference.
+        let owner = usize::from(matches!(handoff::fault(), 44 | 45));
+        let payer = tasks.caller(ids[owner].ok_or(Error::Invalid)?)?;
+        let root = syscall::ipc::create(&mut caps, payer)?;
         let issuer = caps.derive(
-            0,
-            &banks[0],
+            owner,
+            &banks[owner],
             root,
             Rights::CALL | Rights::DERIVE | Rights::GRANT,
             Some(0xbad6e),
         )?;
-        let client = caps.derive_to(0, 1, &banks[1], issuer, Rights::CALL)?;
-        let receive = caps.derive(0, &banks[0], root, Rights::RECEIVE, None)?;
-        caps.close(0, issuer)?;
-        caps.close(0, root)?;
+        let client = caps.derive_to(owner, 1, &banks[1], issuer, Rights::CALL)?;
+        let receive = caps.derive_to(owner, 0, &banks[0], root, Rights::RECEIVE)?;
+        caps.close(owner, issuer)?;
+        caps.close(owner, root)?;
         [receive.raw(), client.raw()]
+    } else {
+        [0; 2]
+    };
+    #[cfg(feature = "lab")]
+    let reverse = if profile == Profile::Rendezvous && handoff::fault() == 46 {
+        let root = syscall::ipc::create(&mut caps, tasks.caller(ids[0].ok_or(Error::Invalid)?)?)?;
+        let call = caps.derive(0, &banks[0], root, Rights::CALL, None)?;
+        let recv = caps.derive_to(0, 1, &banks[1], root, Rights::RECEIVE)?;
+        caps.close(0, root)?;
+        [call.raw(), recv.raw()]
     } else {
         [0; 2]
     };
@@ -271,12 +301,23 @@ fn launch_group<'a>(
                     &mut context.frame,
                 )?;
             }
+            Profile::Rendezvous if handoff::fault() == 46 => {
+                let (caller, context) = tasks.context(id)?;
+                let owner = caller.owner();
+                context.frame.rdx = 0x7f + owner as u64;
+                if owner < 2 {
+                    boot.count = 2;
+                    boot.handles[0] = pair[owner];
+                    boot.handles[1] = reverse[owner];
+                }
+            }
             Profile::Rendezvous => {
                 let (caller, context) = tasks.context(id)?;
                 boot.count = 1;
                 boot.handles[0] = pair[caller.owner()];
-                if handoff::fault() == 42 {
-                    context.frame.rdx = 0x77 + caller.owner() as u64;
+                if handoff::fault() >= 42 {
+                    context.frame.rdx =
+                        0x77 + 2 * u64::from(handoff::fault() - 42) + caller.owner() as u64;
                 } else if caller.owner() == 0 {
                     let event = syscall::events::request(
                         &mut caps,
@@ -292,7 +333,7 @@ fn launch_group<'a>(
                     boot.count = 2;
                     probe.binding = Some((pair[0].try_into()?, event));
                 }
-                if handoff::fault() != 42 {
+                if handoff::fault() < 42 {
                     context.frame.rdx =
                         0x73 + caller.owner() as u64 + 2 * u64::from(handoff::fault() == 41);
                 }

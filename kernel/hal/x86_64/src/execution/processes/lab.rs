@@ -45,6 +45,12 @@ impl<'a> Checks<'_, 'a> {
         let profile = self.profile;
         let probe = &mut self.probe;
         match n {
+            Notice::Boosted(id) if handoff::fault() == 46 => {
+                if tasks.caller(id)?.owner() != 0 {
+                    return Err(Error::Invalid);
+                }
+                probe.boosted = true;
+            }
             Notice::Drained => {
                 if matches!(handoff::fault(), 34 | 35 | 37..=39) && !probe.reported {
                     let now = timer::now();
@@ -228,6 +234,7 @@ pub(super) struct Probe {
     idled: bool,
     irq: [u64; 2],
     retired: usize,
+    boosted: bool,
     foreign: u64,
     denied: bool,
     progress: [usize; 2],
@@ -306,6 +313,23 @@ impl Probe {
     }
     pub(super) fn check(&self, profile: Profile, trace: &Trace, build: u64) -> Checked<()> {
         match profile {
+            Profile::Rendezvous if handoff::fault() == 46 => {
+                if self.retired != 3 || !self.boosted || self.yields[2] < 8 {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!(
+                    "[QZ:INHERIT] input server display cycle rejected"
+                ));
+            }
+            Profile::Rendezvous if matches!(handoff::fault(), 43..=45) => {
+                if self.retired != 2 {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!(
+                    "[QZ:CANCEL] scenario={} peers=2",
+                    handoff::fault()
+                ));
+            }
             Profile::Rendezvous if handoff::fault() == 42 => {
                 if self.retired != 2 {
                     return Err(Error::Invalid);

@@ -211,6 +211,9 @@ impl Rig<'_> {
     }
 }
 fn run(alias: bool, test: impl FnOnce(&mut Rig<'_>)) {
+    setup(alias, false, test)
+}
+fn setup(alias: bool, inversion: bool, test: impl FnOnce(&mut Rig<'_>)) {
     let pool = Pool::new(
         Bitmap::seed(
             Box::leak(Box::new([0; 8])),
@@ -233,9 +236,19 @@ fn run(alias: bool, test: impl FnOnce(&mut Rig<'_>)) {
     )
     .unwrap();
     let q = CpuQuota::new(50, 100).unwrap();
+    let client = CpuQuota::new(10, 100).unwrap();
+    let middle = CpuQuota::new(20, 100).unwrap();
     {
         let mut tasks = Registry::<State, 8>::default();
-        let ids = std::array::from_fn(|_| tasks.admit(&b, &q, State::default()).unwrap());
+        let ids = std::array::from_fn(|i| {
+            use quartz_core::sched::Band;
+            match (inversion, i) {
+                (true, 1) => tasks.admit_at(&b, &client, State::default(), Band::Input),
+                (true, 2) => tasks.admit_at(&b, &middle, State::default(), Band::Display),
+                _ => tasks.admit(&b, &q, State::default()),
+            }
+            .unwrap()
+        });
         let mut vm = Vm::new(
             &pool,
             Host {
@@ -735,5 +748,576 @@ fn ipc_b2_no_implicit_consent_or_escalation() {
         f.caps.close(0, f.r).unwrap();
         f.drain();
         f.err(0, Error::Cancelled);
+    })
+}
+
+#[test]
+fn ipc_b2_reply_pair_and_rejected_copy_preserve_token() {
+    run(false, |f| {
+        let make =
+            |f: &mut Rig<'_>| ipc::create(&mut f.caps, f.tasks.caller(f.ids[0]).unwrap()).unwrap();
+        let (x, y) = (make(f), make(f));
+        transfers(f, 1, &[], 2);
+        f.call(1, MED);
+        f.host().message(Space(3), b"", 0);
+        f.recv(MED);
+        let token = f.ok(0)[5];
+        transfers(f, 0, &[(x, R::CALL), (y, R::RECEIVE)], 0);
+        f.host().page(Space(3))[6] = 0;
+        f.host().fail_copy.set(true);
+        f.send(0, Op::IpcReply, token, MODE, [ADDR, 0, 0, 0]);
+        f.err(0, Error::Invalid);
+        assert_eq!(f.take(1), None);
+        assert!(f.caps.inspect(0, x).is_ok() && f.caps.inspect(0, y).is_ok());
+        f.send(0, Op::IpcReply, token, MODE, [ADDR, 0, 0, 0]);
+        f.ok(0);
+        let out = f.ok(1);
+        assert_eq!(out[1], 2);
+        for (h, r, src) in [(out[2], R::CALL, x), (out[3], R::RECEIVE, y)] {
+            assert_eq!(f.caps.inspect(1, h.try_into().unwrap()).unwrap().rights, r);
+            assert_eq!(f.caps.inspect(0, src), Err(Error::Stale));
+        }
+        f.send(0, Op::IpcReply, token, 0, [0; 4]);
+        f.err(0, Error::Stale);
+    })
+}
+
+#[test]
+fn ipc_b2_query_visibility_and_seal_during_queue() {
+    use quartz_abi::Kind;
+    use quartz_core::cap::References;
+    run(false, |f| {
+        let b = f.b;
+        let v = f.caps.store_mut().vm.create(b, R::MANAGE, 8192).unwrap();
+        let rights = R::GRANT | R::READ | R::WRITE | R::MANAGE | R::MAP | R::DERIVE;
+        let source = f.caps.grant(1, b, v, rights).unwrap();
+        f.caps.store_mut().release(v);
+        let blind = f.caps.derive(1, b, source, R::MAP, None).unwrap();
+        let factory = f.caps.store_mut().factory.insert(b, ()).unwrap();
+        let code = f.caps.grant(1, b, factory, R::MANAGE).unwrap();
+        f.caps.store_mut().release(factory);
+        let call = |f: &mut Rig<'_>, op: Op, id: CapId, arg: u64| {
+            Calls::default().local(
+                &mut f.caps,
+                f.tasks.caller(f.ids[1]).unwrap(),
+                op as u64,
+                [id.raw(), arg, 0, 0, 0, 0],
+            )
+        };
+        assert_eq!(
+            call(f, Op::ObjectQuery, source, 0).words,
+            [Kind::Vmo.wire(), rights.bits(), 8192, 0]
+        );
+        assert_eq!(
+            call(f, Op::ObjectQuery, blind, 0).words,
+            [Kind::Vmo.wire(), R::MAP.bits(), 0, 0]
+        );
+        transfers(f, 1, &[(source, R::WRITE)], 0);
+        f.call(1, MED);
+        assert_eq!(f.take(1), None);
+        // Simulate a sibling sealing after the sender blocks.
+        assert_eq!(call(f, Op::VmoSeal, code, source.raw()).status, 0);
+        transfers(f, 0, &[], 1);
+        f.recv(MED);
+        f.err(1, Error::Denied);
+        assert_eq!(f.take(0), None);
+        // The receiver is still waiting. A READ move remains valid.
+        let read = f
+            .caps
+            .derive(1, b, source, R::READ | R::GRANT, None)
+            .unwrap();
+        transfers(f, 1, &[(read, R::READ)], 0);
+        f.call(1, MED);
+        let receipt = f.ok(0);
+        assert_eq!(receipt[1], 1);
+        assert_eq!(
+            f.caps
+                .inspect(0, receipt[2].try_into().unwrap())
+                .unwrap()
+                .rights,
+            R::READ
+        );
+        f.host().message(Space(3), b"", 0);
+        f.send(0, Op::IpcReply, receipt[5], MODE, [ADDR, 0, 0, 0]);
+        f.ok(0);
+        f.ok(1);
+        assert_eq!(
+            call(f, Op::ObjectQuery, source, 0).words,
+            [Kind::Vmo.wire(), rights.bits() & !R::WRITE.bits(), 8192, 0]
+        );
+        let obj = f.caps.store_mut().budget.insert(b, b).unwrap();
+        let budget = f.caps.grant(1, b, obj, R::MANAGE).unwrap();
+        f.caps.store_mut().release(obj);
+        assert_eq!(
+            call(f, Op::ObjectQuery, budget, 0).words,
+            [Kind::Budget.wire(), R::MANAGE.bits(), 0, 0]
+        );
+        let bad = call(f, Op::ObjectQuery, budget, 1);
+        assert_eq!((bad.status, bad.words), (Error::Invalid as u64, [0; 4]));
+        let proc = f.caps.store_mut().processes.insert(b, false).unwrap();
+        let obj = f.caps.store_mut().replies.insert(b, proc).unwrap();
+        let hidden = f.caps.grant(0, b, obj, R::CALL).unwrap();
+        f.caps.store_mut().release(obj);
+        let reply = Calls::default().handle(
+            &mut f.caps,
+            b,
+            Op::ObjectQuery as u64,
+            [hidden.raw(), 0, 0, 0, 0, 0],
+            &mut Child::in_registry(()),
+        );
+        assert_eq!((reply.status, reply.words), (Error::Stale as u64, [0; 4]));
+        f.caps.close(0, hidden).unwrap();
+        f.caps.store_mut().release(proc);
+    })
+}
+
+impl Rig<'_> {
+    fn retire(&mut self, i: usize) {
+        self.host().current.set(LAB);
+        Calls::retire(&mut self.caps, self.tasks.caller(self.ids[i]).unwrap()).unwrap()
+    }
+    fn empty(&mut self, set: u64) {
+        assert_eq!(
+            events::request(
+                &mut self.caps,
+                self.tasks.caller(self.ids[0]).unwrap(),
+                self.ids[0],
+                Op::WaitMany as u64,
+                [set, 1, 0, 0, 0, 0],
+                self.now
+            ),
+            Some(Err(Error::Timeout))
+        );
+    }
+    fn watch(&mut self, h: CapId) -> (u64, u64) {
+        let set = self.local(Op::WaitSetCreate, [0; 6])[0];
+        let gen_id = self.local(Op::WaitSetControl, [set, 1, 7, h.raw(), 1, 0])[0];
+        (set, gen_id)
+    }
+    fn gone_once(&mut self, (set, generation): (u64, u64)) {
+        assert_eq!(
+            self.local(Op::WaitMany, [set, 1, 0, 0, 0, 0]),
+            [7, generation | (4 << 32), 0, 0]
+        );
+        self.local(Op::WaitSetControl, [set, 2, 7, 0, 0, generation]);
+        self.empty(set);
+    }
+}
+
+#[test]
+fn ipc_b3_last_writer_dies_after_readiness() {
+    run(false, |f| {
+        let watch = f.watch(f.r);
+        f.caps.close(0, f.root).unwrap();
+        f.call(1, INF);
+        assert_eq!(
+            f.local(Op::WaitMany, [watch.0, 1, 0, 0, 0, 0]),
+            [7, watch.1 | (1 << 32), 0, 0]
+        );
+        f.retire(1);
+        f.local(Op::WaitSetControl, [watch.0, 2, 7, 0, 0, watch.1]);
+        f.empty(watch.0);
+        f.recv(INF);
+        f.retire(2);
+        f.drain();
+        f.err(0, Error::PeerGone);
+        f.gone_once(watch);
+        f.drain();
+        assert!(f.take(0).is_none());
+    })
+}
+
+#[test]
+fn ipc_b3_transfer_preserves_writer_until_final_close_or_revoke() {
+    for revoke in [false, true] {
+        run(false, |f| {
+            let (root, src) = offer(f);
+            let recv = f.caps.derive_to(1, 0, f.b, root, R::RECEIVE).unwrap();
+            let watch = f.watch(recv);
+            if !revoke {
+                f.caps.close(1, root).unwrap()
+            }
+            transfers(f, 1, &[(src, R::CALL)], 0);
+            f.send(1, Op::CapGrant, f.c[0].raw(), MED, [ADDR, 0, 0, 0]);
+            f.empty(watch.0);
+            transfers(f, 0, &[], 1);
+            f.recv(MED);
+            let moved = f.ok(0)[2].try_into().unwrap();
+            f.empty(watch.0);
+            if revoke {
+                f.caps.revoke(1, root, &mut Calls::default()).unwrap();
+                assert_eq!(f.caps.inspect(0, moved), Err(Error::Stale));
+                // The receiving handle is in the revoked subtree too.
+                assert_eq!(
+                    f.local(Op::WaitMany, [watch.0, 1, 0, 0, 0, 0]),
+                    [7, watch.1 | (2 << 32), 0, 0]
+                );
+            } else {
+                f.caps.close(0, moved).unwrap();
+                f.gone_once(watch);
+            }
+        })
+    }
+}
+
+#[test]
+fn ipc_b3_death_before_and_after_grant_delivery() {
+    for owner in [0, 1] {
+        for delivered in [false, true] {
+            run(false, |f| {
+                let (_, source) = offer(f);
+                transfers(f, 1, &[(source, R::CALL)], 0);
+                f.send(1, Op::CapGrant, f.c[0].raw(), MED, [ADDR, 0, 0, 0]);
+                let msg = delivered.then(|| {
+                    transfers(f, 0, &[], 1);
+                    f.recv(MED);
+                    f.ok(0)
+                });
+                f.retire(owner);
+                f.drain();
+                if owner == 0 {
+                    f.err(1, Error::PeerGone);
+                    assert_eq!(f.caps.inspect(1, source).is_ok(), !delivered);
+                } else if let Some(msg) = msg {
+                    let moved = f.caps.inspect(0, msg[2].try_into().unwrap()).unwrap();
+                    assert_eq!(moved.rights, R::CALL);
+                    f.send(0, Op::IpcReply, msg[5], 0, [0; 4]);
+                    f.err(0, Error::Stale);
+                } else {
+                    f.recv(0);
+                    f.err(0, Error::Timeout);
+                }
+                f.drain();
+                assert!(f.take(1).is_none());
+                assert_eq!(f.b.used().queued, 0);
+            })
+        }
+    }
+}
+
+#[test]
+fn ipc_b3_first_terminal_cause_survives_server_exit() {
+    run(false, |f| {
+        f.call(1, INF);
+        f.recv(INF);
+        f.ok(0);
+        f.caps.close(1, f.c[0]).unwrap();
+        f.retire(0);
+        f.drain();
+        f.err(1, Error::Cancelled);
+        f.drain();
+        assert!(f.take(1).is_none());
+    })
+}
+
+#[test]
+fn ipc_b3_deadline_and_reuse_do_not_redirect_a_late_reply() {
+    run(false, |f| {
+        let (_, source) = offer(f);
+        transfers(f, 1, &[(source, R::CALL)], 0);
+        f.send(1, Op::CapGrant, f.c[0].raw(), MODE | 20, [ADDR, 0, 0, 0]);
+        transfers(f, 0, &[], 1);
+        f.recv(MED);
+        let msg = f.ok(0);
+        f.now = 20;
+        f.drain();
+        f.err(1, Error::Timeout);
+        assert_eq!(f.caps.inspect(1, source), Err(Error::Stale));
+        assert!(f.caps.inspect(0, msg[2].try_into().unwrap()).is_ok());
+        f.call(1, INF);
+        f.recv(INF);
+        let retry = f.ok(0)[5];
+        assert_ne!(msg[5], retry);
+        f.send(0, Op::IpcReply, msg[5], 0, [9; 4]);
+        f.err(0, Error::Stale);
+        assert!(f.take(1).is_none());
+        f.send(0, Op::IpcReply, retry, 0, [42; 4]);
+        f.ok(0);
+        f.retire(0);
+        f.drain();
+        assert_eq!(f.ok(1), [42, 42, 42, 42, 0, 0]);
+        assert_eq!(f.b.used().queued, 0);
+    })
+}
+
+#[test]
+fn ipc_b3_surviving_registration_after_client_revoke() {
+    run(false, |f| {
+        let root = ipc::create(&mut f.caps, f.tasks.caller(f.ids[1]).unwrap()).unwrap();
+        let recv = f.caps.derive_to(1, 0, f.b, root, R::RECEIVE).unwrap();
+        let issuer = f
+            .caps
+            .derive(
+                1,
+                f.b,
+                root,
+                R::CALL | R::GRANT | R::DERIVE | R::REVOKE,
+                None,
+            )
+            .unwrap();
+        let src = f
+            .caps
+            .derive(1, f.b, issuer, R::CALL | R::GRANT, None)
+            .unwrap();
+        f.caps.close(1, root).unwrap();
+        let watch = f.watch(recv);
+        transfers(f, 1, &[(src, R::CALL)], 0);
+        f.send(1, Op::CapGrant, f.c[0].raw(), MED, [ADDR, 0, 0, 0]);
+        transfers(f, 0, &[], 1);
+        f.recv(MED);
+        let moved = f.ok(0)[2].try_into().unwrap();
+        f.caps.revoke(1, issuer, &mut Calls::default()).unwrap();
+        assert_eq!(f.caps.inspect(0, moved), Err(Error::Stale));
+        f.empty(watch.0);
+        f.caps.close(1, issuer).unwrap();
+        f.gone_once(watch);
+    })
+}
+
+#[test]
+fn ipc_b3_server_thread_exit_keeps_sibling_receiver() {
+    run(false, |f| {
+        let original = f.ids[0];
+        let worker = f
+            .tasks
+            .suspend_new(
+                original,
+                quartz_abi::task::ThreadLayout::worker(1).unwrap(),
+                State::default(),
+            )
+            .unwrap();
+        f.ids[0] = worker;
+        f.tasks.start(original, worker).unwrap();
+        f.call(1, INF);
+        f.recv(INF);
+        let token = f.ok(0)[5];
+        f.tasks.park(original).unwrap();
+        f.tasks.park(f.ids[2]).unwrap();
+        assert_eq!(f.tasks.pick(1).unwrap().unwrap().thread, worker);
+        f.tasks.finish(2, quartz_core::sched::Switch::Exit).unwrap();
+        assert!(!f.tasks.exiting(worker, &mut f.caps).unwrap());
+        f.tasks.reap(worker).unwrap();
+        f.ids[0] = original;
+        f.tasks.wake(original).unwrap();
+        f.now = 2;
+        f.drain();
+        f.err(1, Error::PeerGone);
+        f.send(0, Op::IpcReply, token, 0, [0; 4]);
+        f.err(0, Error::Stale);
+        f.call(1, INF);
+        f.recv(INF);
+        let id = f.ok(0)[5];
+        f.send(0, Op::IpcReply, id, 0, [3; 4]);
+        f.ok(0);
+        assert_eq!(f.ok(1), [3, 3, 3, 3, 0, 0]);
+    })
+}
+
+impl Rig<'_> {
+    fn choose(&mut self, now: u64) -> usize {
+        self.now = now;
+        self.drain();
+        while !ipc::prepare(&mut self.caps, &mut self.tasks, now).unwrap() {
+            self.drain();
+        }
+        let d = self.tasks.pick(now).unwrap().unwrap();
+        self.ids.iter().position(|id| *id == d.thread).unwrap()
+    }
+    fn stop_slice(&mut self, end: u64) {
+        self.tasks
+            .finish(end, quartz_core::sched::Switch::Expired)
+            .unwrap();
+        self.now = end
+    }
+    fn route(&mut self, from: usize, to: usize) -> (u64, u64) {
+        let root = ipc::create(&mut self.caps, self.tasks.caller(self.ids[to]).unwrap()).unwrap();
+        let c = self
+            .caps
+            .derive_to(to, from, self.b, root, R::CALL)
+            .unwrap();
+        let r = self
+            .caps
+            .derive(to, self.b, root, R::RECEIVE, None)
+            .unwrap();
+        self.caps.close(to, root).unwrap();
+        (c.raw(), r.raw())
+    }
+}
+
+#[test]
+fn ipc_b4_inversion_bound_debit_and_timeout_reset() {
+    setup(false, true, |f| {
+        f.call(1, 8);
+        f.recv(INF);
+        f.ok(0);
+        // Despite active display work the normal server runs next.
+        assert_eq!(f.choose(1), 0);
+        f.stop_slice(7);
+        f.tasks.service(f.ids[0], 8).unwrap();
+        assert_eq!(f.quota.slice(8), Ok(50));
+        assert_eq!(f.choose(8), 1);
+        f.err(1, Error::Timeout);
+        f.stop_slice(11);
+        // The requester spent seven on the service and three itself.
+        assert_eq!(f.choose(11), 2);
+        f.stop_slice(12);
+    })
+}
+
+#[test]
+fn ipc_b4_cycle_before_or_after_delivery() {
+    for deliver in [false, true] {
+        setup(false, true, |f| {
+            let (back, _) = f.route(0, 1);
+            f.call(1, INF);
+            if deliver {
+                f.recv(INF);
+                f.ok(0);
+            }
+            f.send(0, Op::IpcCall, back, INF, [1; 4]);
+            f.err(0, Error::Busy);
+            assert_eq!(f.b.used().queued, 1);
+        })
+    }
+}
+
+#[test]
+fn ipc_b4_transitive_exhaustion_reserve_is_not_lendable() {
+    setup(false, true, |f| {
+        let (next, recv) = f.route(0, 2);
+        f.call(1, INF);
+        f.recv(INF);
+        let caller = f.ok(0)[5];
+        f.send(0, Op::IpcCall, next, INF, [0; 4]);
+        f.send(2, Op::IpcRecv, recv, INF, [0; 4]);
+        let nested = f.ok(2)[5];
+        assert_eq!(f.choose(1), 2);
+        f.stop_slice(11);
+        assert_eq!(f.choose(11), 2);
+        f.stop_slice(12);
+        f.send(2, Op::IpcCall, f.c[1].raw(), INF, [0; 4]);
+        f.err(2, Error::Quota);
+        f.send(2, Op::IpcReplyRecv, nested, INF, [3; 4]);
+        assert_eq!(f.take(2), Some((MODE | Error::Quota as u64, [0; 6])));
+        f.ok(0);
+        assert_eq!(f.choose(12), 0);
+        f.stop_slice(13);
+        f.send(0, Op::IpcReply, caller, 0, [0; 4]);
+        f.ok(1);
+        f.ok(0);
+        assert_eq!(f.quota.slice(13), Ok(49));
+        // Three inherited turns must still trigger the anti-starvation
+        // slot, then display work beats the now unboosted server.
+        assert_eq!(f.choose(13), 0);
+        f.stop_slice(14);
+        assert_eq!(f.choose(14), 2);
+        f.stop_slice(15);
+    })
+}
+
+#[test]
+fn ipc_b4_exhaustion_at_commit_bounded_reserve_and_second_client() {
+    setup(false, true, |f| {
+        assert_eq!(f.choose(1), 1);
+        f.stop_slice(11);
+        f.call(1, INF);
+        f.recv(INF);
+        let old = f.ok(0)[5];
+        assert_eq!(f.choose(11), 0);
+        f.stop_slice(17);
+        f.call(2, INF);
+        assert_eq!(f.choose(17), 0);
+        f.stop_slice(18);
+        f.err(1, Error::Quota);
+        f.send(0, Op::IpcReply, old, 0, [0; 4]);
+        f.err(0, Error::Stale);
+        f.recv(INF);
+        let fresh = f.ok(0)[5];
+        f.send(0, Op::IpcReply, fresh, 0, [0; 4]);
+        f.ok(0);
+        f.ok(2);
+        assert_eq!(f.choose(100), 1);
+        f.stop_slice(110);
+        f.call(1, INF);
+        f.recv(INF);
+        f.ok(0);
+        assert_eq!(f.choose(110), 0);
+        f.stop_slice(111);
+        assert_eq!(f.take(1), None);
+    })
+}
+
+#[test]
+fn ipc_b4_sole_receiver_runs_before_display_while_call_pending() {
+    setup(false, true, |f| {
+        f.call(1, INF);
+        assert_eq!(f.choose(1), 0);
+        f.stop_slice(2);
+        f.recv(INF);
+        let id = f.ok(0)[5];
+        f.send(0, Op::IpcReply, id, 0, [0; 4]);
+        f.ok(0);
+        f.ok(1);
+        assert_eq!(f.quota.slice(2), Ok(50));
+    })
+}
+
+#[test]
+fn ipc_b4_closing_one_of_two_receivers_exposes_pending_cycle() {
+    setup(false, true, |f| {
+        let extra = f.caps.derive_to(0, 2, f.b, f.root, R::RECEIVE).unwrap();
+        let (back, _) = f.route(0, 1);
+        f.call(1, INF);
+        f.send(0, Op::IpcCall, back, INF, [0; 4]);
+        assert_eq!(f.take(0), None);
+        f.caps.close(2, extra).unwrap();
+        assert_eq!(f.choose(1), 0);
+        f.stop_slice(2);
+        f.err(0, Error::Busy);
+        f.recv(INF);
+        let token = f.ok(0)[5];
+        f.send(0, Op::IpcReply, token, 0, [0; 4]);
+        f.ok(0);
+        f.ok(1);
+    })
+}
+
+#[test]
+fn ipc_b4_ordinary_sender_cannot_fund_privileged_priority() {
+    setup(false, true, |f| {
+        assert_eq!(f.choose(1), 1);
+        f.stop_slice(11);
+        let (call, recv) = f.route(0, 1);
+        f.send(0, Op::IpcCall, call, INF, [0; 4]);
+        f.send(1, Op::IpcRecv, recv, INF, [0; 4]);
+        f.ok(1);
+        assert_eq!(f.choose(11), 2);
+        f.stop_slice(12);
+    })
+}
+
+#[test]
+fn ipc_b4_normal_depletion_preserves_completion_time_and_charges_reply() {
+    setup(false, true, |f| {
+        f.call(1, INF);
+        f.recv(INF);
+        let token = f.ok(0)[5];
+        assert!(!f.quota.account(0, 50).unwrap());
+        assert_eq!(f.quota.slice(50), Ok(0));
+        assert_eq!(f.choose(50), 0);
+        f.stop_slice(60);
+        f.send(0, Op::IpcReply, token, 0, [0; 4]);
+        f.ok(0);
+        f.ok(1);
+        f.tasks.service(f.ids[0], 62).unwrap();
+        f.call(1, INF);
+        f.recv(INF);
+        f.ok(0);
+        assert_eq!(f.choose(62), 0);
+        assert_eq!(f.take(1), None);
+        f.stop_slice(66);
+        assert_eq!(f.choose(66), 2);
+        f.err(1, Error::Quota);
+        f.stop_slice(67);
     })
 }

@@ -36,6 +36,8 @@ pub trait Context {
     }
 }
 pub enum Notice {
+    #[cfg(feature = "lab")]
+    Boosted(ObjectId),
     Drained,
     Idle(bool),
     Blocked(ObjectId, u64),
@@ -98,12 +100,19 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
         cpu.observe(Notice::Drained, tasks, caps, managed)?;
         let next = sched::next_interrupt(events::next(caps), ipc::next(caps));
         let now = cpu.now();
+        if !ipc::prepare(caps, tasks, now)? {
+            continue;
+        }
         let Some(dispatch) = tasks.pick(now)? else {
             cpu.observe(Notice::Idle(next.is_some()), tasks, caps, managed)?;
             cpu.idle(sched::next_interrupt(tasks.next_ready(now)?, next));
             continue;
         };
         let id = dispatch.thread;
+        #[cfg(feature = "lab")]
+        if tasks.boosted(id)? {
+            cpu.observe(Notice::Boosted(id), tasks, caps, managed)?;
+        }
         let (caller, context) = tasks.context(id)?;
         let trap = cpu.enter(
             &mut caps.store_mut().vm,
@@ -197,9 +206,19 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
         let Trap::Call(op, args) = trap else {
             return Err(Error::Invalid);
         };
+        let now = cpu.now();
+        if tasks.completion_only(id, now)?
+            && !matches!(
+                Syscall::try_from(op),
+                Ok(Syscall::IpcReply | Syscall::IpcReplyRecv | Syscall::ThreadYield)
+            )
+        {
+            tasks.context(id)?.1.complete(Error::Quota as u64, [0; 6]);
+            tasks.service(id, cpu.now())?;
+            continue;
+        }
         // A deadline can pass between selection and syscall entry. Settle
         // expired calls before sampling endpoint readiness or matching.
-        let now = cpu.now();
         if ipc::next(caps).is_some_and(|d| d <= now) {
             tasks.service(id, now)?;
             ipc::drain_at(caps, tasks, now, || cpu.now())?;

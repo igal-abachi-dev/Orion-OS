@@ -41,7 +41,7 @@ pub trait References {
     fn acquire(&mut self, id: ObjectId) -> Result<(), Error>;
     fn release(&mut self, id: ObjectId);
     /// Track actual handle rights independently from object pins.
-    fn handle(&mut self, _cap: Resolved, _opening: bool) {}
+    fn handle(&mut self, _owner: usize, _cap: Resolved, _opening: bool) {}
     fn revoke_waits(&mut self, _branch: Branch<'_>) {}
     fn retired_wait(&mut self) -> Option<LineageHold> {
         None
@@ -357,7 +357,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         };
         cap.key = Key::new(i, node_index)?;
         self.store.acquire(cap.object)?;
-        self.store.handle(cap, true);
+        self.store.handle(owner, cap, true);
         if i == self.pages.len() {
             self.pages.push(HandlePage {
                 order: i,
@@ -533,7 +533,7 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
         } else {
             slot.generation + 1
         };
-        store.handle(entry.cap, false);
+        store.handle(page.owner, entry.cap, false);
         store.release(entry.cap.object);
         entry.cap.key
     }

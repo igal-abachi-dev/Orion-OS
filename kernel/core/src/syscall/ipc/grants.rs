@@ -94,7 +94,8 @@ impl Message {
         if owner == to.owner() {
             return Err(Error::Denied);
         }
-        validate(caps, owner, &self.offers)?;
+        // The request path just validated the waiting sender. The reply
+        // path validates its synchronous snapshot before token lookup.
         let mut slots = [None; 2];
         let result = (|| {
             for (i, &(id, bits)) in self.offers.iter().flatten().enumerate() {

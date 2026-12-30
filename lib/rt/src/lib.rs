@@ -2,6 +2,7 @@
 #![no_std]
 use core::alloc::Layout;
 use quartz_abi::wire::Bootstrap;
+pub mod mutation;
 
 /// A future error must reach the caller without truncation or an implicit retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

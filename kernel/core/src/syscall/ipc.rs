@@ -14,14 +14,22 @@ use quartz_abi::{
 type Words = [u64; 6];
 type Answer = Checked<Option<Words>>;
 mod grants;
+mod inheritance;
 use grants::{Offers, Pins};
+pub use inheritance::prepare;
 pub(super) struct Endpoint {
     pub(super) writers: u64,
     readers: u64,
+    owners: [u32; 32],
     pub(super) pending: usize,
 }
 impl Endpoint {
-    pub(super) fn handle(&mut self, r: Rights, open: bool) {
+    pub(super) fn handle(&mut self, owner: usize, r: Rights, open: bool) {
+        if r.require(Rights::RECEIVE).is_ok()
+            && let Some(count) = self.owners.get_mut(owner)
+        {
+            if open { *count += 1 } else { *count -= 1 }
+        }
         for (right, count) in [
             (Rights::CALL, &mut self.writers),
             (Rights::RECEIVE, &mut self.readers),
@@ -38,6 +46,7 @@ pub fn create<'a, H: Platform>(caps: &mut Caps<'a, H>, caller: &Caller<'a>) -> C
         b,
         Endpoint {
             readers: 0,
+            owners: [0; 32],
             writers: 0,
             pending: 0,
         },
@@ -138,6 +147,8 @@ impl Message {
 }
 struct Wait<'a> {
     _charge: Charge<'a>,
+    // Stable transaction ID from enqueue through delivery. A completed
+    // request leaves no row and its ID can never identify a later call.
     key: u64,
     ep: ObjectId,
     actor: Lease,
@@ -147,6 +158,7 @@ struct Wait<'a> {
     server: Option<Lease>,
     msg: Message,
     pins: Pins,
+    // First cancellation wins until the dispatcher consumes the row.
     error: Option<Error>,
 }
 impl Wait<'_> {
@@ -183,6 +195,9 @@ impl<'a> Queue<'a> {
     }
     pub(super) fn revoke(&mut self, b: Branch<'_>) {
         for w in self.rows.iter_mut().flatten() {
+            if w.error.is_some() {
+                continue;
+            }
             if w.actor.revoked(b)
                 || w.server.as_ref().is_some_and(|s| s.revoked(b))
                 || w.pins.iter().flatten().any(|h| b.contains(&h.snapshot()))
@@ -252,7 +267,7 @@ pub(super) fn retire<H: Platform>(caps: &mut Caps<'_, H>, owner: usize) {
                 if let Some(old) = row.take() {
                     release(caps, old)
                 }
-            } else if w.server.as_ref().is_some_and(|s| s.owner == owner) {
+            } else if w.error.is_none() && w.server.as_ref().is_some_and(|s| s.owner == owner) {
                 w.error = Some(Error::PeerGone);
                 caps.store_mut().queue.dirty = true;
             }
@@ -416,9 +431,20 @@ fn rendezvous<'a, H: Platform, T: Context, const N: usize>(
     let store = caps.store_mut();
     let mut call = store.queue.rows[i].take().ok_or(Error::Stale)?;
     let recv = store.queue.rows[j].take().ok_or(Error::Stale)?;
-    if !call.msg.fits(recv.msg.page) {
-        store.queue.rows[j] = Some(recv);
-        complete(tasks, call.actor.thread, Err(Error::Invalid), false)?;
+    let valid = if let Err(e) =
+        inheritance::check(caps, tasks, call.actor.thread, Some(recv.actor.thread))
+    {
+        Err(e)
+    } else if !call.msg.fits(recv.msg.page) {
+        Err(Error::Invalid)
+    } else if call.actor.owner == recv.actor.owner && call.msg.offers[0].is_some() {
+        Err(Error::Denied)
+    } else {
+        grants::validate(caps, call.actor.owner, &call.msg.offers)
+    };
+    if let Err(error) = valid {
+        caps.store_mut().queue.rows[j] = Some(recv);
+        complete(tasks, call.actor.thread, Err(error), false)?;
         release(caps, call);
         return Ok(());
     }
@@ -478,6 +504,10 @@ fn post<'a, H: Platform, T: Context, const N: usize>(
     }
     if w.until == 0 && (peer.is_none() || w.call) {
         return Err(Error::Timeout);
+    }
+    if w.call && peer.is_none() {
+        let target = inheritance::receiver(ep, tasks);
+        inheritance::check(caps, tasks, w.actor.thread, target)?;
     }
     if w.call && w.msg.page.is_some() {
         tasks.stash(w.actor.thread, bytes)?;
@@ -553,6 +583,10 @@ impl Request {
             now,
             stack,
         } = self;
+        let completing = tasks.completion_only(thread, now)?;
+        if completing && !matches!(op, Op::IpcReply | Op::IpcReplyRecv) {
+            return Err(Error::Quota);
+        }
         let caller = tasks.caller(thread)?;
         if op == Op::EndpointCreate {
             if [target, raw, a, b, c, d] != [1, 0, 0, 0, 0, 0] {
@@ -635,6 +669,9 @@ impl Request {
             *committed = true;
             if op == Op::IpcReply {
                 return Ok(Some([0; 6]));
+            }
+            if completing {
+                return Err(Error::Quota);
             }
             handle
         } else {
