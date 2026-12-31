@@ -231,7 +231,7 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
                 return Err("scheduler leak");
             }
         }
-        if matches!(handoff::fault(), 40..=46) {
+        if matches!(handoff::fault(), 40..=47) {
             processes::start(setup, pool, bytes)
                 .inspect_err(|e| serial::line(format_args!("[QZ:IPC-ERR] {e:?}")))
                 .map_err(|_| "ipc")?;

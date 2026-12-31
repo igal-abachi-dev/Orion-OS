@@ -173,6 +173,40 @@ Readiness observes pending calls without consuming them or losing a
 simultaneous event notification. The original v0 wire records below
 remain distinct.
 
+### IPC-B4 · Priority and CPU time
+
+The BSP reconstructs wait dependencies under exclusive access before each
+selection. A unique receiver must be the sole started thread of the sole
+receiving process. Shared endpoints become definite at delivery or when
+receiver ownership changes. A cycle returns Busy. A fifth dependency
+returns Quota. If an edge becomes definite after enqueue, the newest
+offending call fails before dispatch. A failed committed call still requires
+the reconciliation rules in IPC-B3.
+
+Only accepted requests propagate funding to another hop. A pending
+request can boost its definite receiver until delivery. It cannot fund an
+unrelated downstream call. The original donor's admitted band and quota
+travel together, even through a higher-priority intermediary. Accepted work
+takes precedence over pending boosts, then band and oldest request decide.
+The normal fairness slot still applies. The next selection reconstructs
+funding from live calls after timeout, reply, death or revocation.
+
+The BSP reserves 1 ms for the first process and 0.5 ms for each other
+process inside their admitted 50/25/25 percent shares. These partitions
+refill separately in the same fixed windows, respect ancestor caps, and
+cannot be donated. On donor exhaustion a server can finish only the selected
+transaction on reserve time. Reply-and-receive reports AfterReply(Quota)
+if the reply committed and a new receive cannot be started. With no reserve
+left, the kernel cancels the selected call once and rejects late replies.
+
+The regular BSP period is 20 ms. The two IPC-B1 timing orders use a 2 s
+measurement window to keep the 34 paired calls inside one admission window
+under TCG. Grant, cancellation and three-party cycle tests use 200 ms. IPC-B4 uses the
+regular 20 ms period for the separate exhaustion and stale-reply test.
+Deterministic host tests force exhaustion at the reply boundary and check
+actual debits. A matching deadline stays fixed across a wake operation.
+Accounting advances through any deferred debit before eligibility checks.
+
 ### IPC-B3 · Cancellation and peer loss
 
 Each queued call owns a unique transaction serial. Until delivery it

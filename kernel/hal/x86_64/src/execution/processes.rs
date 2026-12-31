@@ -109,7 +109,7 @@ pub(super) enum Profile {
 pub(super) fn start(setup: &mut Setup, pool: &Pool<'static>, archive: &[u8]) -> Checked<()> {
     #[cfg(feature = "lab")]
     let profile = match handoff::fault() {
-        40..=46 => Profile::Rendezvous,
+        40..=47 => Profile::Rendezvous,
         37..=39 => Profile::Events,
         33 => Profile::Workers,
         34 => Profile::Group,
@@ -144,7 +144,18 @@ pub(super) fn group(
         orion_elf::Machine::X86_64,
     )?;
     let supervisor = boot_budget(INIT_SLOTS).map_err(|_| Error::Quota)?;
-    let parent = CpuQuota::new(20_000_000, 20_000_000)?;
+    // The benchmark, grant, cancellation and ordering fixtures isolate
+    // scheduling from cold TCG translation cost. Variant 47 exercises
+    // depletion and cancellation with the normal 20 ms period.
+    #[cfg(feature = "lab")]
+    let period = match (profile, handoff::fault()) {
+        (Profile::Rendezvous, 40 | 41) => 2_000_000_000,
+        (Profile::Rendezvous, 42..=46) => 200_000_000,
+        _ => 20_000_000,
+    };
+    #[cfg(not(feature = "lab"))]
+    let period = 20_000_000;
+    let parent = CpuQuota::new(period, period)?;
 
     let launch = Launch {
         image,
@@ -157,9 +168,11 @@ pub(super) fn group(
     let bank = |n| boot_budget(n).map_err(|_| Error::Quota);
     let banks = [bank(slots)?, bank(INIT_SLOTS)?, bank(INIT_SLOTS)?];
     let quotas = [
-        parent.child(10_000_000, 20_000_000)?,
-        parent.child(5_000_000, 20_000_000)?,
-        parent.child(5_000_000, 20_000_000)?,
+        parent
+            .child(period / 2, period)?
+            .with_completion(1_000_000)?,
+        parent.child(period / 4, period)?.with_completion(500_000)?,
+        parent.child(period / 4, period)?.with_completion(500_000)?,
     ];
     let result = {
         let mut user = setup.bind(pool, &supervisor)?;

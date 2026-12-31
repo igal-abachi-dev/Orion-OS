@@ -583,8 +583,28 @@ impl Request {
             now,
             stack,
         } = self;
-        let completing = tasks.completion_only(thread, now)?;
+        let billed_through = tasks.accounting_time(now);
+        let token = tasks.completion_token(thread, billed_through)?;
+        let completing = token.is_some();
+        if completing && token != Some(target) {
+            return Err(Error::Quota);
+        }
         if completing && !matches!(op, Op::IpcReply | Op::IpcReplyRecv) {
+            return Err(Error::Quota);
+        }
+        if completing && tasks.base(thread)?.1.completion_slice(billed_through)? == 0 {
+            // The donor can run out exactly on the reply trap. Reject
+            // before snapshot, grant reservations or the first copy.
+            let queue = &mut caps.store_mut().queue;
+            if let Some(w) = queue
+                .rows
+                .iter_mut()
+                .flatten()
+                .find(|w| w.key == target && w.error.is_none())
+            {
+                w.error = Some(Error::Quota);
+                queue.dirty = true;
+            }
             return Err(Error::Quota);
         }
         let caller = tasks.caller(thread)?;

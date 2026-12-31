@@ -235,9 +235,9 @@ fn setup(alias: bool, inversion: bool, test: impl FnOnce(&mut Rig<'_>)) {
         Cost::default(),
     )
     .unwrap();
-    let q = CpuQuota::new(50, 100).unwrap();
+    let q = CpuQuota::new(56, 100).unwrap().with_completion(6).unwrap();
     let client = CpuQuota::new(10, 100).unwrap();
-    let middle = CpuQuota::new(20, 100).unwrap();
+    let middle = CpuQuota::new(20, 100).unwrap().with_completion(2).unwrap();
     {
         let mut tasks = Registry::<State, 8>::default();
         let ids = std::array::from_fn(|i| {
@@ -1205,7 +1205,9 @@ fn ipc_b4_transitive_exhaustion_reserve_is_not_lendable() {
         f.send(0, Op::IpcReply, caller, 0, [0; 4]);
         f.ok(1);
         f.ok(0);
-        assert_eq!(f.quota.slice(13), Ok(49));
+        // Only the protected six-unit partition funded completion.
+        assert_eq!(f.quota.slice(13), Ok(50));
+        assert_eq!(f.quota.completion_slice(13), Ok(5));
         // Three inherited turns must still trigger the anti-starvation
         // slot, then display work beats the now unboosted server.
         assert_eq!(f.choose(13), 0);
@@ -1236,6 +1238,10 @@ fn ipc_b4_exhaustion_at_commit_bounded_reserve_and_second_client() {
         f.send(0, Op::IpcReply, fresh, 0, [0; 4]);
         f.ok(0);
         f.ok(2);
+        // The second caller now boosts the pending receive. This was
+        // the third priority turn, so verify the fairness slot as well.
+        assert_eq!(f.choose(18), 0);
+        f.stop_slice(19);
         assert_eq!(f.choose(100), 1);
         f.stop_slice(110);
         f.call(1, INF);
@@ -1319,5 +1325,133 @@ fn ipc_b4_normal_depletion_preserves_completion_time_and_charges_reply() {
         assert_eq!(f.choose(66), 2);
         f.err(1, Error::Quota);
         f.stop_slice(67);
+    })
+}
+
+#[test]
+fn ipc_b4_reserve_bound_to_leaf_and_no_replay() {
+    setup(false, true, |f| {
+        f.call(1, INF);
+        f.recv(INF);
+        let first = f.ok(0)[5];
+        f.call(2, INF);
+        f.recv(INF);
+        let second = f.ok(0)[5];
+        assert_eq!(f.choose(1), 0);
+        f.stop_slice(11);
+        f.send(0, Op::IpcReply, second, 0, [0; 4]);
+        f.err(0, Error::Quota);
+        assert!(f.take(2).is_none());
+        f.send(0, Op::IpcReply, first, 0, [0; 4]);
+        f.ok(0);
+        f.ok(1);
+        assert_eq!(f.choose(11), 0);
+        f.stop_slice(12);
+        f.send(0, Op::IpcReply, second, 0, [0; 4]);
+        f.ok(0);
+        f.ok(2);
+    })
+}
+#[test]
+fn ipc_b4_normal_donor_stays_normal_through_input_intermediary() {
+    setup(false, true, |f| {
+        let (a, b) = f.route(0, 1);
+        let (c, d) = f.route(1, 2);
+        f.send(0, Op::IpcCall, a, INF, [0; 4]);
+        f.send(1, Op::IpcRecv, b, INF, [0; 4]);
+        f.ok(1);
+        f.send(1, Op::IpcCall, c, INF, [0; 4]);
+        f.send(2, Op::IpcRecv, d, INF, [0; 4]);
+        f.ok(2);
+        assert_eq!(f.choose(1), 2);
+        f.stop_slice(3);
+        assert_eq!(f.quota.slice(3), Ok(48));
+    })
+}
+
+#[test]
+fn ipc_b4_one_pending_call_becomes_self_cycle() {
+    setup(false, true, |f| {
+        let extra = f.caps.derive_to(0, 2, f.b, f.root, R::RECEIVE).unwrap();
+        f.send(0, Op::IpcCall, f.root.raw(), INF, [0; 4]);
+        assert!(f.take(0).is_none());
+        f.caps.close(2, extra).unwrap();
+        assert!(!ipc::prepare(&mut f.caps, &mut f.tasks, 1).unwrap());
+        f.drain();
+        f.err(0, Error::Busy);
+    })
+}
+#[test]
+fn ipc_b4_only_delivered_edges_may_propagate_to_nested_waits() {
+    for delivered in [false, true] {
+        setup(false, true, |f| {
+            let (h, r) = f.route(0, 2);
+            f.call(1, INF);
+            if delivered {
+                f.recv(INF);
+                f.ok(0);
+            }
+            f.send(0, Op::IpcCall, h, INF, [0; 4]);
+            if !delivered {
+                f.send(2, Op::IpcRecv, r, INF, [0; 4]);
+                f.ok(2);
+            }
+            assert_eq!(f.choose(1), 2);
+            f.stop_slice(4);
+            // Only acceptance of the outer request can route its budget onward.
+            assert_eq!(f.quota.slice(4), Ok(if delivered { 50 } else { 47 }));
+        })
+    }
+}
+#[test]
+fn ipc_b4_empty_reserve_cannot_commit_a_second_reply() {
+    setup(false, true, |f| {
+        f.call(1, INF);
+        f.recv(INF);
+        let first = f.ok(0)[5];
+        assert_eq!(f.choose(1), 0);
+        f.stop_slice(11);
+        assert_eq!(f.choose(11), 0);
+        f.stop_slice(17);
+        // End the first exhausted call and begin a separate one.
+        assert!(!ipc::prepare(&mut f.caps, &mut f.tasks, 17).unwrap());
+        f.drain();
+        f.err(1, Error::Quota);
+        f.call(2, INF);
+        f.recv(INF);
+        let next = f.ok(0)[5];
+        assert_ne!(first, next);
+        assert_eq!(f.choose(17), 0);
+        f.stop_slice(35);
+        f.send(0, Op::IpcReply, next, 0, [1; 4]);
+        f.err(0, Error::Quota);
+        f.drain();
+        f.err(2, Error::Quota);
+    })
+}
+
+#[test]
+fn ipc_b4_deferred_wake_keeps_match_cutoff_and_advances_payer_clock() {
+    run(false, |f| {
+        f.call(1, INF);
+        f.recv(INF);
+        let token = f.ok(0)[5];
+        f.call(2, 10);
+        assert_eq!(f.choose(1), 0);
+        f.stop_slice(10);
+        // Caller 2 expires at the cutoff. Charging its wake advances the
+        // quota shared with caller 1, while this reply still matches at 10.
+        let n = Cell::new(0);
+        ipc::drain(&mut f.caps, &mut f.tasks, || {
+            let i = n.get();
+            n.set(i + 1);
+            if i < 2 { 10 } else { 13 }
+        })
+        .unwrap();
+        f.err(2, Error::Timeout);
+        f.send(0, Op::IpcReply, token, 0, [5; 4]);
+        f.ok(0);
+        assert_eq!(f.ok(1), [5, 5, 5, 5, 0, 0]);
+        assert_eq!(f.quota.slice(13), Ok(38));
     })
 }

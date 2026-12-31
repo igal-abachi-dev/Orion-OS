@@ -46,3 +46,8 @@ after a failed switch. An inability to reinstall the original live root
 means the HAL broke its invariant. Halt before replying or resuming a
 thread in another address space. The fake in kernel/core/tests/ipc.rs
 injects a failure after changing the active root.
+
+IPC-B4 adds 19 inventory entries inside two host-only tests in
+`sched/quota.rs` and `syscall/ipc/inheritance.rs`. They construct fixed
+quota fixtures, check parent debits and exercise the chain limit. No new
+explicit fail-stop site runs in guest code.

@@ -58,6 +58,7 @@ pub(crate) struct Loan<'a> {
     pub quota: &'a CpuQuota<'a>,
     pub band: Band,
     pub reserve: bool,
+    pub transaction: Option<u64>,
 }
 struct Worker<'a> {
     _charge: Charge<'a>,
@@ -74,14 +75,24 @@ impl Worker<'_> {
         self.loan.map_or(self.quota, |l| l.quota)
     }
     fn charge(&self, start: u64, end: u64) -> Result<bool> {
-        if self.loan.is_some_and(|l| l.reserve) {
+        if self.completion_token(start)?.is_some() {
             self.quota.complete(start, end)
         } else {
             self.payer().account(start, end)
         }
     }
+    fn completion_token(&self, now: u64) -> Result<Option<u64>> {
+        let Some(loan) = self.loan else {
+            return Ok(None);
+        };
+        if loan.reserve || loan.quota.slice(now)? == 0 {
+            Ok(loan.transaction)
+        } else {
+            Ok(None)
+        }
+    }
     fn priority(&self) -> Band {
-        self.loan.map_or(self.band, |l| self.band.max(l.band))
+        self.loan.map_or(self.band, |l| l.band)
     }
 }
 pub struct Scheduler<'a, const N: usize> {
@@ -197,11 +208,8 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         self.get_mut(id)?.loan = loan;
         Ok(())
     }
-    pub(crate) fn completion_only(&self, id: usize, now: u64) -> Result<bool> {
-        let Some(loan) = self.get(id)?.loan else {
-            return Ok(false);
-        };
-        Ok(loan.reserve || loan.quota.slice(now)? == 0)
+    pub(crate) fn completion_token(&self, id: usize, now: u64) -> Result<Option<u64>> {
+        self.get(id)?.completion_token(now)
     }
     pub fn pick(&mut self, now: u64) -> Result<Option<Slice>> {
         if self.running.is_some() {
@@ -218,7 +226,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
                 continue;
             };
             let allowance = if w.loan.is_some_and(|l| l.reserve) {
-                w.quota.reserve(now)?
+                w.quota.completion_slice(now)?
             } else {
                 w.payer().slice(now)?
             };

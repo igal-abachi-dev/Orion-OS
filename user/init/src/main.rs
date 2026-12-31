@@ -29,6 +29,9 @@ fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
     }
     #[cfg(feature = "lab")]
     {
+        if matches!(scenario, 0x81 | 0x82) && thread.boot.count == 1 {
+            ipc::exhaust(thread.boot.handles[0], scenario == 0x82)
+        }
         if matches!(scenario, 0x7f..=0x81) {
             ipc::inherit(thread, scenario)
         }

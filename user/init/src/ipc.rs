@@ -104,7 +104,11 @@ pub(super) fn run(t: Thread<'_>, role: u64) -> ! {
                 exit(10)
             }
         } else {
-            msg = result.unwrap_or_else(|_| exit(11))
+            msg = result.unwrap_or_else(|e| match e {
+                orion_rt::CallError::AfterReply(code) => exit(0x100 + code),
+                orion_rt::CallError::Known(e) => exit(0x200 + e as u64),
+                _ => exit(11),
+            })
         }
     }
     let out = Receive
@@ -291,14 +295,60 @@ pub(super) fn inherit(t: Thread<'_>, role: u64) -> ! {
             let msg = Receive
                 .short(h, FOREVER, [0; 4])
                 .unwrap_or_else(|_| exit(55));
-            if msg[..5] != [55, 55, 55, 55, 0xbad6e]
-                || Call.short(back, FOREVER, [0; 4]) != Err(Error::Busy.into())
-                || Reply.short(msg[5], 0, [66; 4]) != Ok([0; 6])
-                || Receive.short(h, FOREVER, [0; 4]) != Err(Error::PeerGone.into())
-            {
+            if msg[..5] != [55, 55, 55, 55, 0xbad6e] {
                 exit(56)
+            }
+            match Call.short(back, FOREVER, [0; 4]) {
+                Err(orion_rt::CallError::Known(Error::Busy)) => {}
+                Err(orion_rt::CallError::Known(e)) => exit(100 + e as u64),
+                _ => exit(57),
+            }
+            match Reply.short(msg[5], 0, [66; 4]) {
+                Ok([0, 0, 0, 0, 0, 0]) => {}
+                Err(orion_rt::CallError::Known(e)) => exit(200 + e as u64),
+                _ => exit(58),
+            }
+            if Receive.short(h, FOREVER, [0; 4]) != Err(Error::PeerGone.into()) {
+                exit(59)
             }
             exit(0x73)
         }
     }
+}
+
+pub(super) fn exhaust(h: u64, client: bool) -> ! {
+    if client {
+        if Call.short(h, FOREVER, [70; 4]) != Err(Error::Quota.into()) {
+            exit(61)
+        }
+        if close(h) != Ok(0) {
+            exit(62)
+        }
+        exit(0x74)
+    }
+    let start = clock_read().unwrap_or_else(|_| exit(63));
+    let m = Receive
+        .short(h, FOREVER, [0; 4])
+        .unwrap_or_else(|_| exit(64));
+    if m[..5] != [70, 70, 70, 70, 0xbad6e] {
+        exit(65)
+    }
+    // Consume the loan and the bounded reserve over multiple real
+    // quanta. A killed transaction cannot be revived at refill.
+    loop {
+        match clock_read() {
+            Ok(now) if now.saturating_sub(start) >= 300_000_000 => break,
+            Ok(_) | Err(orion_rt::CallError::Known(Error::Quota)) => {}
+            _ => exit(66),
+        }
+        if yield_now() != Ok(0) {
+            exit(67)
+        }
+    }
+    if Reply.short(m[5], 0, [0; 4]) != Err(Error::Stale.into())
+        || Receive.short(h, FOREVER, [0; 4]) != Err(Error::PeerGone.into())
+    {
+        exit(68)
+    }
+    exit(0x73)
 }

@@ -50,9 +50,12 @@ SECTIONS {
         __mc_top = .;
         __stack_guard = .;
         . += 4096;
-        . += 256K;
+        /* BSP dispatcher, fixed registry and worst-case admission frames.
+           Keep the unmapped guard immediately below the stack. */
+        . += 512K;
         __stack_top = .;
     } :data
     __image_end = .;
+    ASSERT(__stack_top - __stack_guard == 512K + 4096, "invalid guarded BSP stack")
     /DISCARD/ : { *(.eh_frame* .note* .comment) }
 }

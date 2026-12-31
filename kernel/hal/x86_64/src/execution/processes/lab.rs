@@ -313,6 +313,12 @@ impl Probe {
     }
     pub(super) fn check(&self, profile: Profile, trace: &Trace, build: u64) -> Checked<()> {
         match profile {
+            Profile::Rendezvous if handoff::fault() == 47 => {
+                if self.retired != 2 {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!("[QZ:INHERIT] reserve exhausted stale reply"));
+            }
             Profile::Rendezvous if handoff::fault() == 46 => {
                 if self.retired != 3 || !self.boosted || self.yields[2] < 8 {
                     return Err(Error::Invalid);

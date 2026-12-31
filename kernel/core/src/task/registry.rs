@@ -270,13 +270,25 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
     }
     pub fn service(&mut self, id: ObjectId, now: u64) -> Result<(), Error> {
         let slot = self.thread(id)?.slot;
-        self.ready.served(slot, now)
+        self.ready.served(slot, now)?;
+        self.ready.funding(slot, None)
+    }
+    pub(crate) fn partial_service(&mut self, id: ObjectId, now: u64) -> Result<(), Error> {
+        self.ready.served(self.thread(id)?.slot, now)
     }
     pub(crate) fn base(&self, thread: ObjectId) -> Result<(Band, &'a CpuQuota<'a>), Error> {
         self.ready.base(self.thread(thread)?.slot)
     }
-    pub(crate) fn completion_only(&self, thread: ObjectId, now: u64) -> Result<bool, Error> {
-        self.ready.completion_only(self.thread(thread)?.slot, now)
+    /// Deferred wake debits may be newer than the fixed matching cutoff.
+    pub(crate) fn accounting_time(&self, cutoff: u64) -> u64 {
+        cutoff.max(self.ready.boundary())
+    }
+    pub(crate) fn completion_token(
+        &self,
+        thread: ObjectId,
+        now: u64,
+    ) -> Result<Option<u64>, Error> {
+        self.ready.completion_token(self.thread(thread)?.slot, now)
     }
     pub(crate) fn clear_funding(&mut self) -> Result<(), Error> {
         for (i, t) in self.slots.iter().enumerate() {

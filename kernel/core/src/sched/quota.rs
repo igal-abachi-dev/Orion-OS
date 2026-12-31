@@ -17,6 +17,7 @@ pub struct CpuQuota<'a> {
     period: u64,
     state: Cell<Usage>,
     completion: Cell<Usage>,
+    reserved: u64,
     parent: Option<&'a CpuQuota<'a>>,
     depth: u8,
 }
@@ -30,6 +31,7 @@ impl CpuQuota<'static> {
             period,
             state: Cell::default(),
             completion: Cell::default(),
+            reserved: 0,
             parent: None,
             depth: 0,
         })
@@ -68,38 +70,41 @@ impl CpuQuota<'_> {
             Ok(cap.min(q.left(now)?).min(q.period - now % q.period))
         })
     }
-    // Shared by all workers of this server. This independently refilling
-    // sublimit can never bypass a depleted parent or grant extra CPU.
-    fn completion_limit(&self) -> u64 {
-        (self.limit / 8).clamp(1, 250_000)
+    /// Partition the admitted budget before publishing it. The reserve
+    /// belongs to this server, shares its period and all ancestor limits,
+    /// and cannot be included in an ordinary loan.
+    pub fn with_completion(mut self, ns: u64) -> Result<Self, Error> {
+        if ns == 0
+            || ns >= self.limit
+            || ns > self.period / 8
+            || self.reserved != 0
+            || self.state.get().through != 0
+        {
+            return Err(Error::Invalid);
+        }
+        self.limit -= ns;
+        self.reserved = ns;
+        Ok(self)
     }
-    pub(crate) fn reserve(&self, now: u64) -> Result<u64, Error> {
-        let last = self.completion.get();
-        let used = if last.through / self.period == now / self.period {
-            last.used
-        } else {
-            0
-        };
-        Ok(self.slice(now)?.min(self.completion_limit() - used))
+    fn completion_budget(&self) -> CpuQuota<'_> {
+        CpuQuota {
+            limit: self.reserved,
+            period: self.period,
+            state: self.completion.clone(),
+            parent: self.parent,
+            depth: self.depth,
+            reserved: 0,
+            completion: Cell::default(),
+        }
+    }
+    pub fn completion_slice(&self, now: u64) -> Result<u64, Error> {
+        self.completion_budget().slice(now)
     }
     pub(super) fn complete(&self, start: u64, end: u64) -> Result<bool, Error> {
-        let left = self.reserve(start)?;
-        let late = self.account(start, end)?;
-        let elapsed = end - start;
-        let limit = self.completion_limit();
-        let last = self.completion.get();
-        let used = if start / self.period != end / self.period {
-            end % self.period
-        } else if last.through / self.period == start / self.period {
-            last.used.saturating_add(elapsed)
-        } else {
-            elapsed
-        };
-        self.completion.set(Usage {
-            through: end,
-            used: used.min(limit),
-        });
-        Ok(late || elapsed > left)
+        let budget = self.completion_budget();
+        let late = budget.account(start, end)?;
+        self.completion.set(budget.state.get());
+        Ok(late)
     }
     /// An exhausted ancestor can delay the entire subtree. A returned
     /// deadline is a hint. Recheck on wake in case a sibling ran.
@@ -148,6 +153,25 @@ impl CpuQuota<'_> {
 
 impl CpuQuota<'_> {
     pub(super) fn realtime_cap(&self) -> bool {
-        self.limit <= self.period / 4
+        self.limit + self.reserved <= self.period / 4
     }
+}
+
+#[test]
+fn ipc_b4_reserved_service_obeys_parent_and_refill() {
+    let parent = CpuQuota::new(40, 100).unwrap();
+    let server = parent.child(30, 100).unwrap().with_completion(5).unwrap();
+    assert_eq!(server.slice(0), Ok(25));
+    assert_eq!(server.account(0, 25), Ok(false));
+    assert_eq!(server.completion_slice(25), Ok(5));
+    assert_eq!(server.complete(25, 29), Ok(false));
+    assert_eq!(parent.slice(29), Ok(11));
+    assert_eq!(server.completion_slice(29), Ok(1));
+    assert_eq!(server.slice(29), Ok(0));
+    assert_eq!(server.complete(29, 31), Ok(true));
+    assert_eq!(server.completion_slice(31), Ok(0));
+    assert_eq!(parent.slice(31), Ok(9));
+    assert_eq!(server.completion_slice(100), Ok(5));
+    assert_eq!(parent.account(100, 140), Ok(false));
+    assert_eq!(server.completion_slice(140), Ok(0));
 }

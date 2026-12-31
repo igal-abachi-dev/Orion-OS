@@ -433,7 +433,11 @@ fn check(
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
         }
-        if case == "IPC-B4" {
+        if case == "IPC-B4" && variant == 47 {
+            e.markers
+                .push("[QZ:INHERIT] reserve exhausted stale reply".into());
+        }
+        if case == "IPC-B4" && variant == 46 {
             e.markers
                 .push("[QZ:INHERIT] input server display cycle rejected".into());
         }
@@ -890,7 +894,7 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "IPC-B1" => &[40, 41],
         "IPC-B2" => &[42],
         "IPC-B3" => &[43, 44, 45],
-        "IPC-B4" => &[46],
+        "IPC-B4" => &[46, 47],
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],

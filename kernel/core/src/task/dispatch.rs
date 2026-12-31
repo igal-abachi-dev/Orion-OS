@@ -207,7 +207,15 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
             return Err(Error::Invalid);
         };
         let now = cpu.now();
-        if tasks.completion_only(id, now)?
+        // A deadline can pass between selection and syscall entry. Settle
+        // expired calls before sampling endpoint readiness or matching.
+        if ipc::next(caps).is_some_and(|d| d <= now) {
+            tasks.partial_service(id, now)?;
+            ipc::drain_at(caps, tasks, now, || cpu.now())?;
+        }
+        if tasks
+            .completion_token(id, tasks.accounting_time(now))?
+            .is_some()
             && !matches!(
                 Syscall::try_from(op),
                 Ok(Syscall::IpcReply | Syscall::IpcReplyRecv | Syscall::ThreadYield)
@@ -216,12 +224,6 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
             tasks.context(id)?.1.complete(Error::Quota as u64, [0; 6]);
             tasks.service(id, cpu.now())?;
             continue;
-        }
-        // A deadline can pass between selection and syscall entry. Settle
-        // expired calls before sampling endpoint readiness or matching.
-        if ipc::next(caps).is_some_and(|d| d <= now) {
-            tasks.service(id, now)?;
-            ipc::drain_at(caps, tasks, now, || cpu.now())?;
         }
         if ipc::request(caps, tasks, id, op, args, now, supervised)? {
             tasks.service(id, cpu.now())?;
