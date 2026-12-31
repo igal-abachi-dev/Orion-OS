@@ -1,9 +1,18 @@
-//! One BSP, one live kernel continuation. No scheduler or PCIDs yet.
+//! One BSP, one live kernel continuation. The scheduler switches threads without PCIDs.
 use super::TSS;
 use core::arch::{asm, global_asm, x86_64::__cpuid};
 use core::sync::atomic::{AtomicU8, Ordering};
 use quartz_abi::Error;
 static POLICY: AtomicU8 = AtomicU8::new(0);
+#[cfg(feature = "lab")]
+static TRANSITIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "lab")]
+pub(crate) fn counters() -> (u64, u8) {
+    (
+        TRANSITIONS.load(Ordering::Relaxed),
+        POLICY.load(Ordering::Acquire),
+    )
+}
 static SELECTOR: u16 = 16;
 pub use super::frame::Frame;
 pub const SYSCALL: u64 = 256;
@@ -16,6 +25,8 @@ impl Frame {
         if !self.valid() {
             return Err(Error::Invalid);
         }
+        #[cfg(feature = "lab")]
+        TRANSITIONS.fetch_add(1, Ordering::Relaxed);
         // SAFETY: Checked selectors, low canonical return PC/SP and arithmetic
         // flags only. All 22 words initialized, continuation lives until a trap.
         unsafe {

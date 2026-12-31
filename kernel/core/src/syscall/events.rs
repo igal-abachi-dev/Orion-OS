@@ -7,6 +7,7 @@ use crate::{
     task::Caller,
 };
 use quartz_abi::Syscall as Op;
+mod futex;
 const REG: usize = 64;
 type Words = [u64; 4];
 type Answer = Checked<Words>;
@@ -31,6 +32,7 @@ struct Registration<'a> {
     remove: bool,
 }
 struct Sleep {
+    word: Option<futex::Wait>,
     thread: ObjectId,
     owner: usize,
     source: Option<LineageHold>,
@@ -369,7 +371,8 @@ pub fn request<'a, H: Platform>(
     let op = Op::try_from(op).ok()?;
     let used = match op {
         Op::ClockRead | Op::EventCreate | Op::WaitSetCreate => 0,
-        Op::EventSignal | Op::EventWait | Op::WaitMany => 3,
+        Op::EventSignal | Op::EventWait | Op::WaitMany | Op::FutexWait => 3,
+        Op::FutexWake => 2,
         Op::WaitSetControl => 6,
         _ => return None,
     };
@@ -379,6 +382,9 @@ pub fn request<'a, H: Platform>(
     let owner = caller.owner();
     let [a, x, y, ..] = args;
     Some((|| match op {
+        Op::FutexWait | Op::FutexWake => {
+            futex::request(caps.store_mut(), caller, thread, op, args, now)
+        }
         Op::ClockRead => Ok(Some([now, 0, 0, 0])),
         Op::EventCreate | Op::WaitSetCreate => {
             let (kind, rights) = if op == Op::EventCreate {
@@ -440,6 +446,7 @@ pub fn request<'a, H: Platform>(
                 .ok_or(Error::Quota)?;
             let hold = pin(caps, owner, handle)?;
             caps.store_mut().signals.sleepers[slot] = Some(Sleep {
+                word: None,
                 thread,
                 owner,
                 source: Some(hold),
@@ -464,8 +471,17 @@ pub fn next<H: Platform>(caps: &mut Caps<'_, H>) -> Option<u64> {
         .min()
 }
 fn take<H: Platform>(caps: &mut Caps<'_, H>, i: usize, now: u64) -> Option<(ObjectId, Answer)> {
-    let bank = &mut caps.store_mut().signals;
+    let Inventory {
+        vm, signals: bank, ..
+    } = caps.store_mut();
     let w = bank.sleepers[i].take()?;
+    if let Some(word) = &w.word {
+        if let Some(answer) = word.result(vm, w.deadline, now) {
+            return Some((w.thread, answer));
+        }
+        bank.sleepers[i] = Some(w);
+        return None;
+    }
     let result = match w.source.as_ref() {
         Some(h) if !w.cancelled => match bank.poll(h.snapshot().object, w.mask) {
             Ok(Some(words)) => Ok(words),
@@ -488,6 +504,7 @@ pub fn pop<H: Platform>(caps: &mut Caps<'_, H>, now: u64) -> Option<(ObjectId, A
 /// One pass per dispatch. Start each debit after idle and attribute
 /// actual wake processing to the waiting thread. Unchanged registrations
 /// require no polling until a source changes or the deadline expires.
+/// Word waits instead check mapping liveness before the next user turn.
 pub fn drain<H: Platform, T, const N: usize>(
     caps: &mut Caps<'_, H>,
     tasks: &mut crate::task::Registry<'_, T, N>,
@@ -500,7 +517,11 @@ pub fn drain<H: Platform, T, const N: usize>(
         let Some(w) = &caps.store_mut().signals.sleepers[i] else {
             continue;
         };
-        if !notify && !w.cancelled && (w.deadline == u64::MAX || w.deadline > now) {
+        if w.word.is_none()
+            && !notify
+            && !w.cancelled
+            && (w.deadline == u64::MAX || w.deadline > now)
+        {
             continue;
         }
         let id = w.thread;

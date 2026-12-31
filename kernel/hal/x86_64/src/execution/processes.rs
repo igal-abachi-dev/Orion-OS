@@ -109,7 +109,7 @@ pub(super) enum Profile {
 pub(super) fn start(setup: &mut Setup, pool: &Pool<'static>, archive: &[u8]) -> Checked<()> {
     #[cfg(feature = "lab")]
     let profile = match handoff::fault() {
-        40..=47 => Profile::Rendezvous,
+        40..=52 => Profile::Rendezvous,
         37..=39 => Profile::Events,
         33 => Profile::Workers,
         34 => Profile::Group,
@@ -150,6 +150,7 @@ pub(super) fn group(
     #[cfg(feature = "lab")]
     let period = match (profile, handoff::fault()) {
         (Profile::Rendezvous, 40 | 41) => 2_000_000_000,
+        (Profile::Rendezvous, 48 | 49) => 8_000_000_000,
         (Profile::Rendezvous, 42..=46) => 200_000_000,
         _ => 20_000_000,
     };
@@ -297,6 +298,36 @@ fn launch_group<'a>(
     } else {
         [0; 2]
     };
+    #[cfg(feature = "lab")]
+    let mut doors = [[0u64; 2]; 2];
+    #[cfg(feature = "lab")]
+    if profile == Profile::Rendezvous && matches!(handoff::fault(), 51 | 52) {
+        let id = ids[0].ok_or(Error::Invalid)?;
+        let creator = tasks.caller(id)?;
+        for dir in [0, 1] {
+            let raw = syscall::events::request(
+                &mut caps,
+                creator,
+                id,
+                Syscall::EventCreate as u64,
+                [0; 6],
+                0,
+            )
+            .ok_or(Error::Unsupported)??
+            .ok_or(Error::Invalid)?[0];
+            let root = CapId::try_from(raw)?;
+            let event = caps.inspect(0, root)?.object;
+            for owner in 0..2 {
+                let rights = if dir == owner {
+                    Rights::WAIT
+                } else {
+                    Rights::SIGNAL
+                };
+                doors[owner][dir] = caps.grant(owner, &banks[owner], event, rights)?.raw();
+            }
+            caps.close(0, root)?;
+        }
+    }
     for id in ids.into_iter().flatten() {
         #[cfg(not(feature = "lab"))]
         let boot = Bootstrap::new();
@@ -313,6 +344,21 @@ fn launch_group<'a>(
                     &mut managed,
                     &mut context.frame,
                 )?;
+            }
+            Profile::Rendezvous if matches!(handoff::fault(), 51 | 52) => {
+                let (caller, context) = tasks.context(id)?;
+                let owner = caller.owner();
+                boot.count = 3;
+                boot.handles[0] = pair[owner];
+                boot.handles[1..3].copy_from_slice(&doors[owner]);
+                context.frame.rdx = 0x87 + 2 * u64::from(handoff::fault() - 51) + owner as u64;
+            }
+            Profile::Rendezvous if matches!(handoff::fault(), 48..=50) => {
+                let (caller, context) = tasks.context(id)?;
+                boot.count = 1;
+                boot.handles[0] = pair[caller.owner()];
+                let base = if handoff::fault() == 50 { 0x85 } else { 0x83 };
+                context.frame.rdx = base + caller.owner() as u64;
             }
             Profile::Rendezvous if handoff::fault() == 46 => {
                 let (caller, context) = tasks.context(id)?;
@@ -394,6 +440,38 @@ fn launch_group<'a>(
         }
     }
     #[cfg(feature = "lab")]
+    if profile == Profile::Rendezvous && matches!(handoff::fault(), 50..=52) {
+        let bytes = if handoff::fault() == 50 {
+            PAGE
+        } else {
+            24 * PAGE
+        };
+        let vm = &mut caps.store_mut().vm;
+        let object = vm.create(&banks[0], Rights::MANAGE, bytes)?;
+        for (owner, id) in ids[..2].iter().enumerate() {
+            let space = tasks.caller(id.ok_or(Error::Invalid)?)?.space();
+            vm.platform().switch(space)?;
+            let grant = quartz_core::vm::MapGrant::new(
+                space,
+                Rights::MAP,
+                object,
+                Rights::MAP | Rights::READ | Rights::WRITE,
+            )?;
+            vm.map(
+                grant,
+                quartz_abi::task::MAP_START + owner as u64 * PAGE,
+                0,
+                bytes,
+                if owner == 0 && handoff::fault() == 50 {
+                    Access::Read
+                } else {
+                    Access::ReadWrite
+                },
+            )?;
+        }
+        vm.close(object)?;
+    }
+    #[cfg(feature = "lab")]
     if profile == Profile::Init && handoff::stage() < 5 {
         return Ok(());
     }
@@ -472,6 +550,10 @@ impl<'a, 'p: 'a> Machine<'a, &'a mut User<'p>, Evidence, Context<'a>, BSP_SLOTS>
     fn now(&self) -> u64 {
         timer::now()
     }
+    #[cfg(feature = "lab")]
+    fn direct(&self) -> bool {
+        !matches!(handoff::fault(), 48 | 49) || self.lab.probe.bench.fast()
+    }
     fn idle(&mut self, at: Option<u64>) {
         timer::idle(at)
     }
@@ -522,7 +604,13 @@ impl<'a, 'p: 'a> Machine<'a, &'a mut User<'p>, Evidence, Context<'a>, BSP_SLOTS>
         }
         #[cfg(feature = "lab")]
         if self.lab.profile == Profile::Rendezvous && result.is_ok() && f.vector == ring::SYSCALL {
-            self.lab.probe.trap(space, f)
+            if matches!(handoff::fault(), 48 | 49) {
+                if space == quartz_core::hal::Space(4) && f.rax == Syscall::IpcCall as u64 {
+                    self.lab.probe.bench.record(f.rdx, f.r10)
+                }
+            } else {
+                self.lab.probe.trap(space, f)
+            }
         }
         match result {
             Err(e) => Trap::Rejected(e),

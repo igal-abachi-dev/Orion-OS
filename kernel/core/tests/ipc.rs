@@ -79,6 +79,17 @@ impl UserAccess for Host {
     }
     fn transfer(&mut self, s: Space, a: u64, b: Buffer<'_>) -> Result<(), Error> {
         assert!(self.active(s));
+        if (WORD..WORD + 20480).contains(&a) {
+            let base = a & !4095;
+            let frame = self.leaves[&(s, Page::from_address(base).unwrap())].frame;
+            let off = (a - base) as usize;
+            let Buffer::FromUser(out) = b else {
+                return Err(Error::Invalid);
+            };
+            self.reads.push((s, a, out.len()));
+            out.copy_from_slice(&self.bytes.borrow()[&frame][off..off + out.len()]);
+            return Ok(());
+        }
         let off = (a - ADDR) as usize;
         match b {
             Buffer::FromUser(out) => {
@@ -145,7 +156,8 @@ impl Rig<'_> {
         self.caps.store_mut().vm.platform()
     }
     fn send(&mut self, i: usize, op: Op, h: u64, d: u64, data: [u64; 4]) {
-        self.host().current.set(Space(i as u64 + 3));
+        let active = self.tasks.caller(self.ids[i]).unwrap().space();
+        self.host().current.set(active);
         let [a, b, c, e] = data;
         assert!(
             ipc::request(
@@ -1454,4 +1466,560 @@ fn ipc_b4_deferred_wake_keeps_match_cutoff_and_advances_payer_clock() {
         assert_eq!(f.ok(1), [5, 5, 5, 5, 0, 0]);
         assert_eq!(f.quota.slice(13), Ok(38));
     })
+}
+
+#[test]
+fn ipc_b5_equivalent_selection_and_boundary_fallback() {
+    for fast in [false, true] {
+        for stop in 0..=5 {
+            setup(false, true, |f| {
+                f.tasks.park(f.ids[2]).unwrap();
+                f.recv(INF);
+                f.call(1, 10);
+                let token = f.ok(0)[5];
+                match stop {
+                    1 => f.tasks.wake(f.ids[2]).unwrap(),
+                    2 => {
+                        f.caps.revoke(0, f.root, &mut Calls::default()).unwrap();
+                    }
+                    3 => f.caps.close(1, f.c[0]).unwrap(),
+                    4 => f.now = 10,
+                    5 => {
+                        f.quota.account(0, 50).unwrap();
+                        f.now = 50;
+                    }
+                    _ => {}
+                }
+                f.drain();
+                assert!(ipc::prepare(&mut f.caps, &mut f.tasks, f.now).unwrap());
+                let d = f.tasks.select(f.now, fast).unwrap().unwrap();
+                assert_eq!(d.direct, fast && stop == 0);
+                assert_eq!(d.thread, f.ids[if stop >= 2 { 1 } else { 0 }]);
+                f.stop_slice(f.now + 1);
+                if stop >= 2 {
+                    f.err(
+                        1,
+                        if stop >= 4 {
+                            Error::Timeout
+                        } else {
+                            Error::Cancelled
+                        },
+                    );
+                    f.send(0, Op::IpcReply, token, 0, [1; 4]);
+                    f.err(0, Error::Stale);
+                } else {
+                    f.send(0, Op::IpcReplyRecv, token, INF, [33; 4]);
+                    assert_eq!(f.ok(1), [33, 33, 33, 33, 0, 0]);
+                    assert!(ipc::prepare(&mut f.caps, &mut f.tasks, f.now).unwrap());
+                    let d = f.tasks.select(f.now, fast).unwrap().unwrap();
+                    assert_eq!(d.thread, f.ids[1]);
+                    assert_eq!(d.direct, fast && stop == 0);
+                    f.stop_slice(f.now + 1);
+                }
+            })
+        }
+    }
+}
+#[test]
+fn ipc_b5_higher_priority_and_empty_credit_preempt_hint() {
+    for fast in [false, true] {
+        setup(false, true, |f| {
+            f.recv(INF);
+            f.call(2, INF);
+            assert!(ipc::prepare(&mut f.caps, &mut f.tasks, 1).unwrap());
+            let d = f.tasks.select(1, fast).unwrap().unwrap();
+            assert!(!d.direct);
+            assert_eq!(d.thread, f.ids[1]);
+            f.stop_slice(11);
+        });
+        setup(false, true, |f| {
+            f.tasks.park(f.ids[2]).unwrap();
+            assert_eq!(f.choose(1), 1);
+            f.stop_slice(11);
+            f.recv(INF);
+            f.call(1, INF);
+            assert!(ipc::prepare(&mut f.caps, &mut f.tasks, 11).unwrap());
+            let d = f.tasks.select(11, fast).unwrap().unwrap();
+            assert!(!d.direct);
+            assert_eq!(d.ns, 6);
+            f.stop_slice(12);
+        });
+    }
+}
+
+// The combined prototype runs both real event operations under a single
+// exclusive borrow. No new syscall or public wait contract is implied.
+#[test]
+fn ipc_b5_empty_ring_signal_wait_interleavings() {
+    for combined in [false, true] {
+        for position in 0..=2 {
+            if combined && position == 1 {
+                continue;
+            }
+            run(false, |f| {
+                let request = f.local(Op::EventCreate, [0; 6])[0];
+                let response = f.local(Op::EventCreate, [0; 6])[0];
+                let publish = |f: &mut Rig<'_>| {
+                    f.local(Op::EventSignal, [response, 1, 0, 0, 0, 0]);
+                };
+                if position == 0 {
+                    publish(f);
+                }
+                let transition = |f: &mut Rig<'_>| {
+                    f.local(Op::EventSignal, [request, 1, 0, 0, 0, 0]);
+                    if position == 1 {
+                        publish(f);
+                    }
+                    events::request(
+                        &mut f.caps,
+                        f.tasks.caller(f.ids[0]).unwrap(),
+                        f.ids[0],
+                        Op::EventWait as u64,
+                        [response, 1, 100, 0, 0, 0],
+                        1,
+                    )
+                    .unwrap()
+                    .unwrap()
+                };
+                let result = transition(f);
+                if position == 2 {
+                    assert_eq!(result, None);
+                    publish(f);
+                    assert_eq!(
+                        events::pop(&mut f.caps, 2),
+                        Some((f.ids[0], Ok([1, 0, 0, 0])))
+                    );
+                } else {
+                    assert_eq!(result, Some([1, 0, 0, 0]));
+                }
+                assert!(events::pop(&mut f.caps, 3).is_none());
+                assert_eq!(
+                    f.local(Op::EventWait, [request, 1, 0, 0, 0, 0]),
+                    [1, 0, 0, 0]
+                );
+            })
+        }
+    }
+}
+
+#[test]
+fn ipc_b5_same_cross_interrupted_and_nested_differential() {
+    use std::time::Instant;
+    for mode in ["same", "cross", "interrupted", "nested"] {
+        let mut reference = None;
+        for fast in [false, true, true, false] {
+            run(false, |f| {
+                let mut trace = Vec::new();
+                let mut samples = Vec::new();
+                let mut last = 1;
+                let mut changes = 0;
+                let mut switches = 0;
+                let mut shortcuts = 0;
+                let mut turns = 0;
+                let mut select = |f: &mut Rig<'_>, expected: usize| {
+                    f.drain();
+                    assert!(ipc::prepare(&mut f.caps, &mut f.tasks, f.now).unwrap());
+                    let d = f.tasks.select(f.now, fast).unwrap().unwrap();
+                    assert_eq!(d.thread, f.ids[expected]);
+                    turns += 1;
+                    shortcuts += usize::from(d.direct);
+                    switches += usize::from(expected != last);
+                    changes += usize::from(mode != "same" && expected != last);
+                    last = expected;
+                    f.stop_slice(f.now + 1);
+                    trace.push((expected, d.ns, f.quota.slice(f.now).unwrap()));
+                };
+                let nested = mode == "nested";
+                let same = mode == "same";
+                let (next, recv) = f.route(0, 2);
+                let original = f.ids[1];
+                if !nested {
+                    f.tasks.park(f.ids[2]).unwrap();
+                }
+                if same {
+                    f.tasks.park(original).unwrap();
+                    let worker = f
+                        .tasks
+                        .suspend_new(
+                            f.ids[0],
+                            quartz_abi::task::ThreadLayout::worker(1).unwrap(),
+                            State::default(),
+                        )
+                        .unwrap();
+                    f.tasks.start(f.ids[0], worker).unwrap();
+                    f.ids[1] = worker;
+                }
+                for i in 0..72 {
+                    f.now = (i + 1) * 100;
+                    if nested {
+                        f.send(2, Op::IpcRecv, recv, INF, [0; 4]);
+                    }
+                    f.recv(INF);
+                    let start = Instant::now();
+                    f.send(
+                        1,
+                        Op::IpcCall,
+                        if same { f.root.raw() } else { f.c[0].raw() },
+                        INF,
+                        [i; 4],
+                    );
+                    select(f, 0);
+                    let msg = f.ok(0);
+                    assert_eq!(msg[..4], [i; 4]);
+                    assert_eq!(msg[4], if same { 0 } else { 41 });
+                    if mode == "interrupted" {
+                        select(f, 0);
+                    }
+                    if nested {
+                        f.send(0, Op::IpcCall, next, INF, [i; 4]);
+                        select(f, 2);
+                        let child = f.ok(2)[5];
+                        f.send(2, Op::IpcReply, child, 0, [i; 4]);
+                        f.ok(2);
+                        f.tasks.park(f.ids[2]).unwrap();
+                        select(f, 0);
+                        f.ok(0);
+                        f.tasks.wake(f.ids[2]).unwrap();
+                    }
+                    f.send(0, Op::IpcReply, msg[5], 0, [i + 1; 4]);
+                    f.ok(0);
+                    f.tasks.park(f.ids[0]).unwrap();
+                    if nested {
+                        f.tasks.park(f.ids[2]).unwrap();
+                    }
+                    select(f, 1);
+                    assert_eq!(f.ok(1), [i + 1, i + 1, i + 1, i + 1, 0, 0]);
+                    if i >= 8 {
+                        samples.push(start.elapsed().as_nanos());
+                    }
+                    f.tasks.wake(f.ids[0]).unwrap();
+                    if nested {
+                        f.tasks.wake(f.ids[2]).unwrap();
+                    }
+                }
+                assert_eq!(shortcuts != 0, fast);
+                assert_eq!(&trace, reference.get_or_insert_with(|| trace.clone()));
+                samples.sort_unstable();
+                // Hypothetical advertised IBPB. Candidate retains every
+                // entry and elides exits only within a trusted domain.
+                println!(
+                    "{mode} fast={fast} p50={} p95={} p99={} switches={switches} domains={changes} direct={shortcuts} reference_barriers={} candidate_barriers={}",
+                    samples[31],
+                    samples[60],
+                    samples[63],
+                    turns * 2,
+                    turns + changes
+                );
+                if same {
+                    f.ids[1] = original;
+                }
+            })
+        }
+    }
+}
+
+#[test]
+fn ipc_b5_reply_commit_wins_at_every_handoff_boundary() {
+    for fast in [false, true] {
+        for boundary in 0..4 {
+            setup(false, true, |f| {
+                f.tasks.park(f.ids[1]).unwrap();
+                f.recv(INF);
+                f.call(2, INF);
+                assert_eq!(f.choose(1), 0);
+                let token = f.ok(0)[5];
+                f.stop_slice(2);
+                f.send(0, Op::IpcReplyRecv, token, INF, [4; 4]);
+                match boundary {
+                    0 => f.caps.close(0, f.r).unwrap(),
+                    1 => {
+                        f.caps.revoke(0, f.root, &mut Calls::default()).unwrap();
+                    }
+                    2 => f.tasks.wake(f.ids[1]).unwrap(),
+                    _ => {
+                        f.tasks.deferred(f.ids[2], 2, 19).unwrap();
+                        f.now = 19;
+                    }
+                }
+                f.drain();
+                assert!(ipc::prepare(&mut f.caps, &mut f.tasks, f.now).unwrap());
+                let choice = f.tasks.select(f.now, fast).unwrap();
+                if boundary == 3 {
+                    assert!(choice.is_none());
+                } else {
+                    let d = choice.unwrap();
+                    assert!(!d.direct);
+                    assert_eq!(d.thread, f.ids[if boundary == 2 { 1 } else { 2 }]);
+                    f.stop_slice(f.now + 1);
+                }
+                assert_eq!(f.ok(2), [4, 4, 4, 4, 0, 0]);
+                if boundary < 2 {
+                    assert_eq!(f.take(0), Some((MODE | Error::Cancelled as u64, [0; 6])));
+                }
+                f.drain();
+                assert!(f.take(2).is_none());
+            })
+        }
+    }
+}
+
+#[test]
+fn ipc_b5_empty_ring_transition_cost() {
+    // Host-only prototype, one exclusive borrow per simulated entry.
+    #[inline(never)]
+    fn entry(f: &mut Rig<'_>, signal: Option<u64>, wait: Option<u64>) {
+        if let Some(request) = signal {
+            f.local(Op::EventSignal, [request, 1, 0, 0, 0, 0]);
+        }
+        if let Some(response) = wait {
+            assert_eq!(
+                events::request(
+                    &mut f.caps,
+                    f.tasks.caller(f.ids[0]).unwrap(),
+                    f.ids[0],
+                    Op::EventWait as u64,
+                    [response, 1, 100, 0, 0, 0],
+                    1
+                )
+                .unwrap()
+                .unwrap(),
+                None
+            );
+        }
+    }
+    for combined in [false, true, true, false] {
+        run(false, |f| {
+            let request = f.local(Op::EventCreate, [0; 6])[0];
+            let response = f.local(Op::EventCreate, [0; 6])[0];
+            let mut samples = [0; 64];
+            let peer = f
+                .tasks
+                .suspend_new(
+                    f.ids[0],
+                    quartz_abi::task::ThreadLayout::worker(1).unwrap(),
+                    State::default(),
+                )
+                .unwrap();
+            f.tasks.start(f.ids[0], peer).unwrap();
+            for i in 0..72 {
+                let start = std::time::Instant::now();
+                if combined {
+                    entry(f, Some(request), Some(response));
+                } else {
+                    entry(f, Some(request), None);
+                    entry(f, None, Some(response));
+                }
+                if i >= 8 {
+                    samples[i - 8] = start.elapsed().as_nanos();
+                }
+                let client = std::mem::replace(&mut f.ids[0], peer);
+                assert_eq!(
+                    f.local(Op::EventWait, [request, 1, 0, 0, 0, 0]),
+                    [1, 0, 0, 0]
+                );
+                f.local(Op::EventSignal, [response, 1, 0, 0, 0, 0]);
+                f.ids[0] = client;
+                assert_eq!(
+                    events::pop(&mut f.caps, 2),
+                    Some((f.ids[0], Ok([1, 0, 0, 0])))
+                );
+                assert!(events::pop(&mut f.caps, 3).is_none());
+            }
+            samples.sort_unstable();
+            println!(
+                "empty transition combined={combined} host ns p50={} p95={} p99={}",
+                samples[31], samples[60], samples[63]
+            );
+        });
+    }
+}
+
+const WORD: u64 = quartz_abi::task::MAP_START;
+fn futex(
+    f: &mut Rig<'_>,
+    i: usize,
+    op: Op,
+    args: [u64; 6],
+    now: u64,
+) -> Result<Option<[u64; 4]>, Error> {
+    let id = f.ids[i];
+    let caller = f.tasks.caller(id).unwrap();
+    f.caps.store_mut().vm.platform().current.set(caller.space());
+    events::request(&mut f.caps, caller, id, op as u64, args, now).expect("futex selector")
+}
+fn shared_words(f: &mut Rig<'_>) -> [MapGrant; 3] {
+    let vm = &mut f.caps.store_mut().vm;
+    let obj = vm.create(f.b, R::MANAGE, 8192).unwrap();
+    let grants = std::array::from_fn(|i| {
+        let g = MapGrant::new(
+            Space(3 + i as u64),
+            R::MAP,
+            obj,
+            R::READ | R::WRITE | R::MAP,
+        )
+        .unwrap();
+        vm.map(
+            g,
+            WORD + i as u64 * 8192,
+            if i == 0 { 0 } else { 4096 },
+            if i == 0 { 8192 } else { 4096 },
+            if i == 2 {
+                Access::Read
+            } else {
+                Access::ReadWrite
+            },
+        )
+        .unwrap();
+        g
+    });
+    // Keep the re-map authority alive independently of pinned translations.
+    f.caps
+        .grant(0, f.b, obj, R::READ | R::WRITE | R::MAP)
+        .unwrap();
+    f.caps.store_mut().vm.close(obj).unwrap();
+    grants
+}
+#[test]
+fn ipc_c1_alias_offset_compare_and_exact_wake() {
+    run(false, |f| {
+        shared_words(f);
+        let a = WORD + 4096 + 4;
+        let b = WORD + 8192 + 4;
+        let c = WORD + 16384 + 4;
+        assert_eq!(
+            futex(f, 0, Op::FutexWait, [a, 1, INF, 0, 0, 0], 1),
+            Err(Error::NotReady)
+        );
+        assert_eq!(
+            futex(f, 0, Op::FutexWait, [a, 0, INF, 0, 0, 0], 1),
+            Ok(None)
+        );
+        assert_eq!(
+            futex(f, 2, Op::FutexWait, [c, 0, INF, 0, 0, 0], 1),
+            Ok(None)
+        );
+        assert_eq!(
+            futex(f, 2, Op::FutexWake, [c, 1, 0, 0, 0, 0], 2),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            futex(f, 1, Op::FutexWake, [b - 4, 1, 0, 0, 0, 0], 2),
+            Ok(Some([0; 4]))
+        );
+        for n in [0, 2] {
+            assert_eq!(
+                futex(f, 1, Op::FutexWake, [b, 1, 0, 0, 0, 0], 2),
+                Ok(Some([1, 0, 0, 0]))
+            );
+            assert_eq!(events::pop(&mut f.caps, 2), Some((f.ids[n], Ok([0; 4]))));
+            assert_eq!(events::pop(&mut f.caps, 2), None);
+        }
+        assert_eq!(
+            futex(f, 1, Op::FutexWake, [b, 1, 0, 0, 0, 0], 2),
+            Ok(Some([0; 4]))
+        );
+    });
+}
+#[test]
+fn ipc_c1_unmap_remap_deadline_teardown() {
+    run(false, |f| {
+        let [g, ..] = shared_words(f);
+        let a = WORD + 4096;
+        let b = WORD + 8192;
+        let wait = [a, 0, 8, 0, 0, 0];
+        let wake = [b, 1, 0, 0, 0, 0];
+        assert_eq!(futex(f, 0, Op::FutexWait, wait, 1), Ok(None));
+        f.caps.store_mut().vm.unmap(g, WORD, 8192).unwrap();
+        f.caps
+            .store_mut()
+            .vm
+            .map(g, WORD, 0, 8192, Access::ReadWrite)
+            .unwrap();
+        assert_eq!(futex(f, 1, Op::FutexWake, wake, 2), Ok(Some([0; 4])));
+        assert_eq!(
+            events::pop(&mut f.caps, 2),
+            Some((f.ids[0], Err(Error::Cancelled)))
+        );
+        assert_eq!(futex(f, 0, Op::FutexWait, wait, 2), Ok(None));
+        assert_eq!(events::next(&mut f.caps), Some(8));
+        assert_eq!(futex(f, 1, Op::FutexWake, wake, 8), Ok(Some([0; 4])));
+        assert_eq!(
+            events::pop(&mut f.caps, 8),
+            Some((f.ids[0], Err(Error::Timeout)))
+        );
+        assert_eq!(futex(f, 0, Op::FutexWait, wait, 8), Err(Error::Timeout));
+        assert_eq!(futex(f, 0, Op::FutexWait, [a, 0, 11, 0, 0, 0], 9), Ok(None));
+        events::retire(&mut f.caps, 0);
+        assert_eq!(events::next(&mut f.caps), None);
+        assert_eq!(futex(f, 1, Op::FutexWake, wake, 10), Ok(Some([0; 4])));
+    });
+}
+#[test]
+fn ipc_c1_bad_words_flags_owner() {
+    run(false, |f| {
+        shared_words(f);
+        for op in [Op::FutexWait, Op::FutexWake] {
+            for args in [
+                [WORD + 1, 1, 0, 0, 0, 0],
+                [u64::MAX - 3, 1, 0, 0, 0, 0],
+                [WORD, 1 << 32, 0, 0, 0, 0],
+                [WORD, 1, 0, 1, 0, 0],
+                [WORD, 1, 0, 0, 7, 0],
+                [WORD, 1, 0, 0, 0, 7],
+            ] {
+                assert_eq!(futex(f, 0, op, args, 1), Err(Error::Invalid));
+            }
+        }
+        assert_eq!(
+            futex(f, 0, Op::FutexWake, [WORD, 0, 0, 0, 0, 0], 1),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            futex(f, 2, Op::FutexWake, [WORD + 16384, 0, 0, 0, 0, 0], 1),
+            Err(Error::Invalid)
+        );
+        assert_eq!(events::pop(&mut f.caps, 2), None);
+    });
+}
+
+#[test]
+fn ipc_c1_wake_before_unmap_commits_once_and_isolates_unrelated_objects() {
+    run(false, |f| {
+        let [g, ..] = shared_words(f);
+        let other = WORD + 12288;
+        let vm = &mut f.caps.store_mut().vm;
+        let obj = vm.create(f.b, R::MANAGE, 8192).unwrap();
+        let grant = MapGrant::new(Space(4), R::MAP, obj, R::READ | R::WRITE | R::MAP).unwrap();
+        vm.map(grant, other, 4096, 4096, Access::ReadWrite).unwrap();
+        vm.close(obj).unwrap();
+        let a = WORD + 4096;
+        let b = WORD + 8192;
+        let frame = f.host().leaves[&(Space(3), Page::from_address(a).unwrap())].frame;
+        let value = 0xabcd0001u32;
+        f.host().bytes.borrow_mut().get_mut(&frame).unwrap()[..4]
+            .copy_from_slice(&value.to_le_bytes());
+        assert_eq!(
+            futex(f, 0, Op::FutexWait, [a, 0, 8, 0, 0, 0], 1),
+            Err(Error::NotReady)
+        );
+        assert_eq!(
+            futex(f, 0, Op::FutexWait, [a, value.into(), 8, 0, 0, 0], 1),
+            Ok(None)
+        );
+        assert_eq!(
+            futex(f, 1, Op::FutexWake, [other, 1, 0, 0, 0, 0], 2),
+            Ok(Some([0; 4]))
+        );
+        assert_eq!(
+            futex(f, 1, Op::FutexWake, [b, 1, 0, 0, 0, 0], 2),
+            Ok(Some([1, 0, 0, 0]))
+        );
+        assert_eq!(
+            futex(f, 1, Op::FutexWake, [b, 1, 0, 0, 0, 0], 2),
+            Ok(Some([0; 4]))
+        );
+        f.caps.store_mut().vm.unmap(g, WORD, 8192).unwrap();
+        assert_eq!(events::pop(&mut f.caps, 9), Some((f.ids[0], Ok([0; 4]))));
+        assert_eq!(events::pop(&mut f.caps, 9), None);
+    });
 }

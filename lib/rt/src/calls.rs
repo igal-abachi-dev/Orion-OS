@@ -197,6 +197,19 @@ pub fn load_process(process: u64, manifest: &[u64]) -> Reply {
     )
 }
 
+/// Wait for a possible change to a mapped shared u32. Always recheck it.
+pub fn futex_wait(address: u64, expected: u32, deadline: u64) -> Reply {
+    call(
+        Op::FutexWait as u64,
+        [address, u64::from(expected), deadline, 0, 0, 0],
+    )
+}
+pub fn futex_wake(address: u64, count: u32) -> Reply {
+    call(
+        Op::FutexWake as u64,
+        [address, u64::from(count), 0, 0, 0, 0],
+    )
+}
 pub fn clock_read() -> Reply {
     call(Op::ClockRead as u64, [0; 6])
 }

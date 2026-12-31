@@ -48,6 +48,7 @@ struct Object<'a, 'b, const P: usize> {
     bytes: u64,
 }
 struct Region<'a> {
+    serial: u64,
     space: Space,
     id: ObjectId,
     base: u64,
@@ -82,6 +83,7 @@ pub struct Vm<'a, 'b, H: Translation, const O: usize, const P: usize, const M: u
     pool: &'a Pool<'b>,
     objects: Slab<'a, Object<'a, 'b, P>, O>,
     regions: Indexed<'a, Region<'a>, 6, 3>,
+    last_serial: u64,
     retired: Option<u32>,
     aliases: Aliases<'a, M>,
     hal: H,
@@ -95,6 +97,7 @@ impl<'a, 'b, H: Translation + Frames, const O: usize, const P: usize, const M: u
             hal,
             objects: Slab::new(Kind::Vmo),
             regions: Indexed::new(),
+            last_serial: 0,
             retired: None,
             aliases: Aliases::new(),
         }
@@ -259,10 +262,12 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
             tables: self.hal.table_reservation(obj.budget, base, bytes)?,
             ..Cost::default()
         })?;
+        self.last_serial = self.last_serial.checked_add(1).ok_or(Error::Quota)?;
         let slot = self.regions.insert(
             obj.budget,
             M,
             Region {
+                serial: self.last_serial,
                 authority,
                 space: g.space,
                 id: g.id,
@@ -317,6 +322,30 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         }
         r._storage.publish();
         Ok(())
+    }
+    /// A word wait is a weak subscription to this exact mapping. The live
+    /// region pins its object and both issuers. No token can keep access
+    /// alive after unmap, even if the same VMO is mapped at the same base.
+    pub(crate) fn word(
+        &self,
+        s: Space,
+        addr: u64,
+        wake: bool,
+    ) -> Result<(ObjectId, u64, u64), Error> {
+        if !addr.is_multiple_of(4)
+            || !(quartz_abi::task::MAP_START..quartz_abi::task::MAP_END).contains(&addr)
+        {
+            return Err(Error::Invalid);
+        }
+        let slot = self.regions.floor(0, (s.0, addr)).ok_or(Error::Invalid)?;
+        let r = self.regions.at(slot);
+        if r.space != s || addr - r.base >= r.bytes {
+            return Err(Error::Invalid);
+        }
+        if r.access == Access::ReadExecute || (wake && r.access != Access::ReadWrite) {
+            return Err(Error::Denied);
+        }
+        Ok((r.id, r.offset + (addr - r.base), r.serial))
     }
     // v0 accepts exact mapping extents. Partial ranges must be mapped separately.
     fn region(&self, g: MapGrant, base: u64, bytes: u64) -> Result<u32, Error> {

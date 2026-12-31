@@ -64,6 +64,8 @@ static mut HEAP: Storage = Storage([0; 4096]);
 /// }
 /// ```
 pub struct Thread<'thread> {
+    #[cfg(feature = "lab")]
+    pub ring: Option<&'thread [core::sync::atomic::AtomicU64]>,
     pub boot: Bootstrap,
     archive: &'static [u8],
     ipc: Option<core::ptr::NonNull<[u64; 4]>>,
@@ -142,6 +144,8 @@ impl Thread<'_> {
         };
         Self {
             boot,
+            #[cfg(feature = "lab")]
+            ring: None,
             tls,
             heap,
             archive,
@@ -236,9 +240,33 @@ unsafe extern "Rust" {
 }
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 unsafe extern "C" fn start(boot: u64, tls: u64, scenario: u64) -> ! {
+    // SAFETY: Each initial entry has its own disjoint reserved pages.
+    let thread = unsafe { Thread::initial(boot, tls) };
+    #[cfg(feature = "lab")]
+    let thread = {
+        let mut thread = thread;
+        if matches!(scenario, 0x87..=0x8a)
+            && thread.boot.count == 3
+            && boot == 0x800000
+            && tls == 0x801000
+        {
+            let addr = quartz_abi::task::MAP_START + ((scenario - 0x87) % 2) * 4096;
+            // SAFETY: Only the C2 lab launcher supplies this V0 entry tuple.
+            // Both roots have 24 aligned, zero-initialized shared pages mapped
+            // RW until exit. Neither receives unmap authority. Both images
+            // access those pages exclusively through aligned atomic u64s.
+            thread.ring = Some(unsafe {
+                core::slice::from_raw_parts(
+                    addr as *const core::sync::atomic::AtomicU64,
+                    24 * 4096 / 8,
+                )
+            });
+        }
+        thread
+    };
     // SAFETY: Each _start receives its own disjoint reserved
     // pages. The entry macro defines the sole immutable callback.
-    unsafe { ORION_MAIN(Thread::initial(boot, tls), scenario) }
+    unsafe { ORION_MAIN(thread, scenario) }
 }
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[panic_handler]

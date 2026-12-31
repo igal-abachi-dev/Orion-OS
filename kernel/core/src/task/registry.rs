@@ -35,12 +35,14 @@ struct Thread<T> {
     context: T,
 }
 pub struct Dispatch {
+    pub direct: bool,
     pub thread: ObjectId,
     pub ns: u64,
     pub(super) slice: crate::sched::Slice,
 }
 mod workers;
 pub struct Registry<'a, T, const N: usize> {
+    hint: Option<(ObjectId, Option<u64>)>,
     processes: Slab<'a, Caller<'a>, N>,
     threads: Slab<'a, Thread<T>, N, 2>,
     ready: Scheduler<'a, N>,
@@ -54,6 +56,7 @@ impl<T, const N: usize> Default for Registry<'_, T, N> {
             processes: Slab::new(Kind::Process),
             threads: Slab::new(Kind::Thread),
             ready: Scheduler::new(),
+            hint: None,
             owners: [false; N],
             recovery: None,
             slots: [None; N],
@@ -238,11 +241,24 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
         self.ready.boosted(self.thread(id)?.slot)
     }
     pub fn pick(&mut self, now: u64) -> Result<Option<Dispatch>, Error> {
-        let Some(slice) = self.ready.pick(now)? else {
+        self.select(now, false)
+    }
+    pub(crate) fn suggest(&mut self, id: ObjectId, key: Option<u64>) {
+        self.hint = Some((id, key));
+    }
+    pub fn select(&mut self, now: u64, allow: bool) -> Result<Option<Dispatch>, Error> {
+        let hint = self
+            .hint
+            .take()
+            .filter(|_| allow)
+            .and_then(|(id, key)| self.thread(id).ok().map(|t| (t.slot, key)));
+        let (slice, direct) = self.ready.select(now, hint)?;
+        let Some(slice) = slice else {
             return Ok(None);
         };
         let thread = self.slots[slice.id].ok_or(Error::Stale)?;
         Ok(Some(Dispatch {
+            direct,
             thread,
             ns: slice.ns,
             slice,
@@ -340,6 +356,12 @@ pub struct Snapshot {
 }
 #[cfg(feature = "lab")]
 impl<'a, T, const N: usize> Registry<'a, T, N> {
+    /// Aggregate billed time for the current live threads.
+    pub fn cpu_ns(&self) -> Result<u64, Error> {
+        self.slots.iter().flatten().try_fold(0u64, |n, &id| {
+            Ok(n.saturating_add(self.ready.spent(self.thread(id)?.slot)?))
+        })
+    }
     /// Lab watchdog. Only aggregate scheduling facts, no addresses or handles.
     pub fn watchdog(&self, now: u64) -> [(usize, usize, u64); 2] {
         let mut result = [(0, 0, 0); 2];

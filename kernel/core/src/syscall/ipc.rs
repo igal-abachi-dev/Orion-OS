@@ -469,6 +469,7 @@ fn rendezvous<'a, H: Platform, T: Context, const N: usize>(
                 .unwrap_or(0);
             out[5] = call.key;
             complete(tasks, recv.actor.thread, Ok(out), false)?;
+            tasks.suggest(recv.actor.thread, Some(call.key));
             unqueue(caps, &call);
             call.server = Some(recv.actor);
             caps.store_mut().queue.rows[i] = Some(call);
@@ -686,6 +687,7 @@ impl Request {
             let old = caps.store_mut().queue.rows[i].take().ok_or(Error::Stale)?;
             release(caps, old);
             complete(tasks, slot, Ok(out), false)?;
+            tasks.suggest(slot, None);
             *committed = true;
             if op == Op::IpcReply {
                 return Ok(Some([0; 6]));

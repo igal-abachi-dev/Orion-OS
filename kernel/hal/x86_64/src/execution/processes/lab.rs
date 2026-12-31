@@ -1,4 +1,5 @@
 //! Boot-only assertions and failure injection for the registry adapter.
+mod bench;
 use super::super::qdbg;
 use super::*;
 use quartz_core::{mem::ObjectId, task::Death};
@@ -44,6 +45,17 @@ impl<'a> Checks<'_, 'a> {
     ) -> Checked<()> {
         let profile = self.profile;
         let probe = &mut self.probe;
+        if matches!(handoff::fault(), 48 | 49) {
+            match n {
+                Notice::Selection(id, direct) => {
+                    probe
+                        .bench
+                        .selected(tasks.caller(id)?.owner(), direct, tasks.cpu_ns()?)
+                }
+                Notice::Idle(_) => probe.bench.idle(),
+                _ => {}
+            }
+        }
         match n {
             Notice::Boosted(id) if handoff::fault() == 46 => {
                 if tasks.caller(id)?.owner() != 0 {
@@ -210,6 +222,7 @@ impl<'a> Checks<'_, 'a> {
 }
 #[derive(Default)]
 pub(super) struct Probe {
+    pub(super) bench: bench::Bench,
     first: Option<u64>,
     reported: bool,
     last: Option<(usize, u64, u64)>,
@@ -218,6 +231,7 @@ pub(super) struct Probe {
     pub(super) expired: [u64; 2],
     pub(super) last_child: (u64, u64, u64),
     pub(super) binding: Option<(CapId, u64)>,
+    ring: Option<[u64; 4]>,
     samples: [[u64; 17]; 2],
     start: Option<u64>,
     entries: usize,
@@ -245,6 +259,12 @@ pub(super) struct Probe {
 impl Probe {
     pub(super) fn trap(&mut self, space: quartz_core::hal::Space, f: &ring::Frame) {
         let client = space == quartz_core::hal::Space(4);
+        if matches!(handoff::fault(), 51 | 52) {
+            if client && f.rax == Syscall::IpcCall as u64 && f.rdx == 0xc2 {
+                self.ring = Some([f.r10, f.r8, f.r9, f.rsi]);
+            }
+            return;
+        }
         // The final combined reply can complete before the client runs.
         // Stop counting at its entry, while still timing until client resume.
         if self.rounds == 34 || (self.rounds == 33 && self.entries == 68) {
@@ -313,6 +333,32 @@ impl Probe {
     }
     pub(super) fn check(&self, profile: Profile, trace: &Trace, build: u64) -> Checked<()> {
         match profile {
+            Profile::Rendezvous if matches!(handoff::fault(), 51 | 52) => {
+                let [data, credit, tail, _] = self.ring.ok_or(Error::Invalid)?;
+                let (batch, size) = if handoff::fault() == 51 {
+                    (1, 64)
+                } else {
+                    (64, 1500)
+                };
+                if self.retired != 2 || data == 0 || data > 16 || credit > batch * 16 || tail == 0 {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!(
+                    "[QZ:RING] batch={batch} bytes={size} rounds=16 data={data} credit={credit} p99={tail}"
+                ));
+            }
+            Profile::Rendezvous if handoff::fault() == 50 => {
+                if self.retired != 2 {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!("[QZ:FUTEX] aliases compare timeout wake"));
+            }
+            Profile::Rendezvous if matches!(handoff::fault(), 48 | 49) => {
+                if self.retired != 2 {
+                    return Err(Error::Invalid);
+                }
+                self.bench.report()?;
+            }
             Profile::Rendezvous if handoff::fault() == 47 => {
                 if self.retired != 2 {
                     return Err(Error::Invalid);

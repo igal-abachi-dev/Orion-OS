@@ -96,6 +96,7 @@ impl Worker<'_> {
     }
 }
 pub struct Scheduler<'a, const N: usize> {
+    runnable: usize,
     workers: [Option<Worker<'a>>; N],
     running: Option<usize>,
     ticket: u128,
@@ -112,6 +113,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
     pub const fn new() -> Self {
         Self {
             workers: [const { None }; N],
+            runnable: 0,
             running: None,
             ticket: 0,
             burst: 0,
@@ -163,6 +165,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
             phase: Phase::Ready(ticket),
             spent: 0,
         });
+        self.runnable += 1;
         self.ticket = ticket;
         Ok(())
     }
@@ -212,6 +215,15 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         self.get(id)?.completion_token(now)
     }
     pub fn pick(&mut self, now: u64) -> Result<Option<Slice>> {
+        self.select(now, None).map(|p| p.0)
+    }
+    /// Only the single eligible ready slot can bypass ordering. An IPC
+    /// hint cannot override priority, FIFO, burst limits or exhaustion.
+    pub(crate) fn select(
+        &mut self,
+        now: u64,
+        hint: Option<(usize, Option<u64>)>,
+    ) -> Result<(Option<Slice>, bool)> {
         if self.running.is_some() {
             return Err(Error::Busy);
         }
@@ -220,7 +232,19 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         }
         let mut best = None;
         let mut order = None;
-        for (id, slot) in self.workers.iter().enumerate() {
+        let only = hint.and_then(|(id, key)| {
+            let w = self.get(id).ok()?;
+            (self.runnable == 1
+                && matches!(w.phase, Phase::Ready(_))
+                && match (key, w.loan) {
+                    (None, None) => true,
+                    (Some(k), Some(l)) => !l.reserve && l.transaction == Some(k),
+                    _ => false,
+                })
+            .then_some(id)
+        });
+        for id in only.map_or(0..N, |id| id..id + 1) {
+            let slot = &self.workers[id];
             let Some(w) = slot else { continue };
             let Phase::Ready(ticket) = w.phase else {
                 continue;
@@ -258,9 +282,10 @@ impl<'a, const N: usize> Scheduler<'a, N> {
                 self.burst.saturating_add(1)
             };
             self.running = Some(slice.id);
+            self.runnable -= 1;
         }
         self.through = now;
-        Ok(best)
+        Ok((best, only.is_some() && best.is_some()))
     }
     pub fn next_ready(&self, now: u64) -> Result<Option<u64>> {
         if now < self.through {
@@ -331,6 +356,9 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         }
         self.ticket = ticket;
         self.running = None;
+        if matches!(why, Switch::Expired | Switch::Yield | Switch::Handoff) {
+            self.runnable += 1;
+        }
         self.through = now;
         Ok(())
     }
@@ -340,6 +368,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
             return Err(Error::Busy);
         }
         w.phase = Phase::Blocked;
+        self.runnable -= 1;
         Ok(())
     }
     pub fn wake(&mut self, id: usize) -> Result<()> {
@@ -350,6 +379,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
             Phase::Dying => return Err(Error::Stale),
             _ => return Err(Error::Busy),
         }
+        self.runnable += 1;
         self.ticket = ticket;
         Ok(())
     }
@@ -361,7 +391,11 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         if matches!(w.phase, Phase::Running(_)) {
             return Err(Error::Busy);
         }
+        let ready = matches!(w.phase, Phase::Ready(_));
         w.phase = Phase::Dying;
+        if ready {
+            self.runnable -= 1;
+        }
         Ok(())
     }
     pub(crate) fn reap(&mut self, id: usize) -> Result<()> {

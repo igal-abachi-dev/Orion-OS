@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 bare = []
-lab = ["orion-rt/lab", "dep:orion-elf", "dep:quartz-boot"]
+lab = ["orion-rt/lab", "dep:orion-elf", "dep:quartz-boot", "dep:stardust-ipc"]
 
 [[bin]]
 name = "init"
@@ -25,6 +25,7 @@ test = false
 bench = false
 
 [dependencies]
+stardust-ipc = { path = "../../lib/ipc", optional = true }
 orion-elf = { path = "../../lib/elf", optional = true }
 quartz-boot = { path = "../../boot", optional = true }
 quartz-abi = { path = "../../os-abi" }

@@ -1015,18 +1015,18 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | M2 | 21/21, MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
 | Hardening | D1–D9, E1–E10, F1–F11, OPS-A1 and OPS-A4 | None (32/32) |
 | Additional hardening | 10/10, G6 indexing and capacity, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes, G8 ProcLoad migration, G9 workers and G10 asynchronous supervision | None in this pass. |
-| M3 | 7/15, IPC-A1–A3, OPS-A5, IPC-B1–B3 | IPC-B4 → IPC-B5 → IPC-C1 → IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5 |
+| M3 | 10/15, IPC-A1–A3, OPS-A5, IPC-B1–B5, IPC-C1 | IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5 |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
 **Checkpoint 2026-12-28** G9 and both G10 revisions passed independent reviews, host regressions, QEMU and local CI. One scheduler runs bare init and the 13-child isolation suite. Thread exit preserves siblings. Faults end the whole process. The reviewed G10 baseline admitted four of eight slots per payer. G6 expands this to a maximum of 16 of 32, subject to each budget and a recovery reserve. Supervised starts return immediately. The parent can stop a running child. The child runs preemptibly on a refilling quota. TaskWait still polls for child status. IPC-A3 adds separate event waits. Bare init has no launch grant. The supervised profile still allows one outstanding child.
 
 **Earlier checkpoint** [USER-E8](#user-e8) passed at 097762b. [USER-E10](#user-e10) and [IPC-A1](#ipc-a1) code were captured in 579cf20. Independent reviews passed. The owner authorized M3 and requested a stop before M4. Preserve local edits and check the working tree on resume. Run local locked tests only. No GitHub Actions, real media or hardware.
 
-- **Resume at** [IPC-B4](#ipc-b4). The 2026-12-30 pause is superseded. Corrections and reviews are in the 2026-12-31 working tree on 4f39aca. Validate final guest regressions and CI before B5. Stop before M4.
-- **Latest verification** IPC-B2 passed local CI at out/evidence/CI/20261230T105708Z/job.json. IPC-B3 passed 22 IPC host tests, a runtime test, three guest scenarios and five regression boots. No full CI pass for the B4 working tree.
+- **Resume at** [IPC-C2](#ipc-c2). IPC-C1 passed independent review. Preserve working changes, follow AGENTS.md and stop before M4.
+- **Latest verification · 2026-12-31** IPC-C1 approved. 46 core IPC tests and QEMU aliases, deadline and cancellation regressions passed. M2 21/21, hardening 42/42, M3 10/15. No M4 work.
 - **Security review** Use synthetic denial tests only. The supplied threat examples motivate USER-G1, IPC-C6 and NET-C3. Ordinary handles cannot turn data into code. Interpreters can still process hostile data and authorized network grants can still be misused. M3 does not establish complete malware prevention. Verify release provenance, confined services, secret separation and egress later. See [ABI and security ownership](#abi-security-followup).
 - **G2 integration** Mappings retain their original issuers. For IPC-A3, B2 and C3, acquire a lineage hold for each pending transfer or wait and separately retain the object. Release the hold on its issuing directory on completion and teardown. On revoke, return every cancelled operation’s holds through Invalidate::cancelled_holds, including off-branch grants. G7 automatically retires matching holds. The G2 and G7 tests model these lifetimes. IPC-B1–B3 exercise real queues and delivery. IPC-C3 still covers end-to-end revocation.
-- **Remaining M3** IPC-B4 → IPC-B5 → IPC-C1 → IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5. M4 remains outside this pass.
+- **Remaining M3** IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5. M4 remains outside this pass.
 - **Limits** G6 replaces the static 4 MiB arena with a permanent boot reservation in 2 MiB chunks, capped at 64 MiB. Fragmentation can still cause a charged request to fail. QEMU TCG results establish behavior only. The required independent review is described in AGENTS.md; the guest Clippy checks now run inside `cargo xtask ci`. RIG-B2/B3 remain separate blocked fixtures.
 - **Known limits** D5 tested synthetic 32 GiB and Q35 2 GiB layouts. E1 draws lower-level tables from the frame pool, with two reserved bootstrap roots. D4 recovers precise copy faults on the BSP. IPC-A1 saves x87, SSE, AVX and TLS or traps without XSAVE. Real SMP, CET, AVX-512, AMX and physical CPU qualification remain open.
 - **Later backlog** [Crypto services](docs/decisions/crypto-services.md) are design only. KEY-A3, KEY-B1, KEY-C4, NET-C1 and APP-A5 cover M7–M10. No new crypto dependencies.
@@ -1790,7 +1790,7 @@ A server can answer one client without borrowing unrelated authority. **Work are
 <a id="ipc-b5"></a>
 #### IPC-B5 · Measure and validate direct server handoff
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B4](#ipc-b4)
+**Priority** P0 · **Status** Done · **Depends on** [IPC-B4](#ipc-b4)
 
 - **Description** Measure and validate direct server handoff. Compare separate event signal and wait with an atomic combined prototype at the empty-ring transition. Check no lost wakes. Evaluate eager XSAVEOPT or XSAVEC only with CPU qualification and isolation proofs. Never expose lazy vector state. Keep entry barriers and conservative exit fallback until vendor review.
 - **How to implement** Compare the reference scheduler with a direct switch after IPC-B4. Check rights, priority, affinity, cancellation, donation, quotas and revocation. Fall back on ambiguity. Compare current barriers with a candidate that issues IBPB at changes of mutually untrusted protection domains. Preserve kernel-entry protection independently. Require vendor-specific review of eIBRS, BHI, return prediction, SMT and microcode before reducing IBPB. Retain conservative fallback on unknown features. Benchmark same-domain, cross-domain, interrupted and nested calls with identical rights checks.
@@ -1798,6 +1798,10 @@ A server can answer one client without borrowing unrelated authority. **Work are
 - **VM readiness** Record trust-domain boundaries and the cost of predictor barriers with the XSAVE policy. Document how future host and guest transitions will be covered. Never infer coverage from TCG latency.
 - **Driver gate** Publish the baseline and regression thresholds before M4. Measure the complete user-visible round trip separately from B1's trap-to-redispatch interval. Include idle wakeups, CPU time per request and a saturated batch. Keep whole-core polling disabled by default. Investigate regressions before increasing driver load.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-B5`
+- **Owner** Codex
+- **Started** 2026-12-31
+- **Evidence** 4d9f27b+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case IPC-B5` · 2026-12-31 PASS Q35 TCG both orders `out/runs/IPC-B5/20261231T095343Z-73012-3760e79e` and `20261231T095401Z-73012-16a610a1` confirmed 256 switches, 385 pairs and 256/0 direct selections. Repeated 095624Z and 095642Z plus the same command for IPC-B1–B4, IPC-A3 and USER-G10 passed all 14 scenarios. `cargo test --locked --target-dir target/host-tests -p quartz-core --test ipc ipc_b5 -- --nocapture --test-threads=1` 6 passed (`out/evidence/review/IPC-B5-host.txt`), `cargo test --locked --target-dir target/host-tests -p xtask --lib ipc_b5 --quiet` 1 passed. `cargo xtask ci` passed `out/evidence/CI/20261231T095911Z/job.json`. Independent review and guardian approved after fixing initial switch count, reply-side fallback and domain accounting. [Baseline](docs/decisions/ipc-handoff.md) includes thresholds and host signal/wait prototype. Mask zero, physical cycle target unverified, no barrier or vector policy changes. · `out/evidence/review/IPC-B5.txt`
+- **Blocker** None.
 
 <a id="ipc-c"></a>
 ### IPC-C · Story · Share a buffer and withdraw it
@@ -1807,23 +1811,29 @@ A client can revoke a running server’s data access and reconnect after a crash
 <a id="ipc-c1"></a>
 #### IPC-C1 · Park and wake on shared words
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B3](#ipc-b3)
+**Priority** P0 · **Status** Done · **Depends on** [IPC-B3](#ipc-b3)
 
 - **Description** Implement FutexWait and FutexWake across different virtual addresses. Reserve a zero-required owner field for future validated lock-owner donation. Reject unknown flags and nonzero owners until negotiated.
 - **How to implement** Key queues by VMO generation and aligned offset. Compare and register atomically. Cancel on unmap or death and let callers retry spurious wakes.
 - **Acceptance criteria** Different aliases wake the same waiter. A changed value prevents sleeping. Unmap races finish without lost wakes.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C1`
+- **Owner** Codex
+- **Started** 2026-12-31
+- **Evidence** 4d9f27b+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case IPC-C1` · 2026-12-31 PASS Q35 TCG `out/runs/IPC-C1/20261231T100559Z-12708-81026bb8/logs/serial.log` verified cross-address wake, compare, read-only denial, deadline and peer exit. Same command for IPC-B3, IPC-A3 and IPC-B5 passed 7 regression boots. `cargo test --locked --target-dir target/host-tests -p quartz-core --test ipc --quiet` passed 46 including 4 new C1 tests for LE word, offset and object isolation, stale mapping after remap, teardown, deadlines, validation and wake-before-unmap. `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites --quiet` passed. Core and guest Clippy passed. Both reviewers approved after validating zero count before checking mapping rights. [ABI](docs/decisions/abi-v0.md) defines weak mapping subscriptions, with BSP serialization until SMP. · `out/evidence/review/IPC-C1.txt`
+- **Blocker** None.
 
 <a id="ipc-c2"></a>
 #### IPC-C2 · Publish bounded shared rings
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-C1](#ipc-c1)
+**Priority** P0 · **Status** In progress · **Depends on** [IPC-C1](#ipc-c1)
 
 - **Doorbells** Use event notifications and WaitMany across ring clients and interrupts. Test a hostile producer changing a descriptor after its single private snapshot. Exhaustively model arming, recheck, publish, wait, signal and peer death. Never spin on one CPU. Any future multicore spin must be bounded and billed to the caller.
 - **Description** Move bulk data without extending the syscall payload. Batch completions and signal only sleeping peers. Recheck after arming to avoid lost wakes. Test batches of 1 and 64, packet sizes, wake counts and tail latency.
 - **How to implement** Use one producer and consumer, sequence numbers, release/acquire publication, credits and checked copied descriptors. Sleep on bounded waits when full.
 - **Acceptance criteria** Wraparound preserves order and unread data. Invalid peer indices cannot cause an out-of-range access.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C2`
+- **Owner** Codex
+- **Started** 2026-12-31
 
 <a id="ipc-c3"></a>
 #### IPC-C3 · Connect revocation to users

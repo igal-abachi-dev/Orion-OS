@@ -37,6 +37,8 @@ pub trait Context {
 }
 pub enum Notice {
     #[cfg(feature = "lab")]
+    Selection(ObjectId, bool),
+    #[cfg(feature = "lab")]
     Boosted(ObjectId),
     Drained,
     Idle(bool),
@@ -52,6 +54,9 @@ pub enum Notice {
 }
 pub trait Machine<'a, H: Platform, E: Observer<H>, T: Context, const N: usize> {
     fn now(&self) -> u64;
+    fn direct(&self) -> bool {
+        true
+    }
     fn idle(&mut self, until: Option<u64>);
     fn enter(
         &mut self,
@@ -103,12 +108,14 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
         if !ipc::prepare(caps, tasks, now)? {
             continue;
         }
-        let Some(dispatch) = tasks.pick(now)? else {
+        let Some(dispatch) = tasks.select(now, cpu.direct())? else {
             cpu.observe(Notice::Idle(next.is_some()), tasks, caps, managed)?;
             cpu.idle(sched::next_interrupt(tasks.next_ready(now)?, next));
             continue;
         };
         let id = dispatch.thread;
+        #[cfg(feature = "lab")]
+        cpu.observe(Notice::Selection(id, dispatch.direct), tasks, caps, managed)?;
         #[cfg(feature = "lab")]
         if tasks.boosted(id)? {
             cpu.observe(Notice::Boosted(id), tasks, caps, managed)?;

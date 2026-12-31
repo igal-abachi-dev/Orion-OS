@@ -445,6 +445,7 @@ mod tests {
     fn lab_c4_arm_lints_cover_every_portable_crate() {
         let got = arm_packages(&crate::repo::root()).unwrap();
         for name in [
+            "stardust-ipc",
             "orion-elf",
             "orion-rt",
             "quartz-abi",

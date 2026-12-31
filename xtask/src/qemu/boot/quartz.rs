@@ -257,6 +257,55 @@ fn user_f10_vendor_mask_is_exact() {
         assert_eq!(vendor_mask(&line.replace('1', bad), "Amd"), None);
     }
 }
+#[test]
+fn ipc_b5_validate_latency() {
+    let row = "[QZ:HANDOFF] fast=1 p50=8 p95=10 p99=11 batch64=40 cpu=8 switches=256 direct=256 idle=0 pairs=386 ibpb=0 mask=0 build=abc run=test";
+    assert_eq!(handoff_sample(row), Some(1));
+    for (from, to) in [
+        ("p95=10", "p95=6"),
+        ("direct=256", "direct=0"),
+        ("mask=0", "mask=1"),
+        ("cpu=8", "cpu=0"),
+        ("pairs=386", "pairs=1"),
+        ("switches=256", "switches=255"),
+    ] {
+        assert_eq!(handoff_sample(&row.replace(from, to)), None);
+    }
+}
+fn handoff_sample(row: &str) -> Option<u8> {
+    let mut fields = row
+        .strip_prefix("[QZ:HANDOFF] ")?
+        .split_once(" build=")?
+        .0
+        .split_ascii_whitespace();
+    let mut value = |key: &str| fields.next()?.strip_prefix(key)?.parse::<u64>().ok();
+    let fast = value("fast=")?;
+    let p50 = value("p50=")?;
+    let p95 = value("p95=")?;
+    let p99 = value("p99=")?;
+    let batch = value("batch64=")?;
+    let cpu = value("cpu=")?;
+    let switches = value("switches=")?;
+    let direct = value("direct=")?;
+    let _idle = value("idle=")?;
+    let pairs = value("pairs=")?;
+    let ibpb = value("ibpb=")?;
+    let mask = value("mask=")?;
+    (fields.next().is_none()
+        && fast <= 1
+        && p50 > 0
+        && p50 <= p95
+        && p95 <= p99
+        && batch > 0
+        && cpu > 0
+        && switches == 256
+        && pairs >= 385
+        && direct <= switches
+        && (direct != 0) == (fast == 1)
+        && mask < 4
+        && ibpb == pairs.checked_mul(2 * (mask & 1))?)
+    .then_some(fast as u8)
+}
 fn cpu_sample(serial: &str) -> Option<(u8, u64)> {
     let fields = serial
         .lines()
@@ -375,7 +424,8 @@ fn check(
             "MEM-C4" => 3,
             "USER-B3" => 4,
             "OPS-A5" | "USER-C1" | "IPC-A1" | "IPC-A2" | "IPC-A3" | "IPC-B1" | "IPC-B2"
-            | "IPC-B3" | "IPC-B4" | "USER-G3" | "USER-G5" | "USER-G9" => 5,
+            | "IPC-B3" | "IPC-B4" | "IPC-B5" | "IPC-C1" | "IPC-C2" | "USER-G3" | "USER-G5"
+            | "USER-G9" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
@@ -432,6 +482,24 @@ fn check(
         }
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
+        }
+        if case == "IPC-C2" {
+            let (batch, size) = if variant == 51 { (1, 64) } else { (64, 1500) };
+            e.markers.push(format!(
+                "[QZ:RING] batch={batch} bytes={size} rounds=16 data="
+            ));
+        }
+        if case == "IPC-C1" {
+            e.markers
+                .push("[QZ:FUTEX] aliases compare timeout wake".into());
+        }
+        if case == "IPC-B5" {
+            for i in [0, 1] {
+                e.markers.push(format!(
+                    "[QZ:HANDOFF] fast={} ",
+                    i ^ u8::from(variant == 49)
+                ));
+            }
         }
         if case == "IPC-B4" && variant == 47 {
             e.markers
@@ -708,6 +776,13 @@ fn check(
                         .ok_or_else(|| BootError::GuestEvent("invalid CPU sample".into()))?,
                 );
             }
+            if case=="IPC-B5" {
+                let mut modes=serial.lines().filter_map(handoff_sample);
+                let first=u8::from(variant==49);
+                if modes.next()!=Some(first) || modes.next()!=Some(first^1) || modes.next().is_some(){
+                    return Err(BootError::GuestEvent("invalid handoff metrics".into()));
+                }
+            }
             if case=="IPC-B1"{
                 let samples=serial.lines().filter(|s|s.starts_with("[QZ:IPC] ")).filter(|line|{
                     let field=|key:&str|line.split_whitespace().find_map(|s|s.strip_prefix(key)?.parse::<u64>().ok());
@@ -895,6 +970,9 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "IPC-B2" => &[42],
         "IPC-B3" => &[43, 44, 45],
         "IPC-B4" => &[46, 47],
+        "IPC-B5" => &[48, 49],
+        "IPC-C1" => &[50],
+        "IPC-C2" => &[51, 52],
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],

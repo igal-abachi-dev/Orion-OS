@@ -7,6 +7,8 @@ orion_rt::entry!(main);
 mod events;
 #[cfg(feature = "lab")]
 mod ipc;
+#[cfg(feature = "lab")]
+mod ring;
 const NAME: [u8; 5] = *b"init\0";
 fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
     let label = thread
@@ -29,6 +31,15 @@ fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
     }
     #[cfg(feature = "lab")]
     {
+        if matches!(scenario, 0x87..=0x8a) {
+            ring::run(thread, scenario - 0x87)
+        }
+        if matches!(scenario, 0x85 | 0x86) {
+            ipc::futex(thread.boot.handles[0], scenario == 0x86)
+        }
+        if matches!(scenario, 0x83 | 0x84) {
+            ipc::measure(thread.boot.handles[0], scenario == 0x84)
+        }
         if matches!(scenario, 0x81 | 0x82) && thread.boot.count == 1 {
             ipc::exhaust(thread.boot.handles[0], scenario == 0x82)
         }

@@ -352,3 +352,86 @@ pub(super) fn exhaust(h: u64, client: bool) -> ! {
     }
     exit(0x73)
 }
+
+pub(super) fn measure(h: u64, client: bool) -> ! {
+    // Per mode: eight warmups, 64 individually timed calls and 64
+    // back-to-back calls. The next call transports the previous duration.
+    const TAG: u64 = 0xb500;
+    if client {
+        let clock = || clock_read().unwrap_or_else(|_| exit(71));
+        let mut delta = 0;
+        let mut start = 0;
+        for i in 0..=272 {
+            let phase = i % 136;
+            if i == 0 || (1..=72).contains(&phase) {
+                start = clock();
+            }
+            if Call.short(h, FOREVER, [TAG + i, delta, 0, 0]) != Ok([TAG + i, 0, 0, 0, 0, 0]) {
+                exit(72)
+            }
+            if phase < 72 || phase == 135 {
+                let stop = clock();
+                delta = stop.checked_sub(start).unwrap_or_else(|| exit(73));
+                start = stop;
+            }
+        }
+        exit(0x74)
+    }
+    let mut msg = Receive
+        .short(h, FOREVER, [0; 4])
+        .unwrap_or_else(|_| exit(74));
+    for i in 0..=272 {
+        if msg[0] != TAG + i || msg[2..5] != [0, 0, 0xbad6e] {
+            exit(75)
+        }
+        let reply = [TAG + i, 0, 0, 0];
+        if i == 272 {
+            if Reply.short(msg[5], 0, reply) != Ok([0; 6])
+                || Receive.short(h, FOREVER, [0; 4]) != Err(Error::PeerGone.into())
+            {
+                exit(76)
+            }
+        } else {
+            msg = ReplyReceive
+                .short(msg[5], FOREVER, reply)
+                .unwrap_or_else(|_| exit(77))
+        }
+    }
+    exit(0x73)
+}
+
+pub(super) fn futex(h: u64, client: bool) -> ! {
+    let addr = quartz_abi::task::MAP_START + u64::from(client) * 4096 + 4;
+    let now = || clock_read().unwrap_or_else(|_| exit(10));
+    let end = now() + 2_000_000_000;
+    if client {
+        if futex_wake(addr - 4, 1) != Ok(0) {
+            exit(11)
+        }
+        // Force a wake without a store. The waiter must recheck the word.
+        loop {
+            match futex_wake(addr, 1) {
+                Ok(1) => break,
+                Ok(0) if now() < end => {
+                    yield_now().unwrap_or_else(|_| exit(12));
+                }
+                _ => exit(13),
+            }
+        }
+        // Last-client loss follows address-space teardown on process exit.
+        if futex_wake(addr, 1) != Ok(0) {
+            exit(14)
+        }
+        exit(0x74)
+    }
+    if futex_wait(addr, 1, end) != Err(Error::NotReady.into())
+        || futex_wait(addr, 0, 0) != Err(Error::Timeout.into())
+        || futex_wake(addr, 1) != Err(Error::Denied.into())
+        || futex_wait(addr, 0, end) != Ok(0)
+        || futex_wait(addr, 1, end) != Err(Error::NotReady.into())
+        || Receive.short(h, FOREVER, [0; 4]) != Err(Error::PeerGone.into())
+    {
+        exit(15)
+    }
+    exit(0x73)
+}

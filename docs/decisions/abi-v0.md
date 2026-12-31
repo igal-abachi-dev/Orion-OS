@@ -518,3 +518,34 @@ one snapshot at a time after a fresh caller-local lookup. Scope follows
 budget ancestry. The receiver, task and wait handles are never serialized.
 Opaque labels correlate a thread with its wait source within one boot.
 No syscall, startup right or production snapshot path is added.
+
+
+## IPC-C1 · Shared words
+
+FutexWait (20) takes a four-byte-aligned address, zero-extended expected
+u32, absolute ClockRead deadline in ns, flags, reserved owner and reserved
+tail. FutexWake (21) takes an address and positive zero-extended u32 limit.
+All unused words, flags and owner must be zero. Malformed arguments and
+addresses outside live user mappings in the VM arena return Invalid.
+No owner donation is negotiated. A read-only mapping permits waiting.
+Wake requires a writable mapping. Executable mappings are ineligible.
+
+The wait compares one little-endian word through checked user copy before
+parking. Mismatch returns NotReady even with a zero deadline. A matching
+expired wait returns Timeout. All ones means no deadline. Successful wait
+returns zero and indicates a possible change only. Recheck the predicate.
+Wake returns the number claimed, skipping expired or invalidated waiters.
+The key is the full VMO identity including generation and byte offset,
+independent of virtual address. Wake does not modify shared memory.
+
+One slot in the fixed thread wait table is sufficient. A wait borrows the
+live mapping's authority weakly. The region already pins the object and
+its issuers. The waiter stores no capability or pointer and cannot extend
+that lifetime. Its mapping serial is never reused. Removal, including
+revocation and immediate remap, makes it ineligible synchronously and
+returns Cancelled on the next drain before user execution. A wake already
+claimed wins. Death removes the pending completion. On this BSP the
+kernel serializes comparison and registration in one exclusive operation.
+Before SMP, require an atomic shared-word load under the same queue lock
+as wake, teardown and unmap, and forbid DMA writers without synchronization.
+

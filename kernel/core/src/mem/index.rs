@@ -287,6 +287,19 @@ impl<'a, T: Keys, const W: usize, const N: usize> Indexed<'a, T, W, N> {
         }
         None
     }
+    /// Greatest key no larger than the query, for interval lookup by base.
+    pub(crate) fn floor(&self, t: usize, key: (u64, u64)) -> Option<u32> {
+        let mut i = self.root[t];
+        let mut best = None;
+        while i != NIL {
+            let right = self.key(t, i) <= key;
+            if right {
+                best = Some(i);
+            }
+            i = self.link(t, i).side[usize::from(right)];
+        }
+        best
+    }
     pub fn lower(&self, t: usize, key: (u64, u64)) -> Option<u32> {
         let mut i = self.root[t];
         let mut best = None;
