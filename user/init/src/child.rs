@@ -4,6 +4,8 @@
 use orion_rt::{Thread, abort, calls};
 #[cfg(feature = "lab")]
 use quartz_abi::Error;
+#[cfg(feature = "lab")]
+mod recovery;
 orion_rt::entry!(child);
 const NAME: [u8; 6] = *b"child\0";
 fn child(mut thread: Thread<'_>, _mode: u64) -> ! {
@@ -19,6 +21,12 @@ fn child(mut thread: Thread<'_>, _mode: u64) -> ! {
 
     #[cfg(feature = "lab")]
     {
+        if let Some(endpoint) = thread.names.get(quartz_abi::launch::SERVICE) {
+            if matches!(_mode, 22..=24) {
+                recovery::run(&thread, endpoint.raw(), _mode)
+            }
+            serve(endpoint.raw(), _mode, thread.boot.handles[0])
+        }
         use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static BSS: AtomicU64 = AtomicU64::new(0);
         static DATA: AtomicU64 = AtomicU64::new(73);
@@ -55,4 +63,29 @@ fn child(mut thread: Thread<'_>, _mode: u64) -> ! {
         }
     }
     calls::exit(42)
+}
+#[cfg(feature = "lab")]
+fn serve(h: u64, mode: u64, me: u64) -> ! {
+    use calls::Action::{Receive, Reply};
+    if calls::stop(me) != Err(Error::Denied.into())
+        || calls::derive(h, quartz_abi::Rights::CALL) != Err(Error::Denied.into())
+    {
+        calls::exit(120)
+    }
+    if mode == 21 {
+        orion_rt::fault_probe(2)
+    }
+    let mut seen = 0;
+    loop {
+        let m = Receive
+            .short(h, u64::MAX, [0; 4])
+            .unwrap_or_else(|_| calls::exit(121));
+        if m[0] == 2 {
+            orion_rt::fault_probe(2)
+        }
+        seen += 1;
+        if Reply.short(m[5], 0, [m[1], seen, m[2], mode]) != Ok([0; 6]) {
+            calls::exit(122)
+        }
+    }
 }

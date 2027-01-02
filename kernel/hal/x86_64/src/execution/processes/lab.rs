@@ -1,5 +1,6 @@
 //! Boot-only assertions and failure injection for the registry adapter.
 mod bench;
+mod stress;
 use super::super::qdbg;
 use super::*;
 use quartz_core::{mem::ObjectId, task::Death};
@@ -10,6 +11,7 @@ pub(super) struct Checks<'s, 'a> {
     pub(super) corrupt: Option<usize>,
     pub(super) supervisor: &'a Budget<'a>,
     pub(super) other: &'a Budget<'a>,
+    pub(super) banks: &'a [Budget<'a>],
     pub(super) inspection: Option<(ObjectId, qdbg::Lease)>,
 }
 impl<'a> Checks<'_, 'a> {
@@ -31,6 +33,11 @@ impl<'a> Checks<'_, 'a> {
         c: &mut Context<'a>,
     ) -> Checked<bool> {
         if self.probe.handshake {
+            if handoff::fault() == 55 && c.frame.vector == ring::SYSCALL {
+                self.probe
+                    .stress
+                    .syscall(c.frame.rax, self.supervisor, self.banks)?;
+            }
             return Ok(false);
         }
         self.probe.entry(vm, caller, c, self.corrupt)?;
@@ -45,6 +52,9 @@ impl<'a> Checks<'_, 'a> {
     ) -> Checked<()> {
         let profile = self.profile;
         let probe = &mut self.probe;
+        if handoff::fault() == 55 {
+            probe.stress.observe(&n, caps)?;
+        }
         if matches!(handoff::fault(), 48 | 49) {
             match n {
                 Notice::Selection(id, direct) => {
@@ -64,6 +74,32 @@ impl<'a> Checks<'_, 'a> {
                 probe.boosted = true;
             }
             Notice::Drained => {
+                if handoff::fault() == 56 && probe.started == 1 && probe.completed == 0 {
+                    let absent = caps
+                        .store_mut()
+                        .vm
+                        .platform()
+                        .unmapped(quartz_core::hal::Space(4), quartz_abi::task::MAP_START);
+                    if !absent && probe.denials == 2 {
+                        probe.demo_mapped = true;
+                    }
+                    if absent && probe.demo_mapped && probe.revoked {
+                        probe.unmapped = true;
+                    }
+                }
+                if handoff::fault() == 53 && probe.retired == 0 {
+                    let hw = caps.store_mut().vm.platform();
+                    let user = quartz_core::hal::Space(3);
+                    let base = quartz_abi::task::MAP_START;
+                    let first = !hw.unmapped(user, base);
+                    let second = !hw.unmapped(user, base + PAGE);
+                    if first && second {
+                        probe.mapped_pair = true;
+                    }
+                    if probe.mapped_pair && !first && second {
+                        probe.unmapped = true;
+                    }
+                }
                 if matches!(handoff::fault(), 34 | 35 | 37..=39) && !probe.reported {
                     let now = timer::now();
                     let first = *probe.first.get_or_insert(now);
@@ -149,6 +185,34 @@ impl<'a> Checks<'_, 'a> {
             Notice::Returned(id, op, status) => {
                 let owner = tasks.caller(id)?.owner();
                 probe.last = Some((owner, op, status));
+                if handoff::fault() == 56 {
+                    if owner == 1 && status == Error::Denied as u64 {
+                        match Syscall::try_from(op) {
+                            Ok(Syscall::VmMap) if probe.denials == 0 => {
+                                serial::line(format_args!("[QZ:DENY] vmo write"));
+                                probe.denials = 1;
+                            }
+                            Ok(Syscall::DeviceControl) if probe.denials == 1 => {
+                                if [Kind::Device, Kind::Dma, Kind::Debug, Kind::CodeFactory]
+                                    .into_iter()
+                                    .any(|kind| caps.holds_kind(owner, kind))
+                                {
+                                    return Err(Error::Denied);
+                                }
+                                serial::line(format_args!("[QZ:DENY] disk control"));
+                                probe.denials = 2;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if owner == 0
+                        && op == Syscall::CapRevoke as u64
+                        && status == 0
+                        && probe.demo_mapped
+                    {
+                        probe.revoked = true;
+                    }
+                }
                 if profile == Profile::Pairs {
                     probe.observe(owner, op, status)?
                 }
@@ -173,6 +237,10 @@ impl<'a> Checks<'_, 'a> {
                 let (caller, context) = tasks.context(id)?;
                 if manager {
                     if !exit || context.frame.rdi != 0x33 {
+                        serial::line(format_args!(
+                            "[QZ:MANAGER-ERR] code={} vector={} last={:?}",
+                            context.frame.rdi, context.frame.vector, probe.last
+                        ));
                         return Err(Error::Invalid);
                     }
                     if handoff::stage() >= 6 {
@@ -222,6 +290,10 @@ impl<'a> Checks<'_, 'a> {
 }
 #[derive(Default)]
 pub(super) struct Probe {
+    denials: u8,
+    demo_mapped: bool,
+    revoked: bool,
+    stress: stress::Stress,
     pub(super) bench: bench::Bench,
     first: Option<u64>,
     reported: bool,
@@ -231,7 +303,9 @@ pub(super) struct Probe {
     pub(super) expired: [u64; 2],
     pub(super) last_child: (u64, u64, u64),
     pub(super) binding: Option<(CapId, u64)>,
-    ring: Option<[u64; 4]>,
+    mapped_pair: bool,
+    unmapped: bool,
+    ring: Option<[u64; 3]>,
     samples: [[u64; 17]; 2],
     start: Option<u64>,
     entries: usize,
@@ -261,7 +335,7 @@ impl Probe {
         let client = space == quartz_core::hal::Space(4);
         if matches!(handoff::fault(), 51 | 52) {
             if client && f.rax == Syscall::IpcCall as u64 && f.rdx == 0xc2 {
-                self.ring = Some([f.r10, f.r8, f.r9, f.rsi]);
+                self.ring = Some([f.r10, f.r8, f.r9]);
             }
             return;
         }
@@ -334,17 +408,26 @@ impl Probe {
     pub(super) fn check(&self, profile: Profile, trace: &Trace, build: u64) -> Checked<()> {
         match profile {
             Profile::Rendezvous if matches!(handoff::fault(), 51 | 52) => {
-                let [data, credit, tail, _] = self.ring.ok_or(Error::Invalid)?;
+                let [data, credit, tail] = self.ring.ok_or(Error::Invalid)?;
                 let (batch, size) = if handoff::fault() == 51 {
                     (1, 64)
                 } else {
                     (64, 1500)
                 };
-                if self.retired != 2 || data == 0 || data > 16 || credit > batch * 16 || tail == 0 {
+                let max_credit = if batch == 1 { 0 } else { 15 };
+                if self.retired != 2 || data == 0 || data > 16 || credit > max_credit || tail == 0 {
                     return Err(Error::Invalid);
                 }
                 serial::line(format_args!(
                     "[QZ:RING] batch={batch} bytes={size} rounds=16 data={data} credit={credit} p99={tail}"
+                ));
+            }
+            Profile::Rendezvous if handoff::fault() == 53 => {
+                if self.retired != 2 || !self.unmapped {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!(
+                    "[QZ:REVOKE] alias gone queued cancelled sibling live"
                 ));
             }
             Profile::Rendezvous if handoff::fault() == 50 => {
@@ -435,6 +518,28 @@ impl Probe {
                 return Err(Error::Invalid);
             }
             Profile::Workers if self.retired != 3 => return Err(Error::Invalid),
+            Profile::Init if handoff::fault() == 56 => {
+                if (self.started, self.completed, self.stopped) != (2, 1, 1)
+                    || !self.unmapped
+                    || self.denials != 2
+                {
+                    return Err(Error::Invalid);
+                }
+            }
+            Profile::Init if handoff::fault() == 55 => {
+                if self.started != 1002 || self.completed != 0 || self.stopped != 1002 {
+                    return Err(Error::Invalid);
+                }
+                self.stress.check()?;
+            }
+            Profile::Init if handoff::fault() == 54 => {
+                if self.started != 4 || self.completed != 3 || self.stopped != 1 {
+                    return Err(Error::Invalid);
+                }
+                serial::line(format_args!(
+                    "[QZ:RESTART] named siblings fault stale discarded=1 reconnected ceiling subtree"
+                ));
+            }
             Profile::Init if handoff::fault() == 18 => {
                 if (self.started, self.completed, self.traps) != (1, 1, 3) {
                     return Err(Error::Invalid);

@@ -31,6 +31,9 @@ fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
     }
     #[cfg(feature = "lab")]
     {
+        if matches!(scenario, 0x8b | 0x8c) {
+            ipc::withdraw(thread, scenario == 0x8c)
+        }
         if matches!(scenario, 0x87..=0x8a) {
             ring::run(thread, scenario - 0x87)
         }
@@ -98,6 +101,10 @@ fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
             abort()
         }
         orion_rt::prove_entry(&thread.boot, scenario);
+        if matches!(scenario, 8..=10) {
+            services::run(&thread, scenario);
+            orion_rt::finish()
+        }
 
         if manager::run(&mut thread, scenario).is_err() {
             abort()
@@ -107,6 +114,8 @@ fn main(mut thread: Thread<'_>, scenario: u64) -> ! {
 }
 #[cfg(feature = "lab")]
 mod manager;
+#[cfg(feature = "lab")]
+mod services;
 
 #[cfg(feature = "lab")]
 mod workers;

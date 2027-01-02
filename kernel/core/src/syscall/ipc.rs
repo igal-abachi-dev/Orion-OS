@@ -802,3 +802,44 @@ pub fn pending<H: Platform>(
         .object;
     Ok(caps.store_mut().queue.find(ep, true, now).is_some())
 }
+
+/// Account for the two independently parked receivers at a restart barrier.
+/// Any active call or extra registration invalidates the sample.
+#[cfg(feature = "lab")]
+pub fn restart_receivers<H: Platform>(caps: &mut Caps<'_, H>) -> Option<[u64; 3]> {
+    let mut receivers = [0; 3];
+    for w in caps.store_mut().queue.rows.iter().flatten() {
+        if w.call || w.error.is_some() || w.actor.owner == 0 {
+            return None;
+        }
+        let n = receivers.get_mut(w.actor.owner)?;
+        if *n != 0 {
+            return None;
+        }
+        *n = 1;
+    }
+    Some(receivers)
+}
+
+/// Single outstanding request from the fixture's second client.
+#[cfg(feature = "lab")]
+pub fn restart_phase<H: Platform>(caps: &mut Caps<'_, H>) -> Option<usize> {
+    let mut requests = caps
+        .store_mut()
+        .queue
+        .rows
+        .iter()
+        .flatten()
+        .filter(|w| w.call && w.actor.owner == 2);
+    let Some(request) = requests.next() else {
+        return Some(2);
+    };
+    if requests.next().is_some() || request.error.is_some() || request.msg.data != [8; 4] {
+        return None;
+    }
+    match &request.server {
+        None => Some(0),
+        Some(server) if server.owner == 1 => Some(1),
+        _ => None,
+    }
+}

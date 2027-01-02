@@ -68,7 +68,7 @@ impl<'a> Side<'a> {
             return Err(Fault::Invalid);
         }
         let index = if writing { NEED_SPACE } else { NEED_DATA };
-        self.mem[index].store(1, SeqCst);
+        self.mem[index].store(n as u64, SeqCst);
         match self.available(writing) {
             Ok(count) if count < n => Ok(true),
             other => {
@@ -85,7 +85,19 @@ impl<'a> Side<'a> {
             (READ, NEED_SPACE)
         };
         self.mem[index].store(self.cursor, SeqCst);
-        self.mem[flag].swap(0, SeqCst) != 0
+        // The producer can need a whole batch. Observe its published tail
+        // after the arm so we never credit a stale occupancy estimate.
+        let need = self.mem[flag].load(SeqCst);
+        if !(1..=SLOTS as u64).contains(&need) {
+            return false;
+        }
+        if !writing && self.mem[WRITE].load(SeqCst).wrapping_sub(self.cursor) > SLOTS as u64 - need
+        {
+            return false;
+        }
+        self.mem[flag]
+            .compare_exchange(need, 0, SeqCst, SeqCst)
+            .is_ok()
     }
 }
 pub struct Producer<'a>(Side<'a>);
@@ -164,5 +176,68 @@ impl<'a> Consumer<'a> {
             sequence,
             notify: self.0.commit(false, 1),
         })
+    }
+}
+
+/// One supervisor-owned slot. Generation checks precede both result
+/// delivery and retirement. A slot never wraps or resets on replacement.
+pub struct Service<T> {
+    generation: u64,
+    ceiling: u64,
+    active: Option<T>,
+    late: u64,
+}
+impl<T> Service<T> {
+    pub const fn new(restarts: u32) -> Self {
+        Self {
+            generation: 0,
+            ceiling: restarts as u64 + 1,
+            active: None,
+            late: 0,
+        }
+    }
+    pub fn available(&self) -> bool {
+        self.active.is_none() && self.generation < self.ceiling
+    }
+    /// Exclusive access keeps admission reserved until the launcher returns.
+    pub fn launch(&mut self, build: impl FnOnce() -> T) -> Option<(u64, T)>
+    where
+        T: Copy,
+    {
+        if !self.available() {
+            return None;
+        }
+        let record = build();
+        self.admit(record).map(|id| (id, record))
+    }
+    /// The generation is captured locally when submitting the request.
+    pub fn apply(&mut self, generation: u64, commit: impl FnOnce(&T)) -> bool {
+        let Some(record) = self.current(generation) else {
+            return false;
+        };
+        commit(record);
+        true
+    }
+    pub fn admit(&mut self, record: T) -> Option<u64> {
+        if !self.available() {
+            return None;
+        }
+        self.generation += 1;
+        self.active = Some(record);
+        Some(self.generation)
+    }
+    pub fn current(&mut self, id: u64) -> Option<&T> {
+        if id != self.generation || self.active.is_none() {
+            self.late = self.late.saturating_add(1);
+            return None;
+        }
+        self.active.as_ref()
+    }
+    pub fn retire(&mut self, id: u64) -> Option<T> {
+        self.current(id)?;
+        self.active.take()
+    }
+    pub fn late(&self) -> u64 {
+        self.late
     }
 }

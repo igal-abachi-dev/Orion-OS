@@ -16,6 +16,7 @@ const ADDR: u64 = STACK - 4096;
 const INF: u64 = u64::MAX;
 const MED: u64 = u64::MAX - 1;
 struct Host {
+    fenced: bool,
     current: Cell<Space>,
     fail: Cell<Option<Space>>,
     fail_copy: Cell<bool>,
@@ -64,6 +65,11 @@ impl Translation for Host {
     }
 }
 impl RevokeTranslation for Host {
+    fn fence_dma(&mut self, _: quartz_core::cap::Branch<'_>) {
+        self.fenced = self
+            .leaves
+            .contains_key(&(Space(3), Page::from_address(WORD).unwrap()));
+    }
     fn invalidate_live(&mut self, s: Space, p: Page, m: Mapping) {
         assert_eq!(self.leaves.remove(&(s, p)), Some(m))
     }
@@ -141,6 +147,7 @@ impl Context for State {
     }
 }
 struct Rig<'a> {
+    sponsor: &'a Budget<'a>,
     b: &'a Budget<'a>,
     quota: &'a CpuQuota<'a>,
     caps: Caps<'a, Host>,
@@ -247,6 +254,7 @@ fn setup(alias: bool, inversion: bool, test: impl FnOnce(&mut Rig<'_>)) {
         Cost::default(),
     )
     .unwrap();
+    let sponsor = Budget::new(b.available(), Cost::default()).unwrap();
     let q = CpuQuota::new(56, 100).unwrap().with_completion(6).unwrap();
     let client = CpuQuota::new(10, 100).unwrap();
     let middle = CpuQuota::new(20, 100).unwrap().with_completion(2).unwrap();
@@ -264,6 +272,7 @@ fn setup(alias: bool, inversion: bool, test: impl FnOnce(&mut Rig<'_>)) {
         let mut vm = Vm::new(
             &pool,
             Host {
+                fenced: false,
                 current: Cell::new(LAB),
                 fail: Cell::new(None),
                 fail_copy: Cell::new(false),
@@ -304,6 +313,7 @@ fn setup(alias: bool, inversion: bool, test: impl FnOnce(&mut Rig<'_>)) {
             child
         });
         let mut f = Rig {
+            sponsor: &sponsor,
             b: &b,
             quota: &q,
             caps,
@@ -2022,4 +2032,190 @@ fn ipc_c1_wake_before_unmap_commits_once_and_isolates_unrelated_objects() {
         assert_eq!(events::pop(&mut f.caps, 9), Some((f.ids[0], Ok([0; 4]))));
         assert_eq!(events::pop(&mut f.caps, 9), None);
     });
+}
+
+/// Two ring clients and a synthetic interrupt share one server wait.
+/// Both ring batches must be observable even if the IRQ wins the first poll.
+#[test]
+fn ipc_c2_multiplex_doorbells_and_irq() {
+    run(false, |f| {
+        let set = f.local(Op::WaitSetCreate, [0; 6])[0];
+        let mut sources = [(0, 0); 3];
+        for (i, row) in sources.iter_mut().enumerate() {
+            let event = f.local(Op::EventCreate, [0; 6])[0];
+            let generation = f.local(Op::WaitSetControl, [set, 1, i as u64 + 1, event, 1, 0])[0];
+            *row = (event, generation);
+        }
+        for index in [2, 0, 0, 1, 2] {
+            f.local(Op::EventSignal, [sources[index].0, 1, 0, 0, 0, 0]);
+        }
+        let mut seen = [false; 3];
+        for count in [2, 1] {
+            let out = f.local(Op::WaitMany, [set, 2, 50, 0, 0, 0]);
+            for pair in out.as_chunks::<2>().0.iter().take(count) {
+                let i = pair[0] as usize - 1;
+                let (event, generation) = sources[i];
+                assert!(!std::mem::replace(&mut seen[i], true));
+                assert_eq!(pair[1], generation | (1 << 32));
+                assert_eq!(f.local(Op::EventWait, [event, 1, 0, 0, 0, 0])[0], 1);
+                f.local(Op::WaitSetControl, [set, 2, pair[0], 0, 0, generation]);
+            }
+        }
+        assert_eq!(seen, [true; 3]);
+        f.empty(set);
+    });
+}
+
+#[test]
+fn ipc_c3_revocation_reaches_transfers_aliases_and_waits() {
+    use quartz_core::cap::References;
+    for parked in [false, true] {
+        run(false, |f| {
+            let b = f.b;
+            let r = R::READ | R::MAP;
+            let x = r | R::GRANT;
+            let obj = f.caps.store_mut().vm.create(b, R::MANAGE, 4096).unwrap();
+            let root = f.caps.grant(1, b, obj, x | R::REVOKE | R::DERIVE).unwrap();
+            f.caps.store_mut().release(obj);
+            let branch = f
+                .caps
+                .derive(1, b, root, x | R::REVOKE | R::DERIVE, None)
+                .unwrap();
+            let a = f.caps.derive(1, b, branch, x, None).unwrap();
+            let sibling = f.caps.derive(1, b, root, x, None).unwrap();
+            let space = f.caps.store_mut().space.insert(b, Space(3)).unwrap();
+            let map = f.caps.grant(0, b, space, R::MAP).unwrap();
+            f.caps.store_mut().release(space);
+            transfers(f, 1, &[(a, x), (sibling, r)], 0);
+            f.send(1, Op::CapGrant, f.c[0].raw(), MED, [ADDR, 0, 0, 0]);
+            transfers(f, 0, &[], 2);
+            f.recv(MED);
+            let [_, _, first, other, _, token] = f.ok(0);
+            f.host().message(Space(3), b"", 0);
+            f.send(0, Op::IpcReply, token, MODE, [ADDR, 0, 0, 0]);
+            f.ok(0);
+            f.ok(1);
+            let access = |f: &mut Rig<'_>, op: Op, h, addr, mode| {
+                f.host().current.set(Space(3));
+                Calls::default()
+                    .local(
+                        &mut f.caps,
+                        f.tasks.caller(f.ids[0]).unwrap(),
+                        op as u64,
+                        [map.raw(), h, addr, 0, 4096, mode],
+                    )
+                    .status
+            };
+            assert_eq!(access(f, Op::VmMap, first, WORD, 3), Error::Denied as u64);
+            let base = b.used().tables;
+            assert_eq!(access(f, Op::VmMap, other, WORD + 4096, 1), 0);
+            let single = b.used().tables;
+            assert!(single > base);
+            assert_eq!(access(f, Op::VmMap, first, WORD, 1), 0);
+            assert!(b.used().tables > single);
+            if parked {
+                assert_eq!(
+                    futex(f, 0, Op::FutexWait, [WORD, 0, INF, 0, 0, 0], 1),
+                    Ok(None)
+                );
+            } else {
+                let (tx, _) = f.route(0, 2);
+                transfers(f, 0, &[(first.try_into().unwrap(), r)], 0);
+                f.send(0, Op::CapGrant, tx, MED, [ADDR, 0, 0, 0]);
+                assert_eq!(f.take(0), None);
+            }
+            f.host().current.set(Space(4));
+            f.caps.revoke(1, branch, &mut Calls::default()).unwrap();
+            assert!(f.host().fenced);
+            assert!(
+                !f.host()
+                    .leaves
+                    .contains_key(&(Space(3), Page::from_address(WORD).unwrap()))
+            );
+            assert_eq!(b.used().tables, single);
+            if parked {
+                assert_eq!(
+                    events::pop(&mut f.caps, 2),
+                    Some((f.ids[0], Err(Error::Cancelled)))
+                );
+            } else {
+                f.drain();
+                f.err(0, Error::Cancelled);
+            }
+            assert_eq!(access(f, Op::VmMap, first, WORD, 1), Error::Stale as u64);
+            assert_eq!(
+                futex(f, 0, Op::FutexWait, [WORD, 0, 0, 0, 0, 0], 2),
+                Err(Error::Invalid)
+            );
+            assert_eq!(
+                futex(f, 0, Op::FutexWait, [WORD + 4096, 0, 0, 0, 0, 0], 2),
+                Err(Error::Timeout)
+            );
+            assert_eq!(access(f, Op::VmUnmap, other, WORD + 4096, 0), 0);
+            assert_eq!(b.used().tables, base);
+        });
+    }
+}
+
+#[test]
+fn ipc_c6_shared_mapping_consumes_only_caller_capacity() {
+    use quartz_core::cap::References;
+    run(false, |f| {
+        let obj = f
+            .caps
+            .store_mut()
+            .vm
+            .create(f.sponsor, R::MANAGE, 4096)
+            .unwrap();
+        let space = f.caps.store_mut().space.insert(f.b, Space(3)).unwrap();
+        let map = f.caps.grant(0, f.b, space, R::MAP).unwrap();
+        let view = f.caps.grant(0, f.b, obj, R::READ | R::MAP).unwrap();
+        f.caps.store_mut().release(space);
+        f.caps.store_mut().release(obj);
+        f.host().current.set(Space(3));
+        let call = |f: &mut Rig<'_>, op: Op, access| {
+            Calls::default()
+                .local(
+                    &mut f.caps,
+                    f.tasks.caller(f.ids[0]).unwrap(),
+                    op as u64,
+                    [map.raw(), view.raw(), WORD, 0, 4096, access],
+                )
+                .status
+        };
+        let before = f.sponsor.used();
+        let own = f.b.used();
+        let pressure =
+            f.b.charge(Cost {
+                tables: f.b.available().tables,
+                ..Cost::default()
+            })
+            .unwrap();
+        assert_eq!(call(f, Op::VmMap, 1), Error::Quota as u64);
+        assert_eq!(f.sponsor.used(), before);
+        drop(pressure);
+        assert_eq!(call(f, Op::VmMap, 1), 0);
+        assert!(f.b.used().tables > own.tables);
+        assert_eq!(f.sponsor.used(), before);
+        assert_eq!(call(f, Op::VmUnmap, 0), 0);
+        assert_eq!(f.b.used(), own);
+        assert_eq!(f.sponsor.used(), before);
+    })
+}
+
+#[cfg(feature = "lab")]
+#[test]
+fn ipc_c5_live_kind_audit_is_owner_local() {
+    use quartz_abi::Kind;
+    run(false, |f| {
+        assert!(f.caps.holds_kind(0, Kind::Endpoint));
+        assert!(!f.caps.holds_kind(0, Kind::Device));
+        let view = f.caps.store_mut().space.insert(f.b, Space(3)).unwrap();
+        let id = f.caps.grant(0, f.b, view, R::MAP).unwrap();
+        f.caps.store_mut().space.close(view).unwrap();
+        assert!(f.caps.holds_kind(0, Kind::AddressSpace));
+        assert!(!f.caps.holds_kind(1, Kind::AddressSpace));
+        f.caps.close(0, id).unwrap();
+        assert!(!f.caps.holds_kind(0, Kind::AddressSpace));
+    })
 }

@@ -241,6 +241,17 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         access: Access,
         authority: Option<[crate::cap::Resolved; 2]>,
     ) -> Result<(), Error> {
+        let payer = self.objects.get(g.id, Kind::Vmo)?.budget;
+        self.map_billed(g, [base, offset, bytes], access, authority, payer)
+    }
+    pub(crate) fn map_billed(
+        &mut self,
+        g: MapGrant,
+        [base, offset, bytes]: [u64; 3],
+        access: Access,
+        authority: Option<[crate::cap::Resolved; 2]>,
+        payer: &'a Budget<'a>,
+    ) -> Result<(), Error> {
         g.allow(access)?;
         self.check_seal(g.id, access)?;
         let obj = self.objects.get(g.id, Kind::Vmo)?;
@@ -256,15 +267,15 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
         }
         let storage_bytes = size_of::<Option<Region<'_>>>() as u64
             + (bytes / PAGE) * size_of::<Option<super::Alias>>() as u64;
-        let storage = obj.budget.label(Allocation::Mapping, storage_bytes, 0)?;
+        let storage = payer.label(Allocation::Mapping, storage_bytes, 0)?;
         // Bound page-table pressure even for sparsely scattered single-page maps.
-        let charge = obj.budget.charge(Cost {
-            tables: self.hal.table_reservation(obj.budget, base, bytes)?,
+        let charge = payer.charge(Cost {
+            tables: self.hal.table_reservation(payer, base, bytes)?,
             ..Cost::default()
         })?;
         self.last_serial = self.last_serial.checked_add(1).ok_or(Error::Quota)?;
         let slot = self.regions.insert(
-            obj.budget,
+            payer,
             M,
             Region {
                 serial: self.last_serial,
@@ -306,7 +317,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
                     user: true,
                 },
                 r.ceiling,
-                o.budget,
+                payer,
             ) {
                 for j in (0..i).rev() {
                     self.aliases
@@ -425,6 +436,7 @@ impl<'a, 'b, H: Translation, const O: usize, const P: usize, const M: usize>
     where
         H: crate::hal::RevokeTranslation,
     {
+        self.hal.fence_dma(branch);
         let mut removed = false;
         for issuer in branch.issuers() {
             for index in 1..=2 {

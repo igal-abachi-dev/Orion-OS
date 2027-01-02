@@ -125,7 +125,8 @@ fn bootstrap<'a, 'p>(
             syscall::boot_segment(caps, b, root, &sample, PAGE, true)?.raw();
         boot.count += 1;
     }
-    let packaged = handoff::stage() >= 7 && handoff::fault() != 18;
+    let packaged =
+        (handoff::stage() >= 7 || matches!(handoff::fault(), 54..=56)) && handoff::fault() != 18;
     if packaged {
         let package = orion_elf::package::decode(files.get("child").ok_or(Error::Invalid)?)?;
         let mut handles = [0; 3];
@@ -137,7 +138,7 @@ fn bootstrap<'a, 'p>(
         }
         task.bind_manifest(package.manifest(handles));
     }
-    if handoff::stage() >= 7 {
+    if handoff::stage() >= 7 || packaged {
         let manager = caps.store_mut().processes.insert(b, true)?;
         boot.handles[boot.count as usize] = caps.grant(0, b, manager, Rights::MANAGE)?.raw();
         caps.store_mut().release(manager);
@@ -153,7 +154,7 @@ fn bootstrap<'a, 'p>(
             .then_some((Kind::Vmo, Rights::READ | Rights::MAP | Rights::EXECUTE)),
         packaged.then_some((Kind::Vmo, Rights::READ | Rights::MAP)),
         packaged.then_some((Kind::Vmo, Rights::READ | Rights::MAP)),
-        (handoff::stage() >= 7).then_some((Kind::Process, Rights::MANAGE)),
+        (handoff::stage() >= 7 || packaged).then_some((Kind::Process, Rights::MANAGE)),
     ];
     let grants = expected.into_iter().flatten();
     if grants.clone().count() != boot.count as usize {
@@ -231,7 +232,7 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
                 return Err("scheduler leak");
             }
         }
-        if matches!(handoff::fault(), 40..=52) {
+        if matches!(handoff::fault(), 40..=53) {
             processes::start(setup, pool, bytes)
                 .inspect_err(|e| serial::line(format_args!("[QZ:IPC-ERR] {e:?}")))
                 .map_err(|_| "ipc")?;
@@ -275,11 +276,19 @@ pub(super) fn boot(setup: &mut Setup, pool: &Pool<'static>, state: &State) -> Re
                     return Err("load fault injection");
                 }
             } else {
-                result.map_err(|_| "init load")?;
+                result
+                    .inspect_err(|e| serial::line(format_args!("[QZ:LOAD-ERR] {e:?}")))
+                    .map_err(|_| "init load")?;
             }
             if pool.remaining() != baseline {
                 return Err("load leak");
             }
+        }
+        // Every group has released its task records, mappings and budgets.
+        if handoff::fault() == 56 {
+            serial::line(format_args!(
+                "[QZ:IPC] readonly revoked peer-gone reconnected reclaimed"
+            ));
         }
         serial::line(format_args!(
             "[QZ:INIT] bss stack tls bootstrap grants rollback"

@@ -80,6 +80,11 @@ pub trait Translation {
 /// No allocation, retry or rollback. Return only after all relevant TLBs
 /// acknowledge invalidation. A ledger mismatch is a kernel invariant failure.
 pub trait RevokeTranslation: Translation {
+    /// Called with the branch marked, before any CPU mapping or backing
+    /// reference can be released. The default is for machines without
+    /// assigned devices. DMA adapters must synchronously quiesce matching
+    /// leases or pin them in quarantine until device and IOTLB fences finish.
+    fn fence_dma(&mut self, _branch: crate::cap::Branch<'_>) {}
     /// Return a detached, empty private root. Fixed-root adapters refuse.
     fn release_root(&mut self, _space: Space) -> Result<(), Error> {
         Err(Error::Unsupported)

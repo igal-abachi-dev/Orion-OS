@@ -178,3 +178,96 @@ fn user_f5_isolated_guard_omissions() {
     }
     fs::write(dir.join("guards.txt"), report).unwrap();
 }
+
+/// Compile the real IPC and capability tests against isolated copies. Require
+/// a named assertion failure, so a broken build cannot satisfy the control.
+#[test]
+fn ipc_c6_detect_missing_unmap_and_generation() {
+    let root = repo::root();
+    let run = RunRoot::create(&root.join("out/runs"), "IPC-C6-controls").unwrap();
+    let dir = run.path();
+    let src = dir.join("src");
+    copy_rs(&root.join("kernel/core/src"), &src);
+    let abi = dir.join("libquartz_abi.rlib");
+    compile(
+        Command::new("rustc")
+            .current_dir(&root)
+            .args([
+                "--edition=2024",
+                "--crate-name",
+                "quartz_abi",
+                "--crate-type=rlib",
+                "os-abi/src/lib.rs",
+                "-o",
+            ])
+            .arg(&abi),
+    );
+    let mut evidence = String::new();
+    for (file, needle, replacement, suite, test, reason) in [
+        (
+            "vm/mod.rs",
+            "h.invalidate_live(s, p, leaf.mapping);",
+            "",
+            "ipc",
+            "ipc_c3_revocation_reaches_transfers_aliases_and_waits",
+            "!f.host().leaves",
+        ),
+        (
+            "cap/mod.rs",
+            "s.generation != id.generation() || !live",
+            "!live",
+            "caps",
+            "user_a1_caller_type_rights_and_reuse",
+            "c.lookup(1, a, Kind::Event, R::NONE).is_err()",
+        ),
+    ] {
+        let path = src.join(file);
+        let original = fs::read_to_string(&path).unwrap();
+        assert_eq!(original.matches(needle).count(), 1);
+        for omitted in [false, true] {
+            if omitted {
+                fs::write(&path, original.replace(needle, replacement)).unwrap();
+            }
+            let core = dir.join("libquartz_core.rlib");
+            let bin = dir.join(format!("{suite}-{omitted}{}", std::env::consts::EXE_SUFFIX));
+            let mut rustc = Command::new("rustc");
+            rustc
+                .current_dir(&root)
+                .args(["--edition=2024", "--extern"])
+                .arg(format!("quartz_abi={}", abi.display()));
+            compile(
+                rustc
+                    .args(["--crate-type=rlib", "--crate-name", "quartz_core"])
+                    .arg(src.join("lib.rs"))
+                    .arg("-o")
+                    .arg(&core),
+            );
+            compile(
+                Command::new("rustc")
+                    .current_dir(&root)
+                    .args(["--edition=2024", "--test", "--extern"])
+                    .arg(format!("quartz_abi={}", abi.display()))
+                    .arg("--extern")
+                    .arg(format!("quartz_core={}", core.display()))
+                    .arg(root.join(format!("kernel/core/tests/{suite}.rs")))
+                    .arg("-o")
+                    .arg(&bin),
+            );
+            let result = Command::new(bin).args(["--exact", test]).output().unwrap();
+            let text = String::from_utf8_lossy(&result.stdout);
+            let expected = if omitted { "FAILED" } else { "ok" };
+            assert!(
+                text.contains(&format!("{test} ... {expected}"))
+                    && result.status.success() != omitted,
+                "{text}"
+            );
+            if omitted {
+                let compact = |s: &str| s.split_whitespace().collect::<String>();
+                assert!(compact(&text).contains(&compact(reason)), "{text}");
+            }
+            evidence.push_str(&format!("{test} omission={omitted} expected={expected}\n"));
+        }
+        fs::write(path, original).unwrap();
+    }
+    fs::write(dir.join("guards.txt"), evidence).unwrap();
+}

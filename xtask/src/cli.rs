@@ -448,6 +448,7 @@ mod tests {
                 "quartz-core",
                 "quartz-image",
                 "quartz-x86",
+                "stardust-ipc",
                 "xtask"
             ]
         );

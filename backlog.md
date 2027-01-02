@@ -1015,18 +1015,18 @@ A broken program cannot stop its parent. **Work area** `kernel/hal/x86_64/src/tr
 | M2 | 21/21, MEM-A1–A3, B1–B3, C1–C4 and USER-A1–A3, B1–B3, C1–C5 | None in original scope. QA-A1 also passed. |
 | Hardening | D1–D9, E1–E10, F1–F11, OPS-A1 and OPS-A4 | None (32/32) |
 | Additional hardening | 10/10, G6 indexing and capacity, G1 archive binding, G2 lineage cleanup, G7 cancellation, G3 CPU checks, G4 restricted boot, G5 independent processes, G8 ProcLoad migration, G9 workers and G10 asynchronous supervision | None in this pass. |
-| M3 | 10/15, IPC-A1–A3, OPS-A5, IPC-B1–B5, IPC-C1 | IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5 |
+| M3 | 14/15, IPC-A1–A3, OPS-A5, IPC-B1–B5, IPC-C1–C4 and IPC-C6 | IPC-C5 |
 | M4 | 0/19 | BUS-A1–A3, B1–B4, C1–C3 supervision and drivers. CON-A1–A3, B1–B2, C1–C4 block, input and rescue shell |
 
 **Checkpoint 2026-12-28** G9 and both G10 revisions passed independent reviews, host regressions, QEMU and local CI. One scheduler runs bare init and the 13-child isolation suite. Thread exit preserves siblings. Faults end the whole process. The reviewed G10 baseline admitted four of eight slots per payer. G6 expands this to a maximum of 16 of 32, subject to each budget and a recovery reserve. Supervised starts return immediately. The parent can stop a running child. The child runs preemptibly on a refilling quota. TaskWait still polls for child status. IPC-A3 adds separate event waits. Bare init has no launch grant. The supervised profile still allows one outstanding child.
 
 **Earlier checkpoint** [USER-E8](#user-e8) passed at 097762b. [USER-E10](#user-e10) and [IPC-A1](#ipc-a1) code were captured in 579cf20. Independent reviews passed. The owner authorized M3 and requested a stop before M4. Preserve local edits and check the working tree on resume. Run local locked tests only. No GitHub Actions, real media or hardware.
 
-- **Resume at** [IPC-C2](#ipc-c2). IPC-C1 passed independent review. Preserve working changes, follow AGENTS.md and stop before M4.
-- **Latest verification · 2026-12-31** IPC-C1 approved. 46 core IPC tests and QEMU aliases, deadline and cancellation regressions passed. M2 21/21, hardening 42/42, M3 10/15. No M4 work.
+- **Resume at** [IPC-C5](#ipc-c5). IPC-C6 passed independent review. Preserve working changes, follow AGENTS.md and stop before M4.
+- **Latest verification · 2027-01-02** IPC-C6 approved. 1,000 revocations and restarts, two omission controls, 49 host IPC tests and IPC-B4/C3/C4 regression boots passed. [IPC timings](docs/decisions/ipc-recovery.md). M2 21/21, hardening 42/42, M3 14/15.
 - **Security review** Use synthetic denial tests only. The supplied threat examples motivate USER-G1, IPC-C6 and NET-C3. Ordinary handles cannot turn data into code. Interpreters can still process hostile data and authorized network grants can still be misused. M3 does not establish complete malware prevention. Verify release provenance, confined services, secret separation and egress later. See [ABI and security ownership](#abi-security-followup).
 - **G2 integration** Mappings retain their original issuers. For IPC-A3, B2 and C3, acquire a lineage hold for each pending transfer or wait and separately retain the object. Release the hold on its issuing directory on completion and teardown. On revoke, return every cancelled operation’s holds through Invalidate::cancelled_holds, including off-branch grants. G7 automatically retires matching holds. The G2 and G7 tests model these lifetimes. IPC-B1–B3 exercise real queues and delivery. IPC-C3 still covers end-to-end revocation.
-- **Remaining M3** IPC-C2 → IPC-C3 → IPC-C4 → IPC-C6 → IPC-C5. M4 remains outside this pass.
+- **Remaining M3** IPC-C5. M4 remains outside this pass.
 - **Limits** G6 replaces the static 4 MiB arena with a permanent boot reservation in 2 MiB chunks, capped at 64 MiB. Fragmentation can still cause a charged request to fail. QEMU TCG results establish behavior only. The required independent review is described in AGENTS.md; the guest Clippy checks now run inside `cargo xtask ci`. RIG-B2/B3 remain separate blocked fixtures.
 - **Known limits** D5 tested synthetic 32 GiB and Q35 2 GiB layouts. E1 draws lower-level tables from the frame pool, with two reserved bootstrap roots. D4 recovers precise copy faults on the BSP. IPC-A1 saves x87, SSE, AVX and TLS or traps without XSAVE. Real SMP, CET, AVX-512, AMX and physical CPU qualification remain open.
 - **Later backlog** [Crypto services](docs/decisions/crypto-services.md) are design only. KEY-A3, KEY-B1, KEY-C4, NET-C1 and APP-A5 cover M7–M10. No new crypto dependencies.
@@ -1825,7 +1825,7 @@ A client can revoke a running server’s data access and reconnect after a crash
 <a id="ipc-c2"></a>
 #### IPC-C2 · Publish bounded shared rings
 
-**Priority** P0 · **Status** In progress · **Depends on** [IPC-C1](#ipc-c1)
+**Priority** P0 · **Status** Done · **Depends on** [IPC-C1](#ipc-c1)
 
 - **Doorbells** Use event notifications and WaitMany across ring clients and interrupts. Test a hostile producer changing a descriptor after its single private snapshot. Exhaustively model arming, recheck, publish, wait, signal and peer death. Never spin on one CPU. Any future multicore spin must be bounded and billed to the caller.
 - **Description** Move bulk data without extending the syscall payload. Batch completions and signal only sleeping peers. Recheck after arming to avoid lost wakes. Test batches of 1 and 64, packet sizes, wake counts and tail latency.
@@ -1834,21 +1834,27 @@ A client can revoke a running server’s data access and reconnect after a crash
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C2`
 - **Owner** Codex
 - **Started** 2026-12-31
+- **Evidence** 0416587+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case IPC-C2` · 2027-01-01 PASS Q35 TCG `out/runs/IPC-C2/20270101T142530Z-59316-27686439` and `20270101T142557Z-59316-f8c6723c`. 16 batches of 1×64 and 64×1500 bytes, data/credit signals 2/0 and 16/13, p99 1727317 and 12950927 ns. [Method](docs/decisions/stardust-rings.md). Same command for IPC-C1 and IPC-B5 passed. `cargo test --locked --target-dir target/host-tests -p stardust-ipc --quiet` 6 passed including 54 model paths and all 64 credit thresholds. `cargo test --locked --target-dir target/host-tests -p quartz-core --test ipc ipc_c2 --quiet` and `cargo test --locked --target-dir target/host-tests -p xtask --lib ipc_c2 --quiet` passed multiplex and metrics checks. `cargo xtask layering`, `cargo xtask test-host --case LAB-A3` and `cargo xtask ci` passed `out/evidence/CI/20270101T143016Z/job.json` after correcting the safety comment, workspace inventory and test lint. Independent safety and code reviewers approved, including the correction to wake only at the requested credit threshold. · `out/evidence/review/IPC-C2.txt`
+- **Blocker** None.
 
 <a id="ipc-c3"></a>
 #### IPC-C3 · Connect revocation to users
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-C1](#ipc-c1), [IPC-B2](#ipc-b2)
+**Priority** P0 · **Status** Done · **Depends on** [IPC-C1](#ipc-c1), [IPC-B2](#ipc-b2)
 
 - **Description** Revoke more than table entries.
 - **How to implement** Index descendant CPU mappings, transfers and waits by lineage. Mark unavailable, cancel pending work and unmap before reporting success. Leave a fence hook for DMA. Recheck all live aliases, including data mappings created by IPC.
 - **Acceptance criteria** A read-only child loses active and queued access after revocation. A sibling mapping survives and its charge remains.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C3`
+- **Owner** Codex
+- **Started** 2027-01-01
+- **Evidence** 0416587+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case IPC-C3` · 2027-01-01 PASS Q35 TCG initial 143315Z exit 97 in Grant.transfer did not distinguish the status. Added typed error diagnostics, 143355Z passed at 20 ms. Matched B2's 200 ms lab period to isolate revocation from cold translation. Five final runs passed under `out/runs/IPC-C3/` from `20270101T143442Z-75304-79194d8e` through `20270101T143534Z-76680-e937b669`, same command passed IPC-B2, IPC-B4 and IPC-C1. Both leaves observed, revoked leaf gone, queued move cancelled and sibling usable. `cargo test --locked --target-dir target/host-tests -p quartz-core --quiet` passed including 48 IPC tests and sibling table charges, futex cancellation, fence before unmap. `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites --quiet` passed, guest and host Clippy passed. Independent code and safety reviews approved. DMA hook only, no assigned devices. [Withdrawal semantics](docs/decisions/stardust-rings.md). · `out/evidence/review/IPC-C3.txt`
+- **Blocker** None.
 
 <a id="ipc-c4"></a>
 #### IPC-C4 · Restart a failed service
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-C3](#ipc-c3)
+**Priority** P0 · **Status** Done · **Depends on** [IPC-C3](#ipc-c3)
 
 - **Description** Give init a generation-aware service registry.
 - **Concurrent supervision** Replace the single outstanding child with independently charged records. Keep at least two children running under one supervisor, restart one without interrupting its sibling, check independent wait, stop and fault tokens, and prove that exhausted admission cannot consume recovery capacity.
@@ -1858,27 +1864,37 @@ A client can revoke a running server’s data access and reconnect after a crash
 - **Acceptance criteria** Old endpoints return PeerGone. A new call succeeds and repeated failures stop at the restart ceiling.
 - **Subtree stop** Require explicit supervisor authority over a budget subtree. Close admission first, cancel waits and replies, stop descendants and reclaim after invalidation. Test concurrent creation, repeated stop, an unaffected sibling and an unauthorized caller. Account for quarantined device leases.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C4`
+- **Owner** Codex
+- **Started** 2027-01-01
+- **Evidence** 0416587+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case IPC-C4` · 2027-01-02 PASS Q35 TCG `out/runs/IPC-C4/20270102T024932Z-76264-979e87cb` and `20270102T025004Z-72776-f59f6bbe` (build b0257dd679be9e62). Named startup rollback, separate siblings, pre/post-delivery faults, three failures and denied fourth launch with an open budget, one stale result discarded, repeated subtree stop. `cargo test --locked --target-dir target/host-tests -p stardust-ipc -p quartz-core --quiet` passed. Same test-boot command passed USER-G10, USER-C5, USER-G8, IPC-C3, IPC-C2 and IPC-B4. Initial local CI flagged the inline stopped-ancestor test assertions. Reviewed the inventory including removal of the old rollback expect. `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites --quiet` and `cargo xtask ci` passed (`out/evidence/CI/20270102T025329Z/job.json`). Independent lifecycle and ABI reviews approved after restart admission, callback, budget and grant fixes. Pin retention uses synthetic host charges only. · `out/evidence/review/IPC-C4.txt`
+- **Blocker** None.
 
 <a id="ipc-c5"></a>
 #### IPC-C5 · Prove two-process recovery
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-B5](#ipc-b5), [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4), [RIG-A5](#rig-a5), [IPC-C6](#ipc-c6), [QA-A1](#qa-a1), [OPS-A5](#ops-a5)
+**Priority** P0 · **Status** In progress · **Depends on** [IPC-B5](#ipc-b5), [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4), [RIG-A5](#rig-a5), [IPC-C6](#ipc-c6), [QA-A1](#qa-a1), [OPS-A5](#ops-a5)
 
 - **Description** Close M3 with the plan’s opening demonstration.
 - **How to implement** Transfer a read-only VMO, verify denied write and disk access, revoke while waiting, kill the server and reconnect. Check budgets and emit [QZ:IPC].
 - **Acceptance criteria** The guest completes in bounded time, a missing negative check fails the harness and all temporary grants are gone.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C5`
+- **Owner** Codex
+- **Started** 2027-01-02
 
 <a id="ipc-c6"></a>
 #### IPC-C6 · Stress revocation and restart
 
-**Priority** P0 · **Status** Backlog · **Depends on** [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4)
+**Priority** P0 · **Status** Done · **Depends on** [IPC-C2](#ipc-c2), [IPC-C4](#ipc-c4)
 
 - **Description** Show that revocation and recovery hold under load, beyond one scripted pass.
 - **Security regression** Interleave derive, transfer and revoke at dispatcher boundaries. Try forwarding a reply, escalating startup rights, executing unsealed data, changing RW to RX and writing to sealed code from a different process. Check authority after each denial. Document the init → service → app grant tree and withhold code creation, debug, raw NIC and vault authority by default. Repeat concurrent derive/revoke with SMP-A3/B4.
 - **How to implement** Run several clients on the preemptive single-core scheduler. Over at least 1,000 seeded rounds, revoke access and kill the server at varied points while grants, calls and waits are in flight. Time each kill to the first successful call on the new endpoint. Cross-CPU races belong to [SMP-A3](#smp-a3) and [SMP-B4](#smp-b4).
 - **Acceptance criteria** After each revoke, the old handle, its descendants, queued transfers, shared mappings and futex aliases are all denied while a sibling still works. Object and page budgets return to baseline. The reconnect time distribution is recorded and later runs fail beyond the bound set from the first baseline. Removing the unmap step or the generation check makes the case fail.
 - **Check** `cargo xtask test-boot --arch x86_64 --case IPC-C6`
+- **Owner** Codex
+- **Started** 2027-01-02
+- **Evidence** 0416587+dirty · Windows 11, Rust 1.100.0 · `cargo xtask test-boot --arch x86_64 --case IPC-C6` · 2027-01-02 PASS Q35 TCG `out/runs/IPC-C6/20270102T143609Z-66192-cb5c93e1` build 815a7bc2f73d8db0. [Benchmarks and grant tree](docs/decisions/ipc-recovery.md). Seed 0x6c31, 1,000 balanced rounds and unmaps, 333 queued, 328 delivered, 339 replied at stop. Reconnect µs p50 6498, p95 8377, p99 8827, max 15777. The earlier 200 ms fixture hit completion-only reserve, so this case uses one 240 s accounting window. Both separate IPC-B4 depletion and donation boots passed as did IPC-C3 and IPC-C4. Boot case includes isolated host omission tests for unmap and generation checks, `out/runs/IPC-C6-controls/20270102T143557Z-75520-71a897ea/guards.txt`. `cargo test --locked --target-dir target/host-tests -p quartz-core --test ipc --quiet` 49 passed including caller-paid shared mapping pressure, red before fix. `cargo test --locked --target-dir target/host-tests -p xtask --lib ipc_c6` passed. Clippy and independent accounting, ABI and lifecycle reviews approved. SMP interleavings remain for SMP-A3/B4. · `out/evidence/review/IPC-C6.txt`
+- **Blocker** None.
 
 <a id="bus"></a>
 ## Epic BUS · Supervised drivers and virtual devices

@@ -250,7 +250,13 @@ pub fn nested_target_dir(root: &Path) -> PathBuf {
     root.join("target").join("host-tests")
 }
 
-fn run_cargo_test(root: &Path, package: &str, filter: &str, exact: bool, ignored: bool) -> Outcome {
+pub(crate) fn run_cargo_test(
+    root: &Path,
+    package: &str,
+    filter: &str,
+    exact: bool,
+    ignored: bool,
+) -> Outcome {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root)
         .args(["test", "--locked", "-p", package, "--target-dir"])

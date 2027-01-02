@@ -64,6 +64,7 @@ static mut HEAP: Storage = Storage([0; 4096]);
 /// }
 /// ```
 pub struct Thread<'thread> {
+    pub names: quartz_abi::launch::Names,
     #[cfg(feature = "lab")]
     pub ring: Option<&'thread [core::sync::atomic::AtomicU64]>,
     pub boot: Bootstrap,
@@ -104,7 +105,17 @@ impl Thread<'_> {
         }
         // SAFETY: Loader contract above. Read only the single bootstrap page.
         let bytes = unsafe { core::slice::from_raw_parts(boot as *const u8, 4096) };
-        let (boot, typed) = initial_record(bytes).unwrap_or_else(|_| abort());
+        let mut names = quartz_abi::launch::Names::default();
+        let (boot, typed) = initial_record(bytes).unwrap_or_else(|_| {
+            let (me, slots) = quartz_abi::launch::Names::decode(bytes).unwrap_or_else(|_| abort());
+            names = slots;
+            let mut boot = Bootstrap::new();
+            if let Some(id) = me {
+                boot.count = 1;
+                boot.handles[0] = id.raw();
+            }
+            (boot, true)
+        });
         let storage = if quartz_abi::task::ThreadLayout::from_tls(tls).is_ok() {
             if boot.ipc_page != 0 {
                 abort()
@@ -144,6 +155,7 @@ impl Thread<'_> {
         };
         Self {
             boot,
+            names,
             #[cfg(feature = "lab")]
             ring: None,
             tls,
@@ -251,10 +263,9 @@ unsafe extern "C" fn start(boot: u64, tls: u64, scenario: u64) -> ! {
             && tls == 0x801000
         {
             let addr = quartz_abi::task::MAP_START + ((scenario - 0x87) % 2) * 4096;
-            // SAFETY: Only the C2 lab launcher supplies this V0 entry tuple.
-            // Both roots have 24 aligned, zero-initialized shared pages mapped
-            // RW until exit. Neither receives unmap authority. Both images
-            // access those pages exclusively through aligned atomic u64s.
+            // Only the C2 lab launcher supplies this V0 entry tuple.
+            // SAFETY: 24 aligned, zeroed pages stay RW until exit. Neither
+            // side can unmap. Both images use only aligned atomic u64s.
             thread.ring = Some(unsafe {
                 core::slice::from_raw_parts(
                     addr as *const core::sync::atomic::AtomicU64,

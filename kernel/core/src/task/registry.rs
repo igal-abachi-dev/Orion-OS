@@ -95,6 +95,20 @@ impl<'a, T, const N: usize> Registry<'a, T, N> {
             .position(|&live| !live)
             .filter(|&i| i < 65536)
             .ok_or(Error::Quota)?;
+        self.admit_owner(owner, budget, quota, context, band)
+    }
+    /// An empty foreground slot must not redirect a prebuilt child root.
+    pub(super) fn admit_owner(
+        &mut self,
+        owner: usize,
+        budget: &'a Budget<'a>,
+        quota: &'a CpuQuota<'a>,
+        context: T,
+        band: Band,
+    ) -> Result<ObjectId, Error> {
+        if owner >= 65536 || self.owners.get(owner) != Some(&false) {
+            return Err(Error::Quota);
+        }
         let process = self.processes.insert(
             budget,
             Caller {

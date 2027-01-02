@@ -86,9 +86,67 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
     managed: &mut Child<'a, H, E>,
     cpu: &mut impl Machine<'a, H, E, T, N>,
     child_quota: Option<&'a CpuQuota<'a>>,
+    live: usize,
+) -> Result<()> {
+    drive_group(
+        tasks,
+        caps,
+        core::slice::from_mut(managed),
+        cpu,
+        child_quota,
+        live,
+    )
+}
+
+/// Service slots bind an independent CSpace, root and admission budget.
+/// A stop closes every matching admission gate before cancelling any task.
+fn stop_tree<'a, H: Platform, E: Observer<H>>(
+    children: &mut [Child<'a, H, E>],
+    caps: &mut Caps<'a, H>,
+    raw: u64,
+    supervisor: &crate::mem::Budget<'_>,
+) -> Result<u64> {
+    use quartz_abi::{Kind, Rights};
+    let object = caps
+        .lookup(0, raw.try_into()?, Kind::Budget, Rights::MANAGE)?
+        .object;
+    let scope = *caps.store_mut().budget.get(object, Kind::Budget)?;
+    if supervisor.under(scope) {
+        return Err(Error::Denied);
+    }
+    let mut covered = false;
+    for c in children.iter_mut() {
+        if c.service.is_some_and(|(b, _)| b.under(scope)) {
+            c.sealed = true;
+            covered = true;
+        }
+    }
+    if !covered {
+        return Err(Error::Denied);
+    }
+    scope.close_admission();
+    for c in children.iter_mut() {
+        if c.service.is_some_and(|(b, _)| b.under(scope)) {
+            c.abandon(caps)?;
+        }
+    }
+    Ok(0)
+}
+
+pub fn drive_group<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
+    tasks: &mut Registry<'a, T, N>,
+    caps: &mut Caps<'a, H>,
+    children: &mut [Child<'a, H, E>],
+    cpu: &mut impl Machine<'a, H, E, T, N>,
+    child_quota: Option<&'a CpuQuota<'a>>,
     mut live: usize,
 ) -> Result<()> {
-    let mut pending = None;
+    if !(1..=2).contains(&children.len())
+        || children.iter().enumerate().any(|(i, c)| c.owner != i + 1)
+    {
+        return Err(Error::Invalid);
+    }
+    let mut pending: [Option<(ObjectId, ObjectId, quartz_abi::Rights)>; 2] = [None; 2];
     while live != 0 {
         ipc::drain(caps, tasks, || cpu.now())?;
         events::drain(
@@ -102,23 +160,28 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
                 )
             },
         )?;
-        cpu.observe(Notice::Drained, tasks, caps, managed)?;
+        cpu.observe(Notice::Drained, tasks, caps, &children[0])?;
         let next = sched::next_interrupt(events::next(caps), ipc::next(caps));
         let now = cpu.now();
         if !ipc::prepare(caps, tasks, now)? {
             continue;
         }
         let Some(dispatch) = tasks.select(now, cpu.direct())? else {
-            cpu.observe(Notice::Idle(next.is_some()), tasks, caps, managed)?;
+            cpu.observe(Notice::Idle(next.is_some()), tasks, caps, &children[0])?;
             cpu.idle(sched::next_interrupt(tasks.next_ready(now)?, next));
             continue;
         };
         let id = dispatch.thread;
         #[cfg(feature = "lab")]
-        cpu.observe(Notice::Selection(id, dispatch.direct), tasks, caps, managed)?;
+        cpu.observe(
+            Notice::Selection(id, dispatch.direct),
+            tasks,
+            caps,
+            &children[0],
+        )?;
         #[cfg(feature = "lab")]
         if tasks.boosted(id)? {
-            cpu.observe(Notice::Boosted(id), tasks, caps, managed)?;
+            cpu.observe(Notice::Boosted(id), tasks, caps, &children[0])?;
         }
         let (caller, context) = tasks.context(id)?;
         let trap = cpu.enter(
@@ -137,19 +200,23 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
             Switch::Yield
         };
         tasks.finish(cpu.now(), why)?;
-        let supervised = pending.is_some_and(|(_, child, _)| child == id);
+        let slot = pending
+            .iter()
+            .position(|row| row.is_some_and(|(_, child, _)| child == id));
+        let supervised = slot.is_some();
         if matches!(trap, Trap::Expired | Trap::Interrupt) {
             if matches!(trap, Trap::Interrupt) {
-                cpu.observe(Notice::Interrupt(id, supervised), tasks, caps, managed)?;
+                cpu.observe(Notice::Interrupt(id, supervised), tasks, caps, &children[0])?;
             }
             tasks.service(id, cpu.now())?;
             continue;
         }
-        if let Some((parent, child, rights)) = pending
-            && child == id
+        if let Some(index) = slot
+            && let Some((parent, _, rights)) = pending[index]
         {
-            cpu.observe(Notice::ChildTrap(trap), tasks, caps, managed)?;
+            cpu.observe(Notice::ChildTrap(trap), tasks, caps, &children[0])?;
             if dead {
+                let managed = &mut children[index];
                 let outcome = match trap {
                     Trap::Fault(death) => Ok(death),
                     Trap::Rejected(e) => Err(e),
@@ -164,13 +231,14 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
                 }
                 tasks.service(id, cpu.now())?;
                 tasks.reap(id)?;
-                pending = None;
-                cpu.observe(Notice::Completed, tasks, caps, managed)?;
+                pending[index] = None;
+                cpu.observe(Notice::Completed, tasks, caps, &children[0])?;
                 continue;
             }
         }
         let (caller, context) = tasks.context(id)?;
-        let manager = child_quota.is_some() && caller.owner() == 0;
+        let manager =
+            (child_quota.is_some() || children[0].service.is_some()) && caller.owner() == 0;
         let payer = caller.budget();
         if manager && cpu.intercept(&caps.store_mut().vm, caller, context)? {
             tasks.service(id, cpu.now())?;
@@ -178,10 +246,12 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
         }
         if dead {
             if manager {
-                managed.abandon(caps)?;
-                if let Some((_, child, _)) = pending.take() {
-                    tasks.stop_group(child)?;
-                    tasks.reap(child)?;
+                for (record, slot) in children.iter_mut().zip(&mut pending) {
+                    record.abandon(caps)?;
+                    if let Some((_, child, _)) = slot.take() {
+                        tasks.stop_group(child)?;
+                        tasks.reap(child)?;
+                    }
                 }
             }
             if !caps.store_mut().vm.platform().active(syscall::LAB) {
@@ -193,7 +263,12 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
                 tasks.fault_group(id)?;
                 true
             };
-            cpu.observe(Notice::Exit(id, trap, last, manager), tasks, caps, managed)?;
+            cpu.observe(
+                Notice::Exit(id, trap, last, manager),
+                tasks,
+                caps,
+                &children[0],
+            )?;
             if last {
                 Calls::retire(caps, tasks.caller(id)?)?
             }
@@ -204,7 +279,7 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
                     Notice::Reaped(manager, payer.used() == Default::default()),
                     tasks,
                     caps,
-                    managed,
+                    &children[0],
                 )?;
                 live -= 1;
             }
@@ -240,7 +315,7 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
             match result {
                 Ok(None) => {
                     tasks.park(id)?;
-                    cpu.observe(Notice::Blocked(id, args[2]), tasks, caps, managed)?;
+                    cpu.observe(Notice::Blocked(id, args[2]), tasks, caps, &children[0])?;
                 }
                 value => tasks.context(id)?.1.reply(
                     value.err().map_or(0, |e| e as u64),
@@ -250,7 +325,27 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
             tasks.service(id, cpu.now())?;
             continue;
         }
-        let handled = if manager {
+        let index = if manager {
+            children
+                .iter()
+                .position(|c| c.addresses(caps, op, args))
+                .unwrap_or(0)
+        } else {
+            slot.unwrap_or(0)
+        };
+        let handled = if manager
+            && op == Syscall::TaskStop as u64
+            && quartz_abi::CapId::try_from(args[0])
+                .ok()
+                .and_then(|h| caps.inspect(0, h).ok())
+                .is_some_and(|c| c.object.kind() == quartz_abi::Kind::Budget)
+        {
+            Some(if args[1..] == [0; 5] {
+                stop_tree(children, caps, args[0], payer)
+            } else {
+                Err(Error::Invalid)
+            })
+        } else if manager {
             None
         } else if supervised
             && matches!(
@@ -258,7 +353,7 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
                 Ok(Syscall::TaskStop | Syscall::DeviceControl)
             )
         {
-            Some(managed.syscall(caps, op, args).map(|_| 0))
+            Some(children[index].syscall(caps, op, args).map(|_| 0))
         } else {
             tasks.worker_call(id, caps, op, args, |_, hw, pair| {
                 cpu.make(
@@ -281,26 +376,40 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
                 status: Error::Invalid as u64,
                 words: [0; 4],
             },
-            None if manager => context
-                .calls()
-                .handle(caps, caller.budget(), op, args, managed),
+            None if manager => {
+                context
+                    .calls()
+                    .handle(caps, caller.budget(), op, args, &mut children[index])
+            }
             None => context.calls().local(caps, caller, op, args),
         };
         if let Ok(error) = Error::try_from(r.status) {
             cpu.failure(context, op, error)
         }
         context.reply(r.status, r.words);
-        cpu.observe(Notice::Returned(id, op, r.status), tasks, caps, managed)?;
-        if manager
-            && !managed.running()
-            && let Some((_, child, _)) = pending.take()
-        {
-            tasks.stop_group(child)?;
-            tasks.reap(child)?;
-            cpu.observe(Notice::Stopped, tasks, caps, managed)?;
+        cpu.observe(
+            Notice::Returned(id, op, r.status),
+            tasks,
+            caps,
+            &children[0],
+        )?;
+        if manager {
+            for (record, row) in children.iter().zip(&mut pending) {
+                if !record.running()
+                    && let Some((_, child, _)) = row.take()
+                {
+                    tasks.stop_group(child)?;
+                    tasks.reap(child)?;
+                    cpu.observe(Notice::Stopped, tasks, caps, record)?;
+                }
+            }
         }
+        let managed = &mut children[index];
         if let Some(start) = managed.start.take() {
-            let quota = child_quota.ok_or(Error::Denied)?;
+            let (payer, quota) = managed
+                .service
+                .or_else(|| child_quota.map(|q| (payer, q)))
+                .ok_or(Error::Denied)?;
             let admitted = cpu
                 .make(
                     caps.store_mut().vm.platform(),
@@ -309,14 +418,19 @@ pub fn drive<'a, H: Platform, E: Observer<H>, T: Context, const N: usize>(
                         argument: start.argument,
                     },
                 )
-                .and_then(|context| tasks.admit(payer, quota, context));
+                .and_then(|context| {
+                    tasks.admit_owner(
+                        managed.owner,
+                        payer,
+                        quota,
+                        context,
+                        crate::sched::Band::Normal,
+                    )
+                });
             match admitted {
                 Ok(child) => {
-                    if tasks.caller(child)?.owner() != 1 {
-                        return Err(Error::Busy);
-                    }
-                    pending = Some((id, child, start.rights));
-                    cpu.observe(Notice::Started, tasks, caps, managed)?;
+                    pending[index] = Some((id, child, start.rights));
+                    cpu.observe(Notice::Started, tasks, caps, &children[0])?;
                 }
                 Err(e) => {
                     let status = managed

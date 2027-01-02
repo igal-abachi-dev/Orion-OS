@@ -63,6 +63,7 @@ pub struct Budget<'p> {
     depth: u8,
     high: Cell<bool>,
     changed: Cell<bool>,
+    closed: Cell<bool>,
     stats: [Cell<Usage>; accounting::KINDS],
 }
 #[must_use]
@@ -92,12 +93,12 @@ impl Budget<'static> {
             depth: 0,
             high: Cell::new(false),
             changed: Cell::new(false),
+            closed: Cell::new(false),
             stats: Default::default(),
         })
     }
 }
 impl Budget<'_> {
-    #[cfg(feature = "lab")]
     pub(crate) fn under(&self, root: &Budget<'_>) -> bool {
         core::iter::successors(Some(self), |b| b.reservation.as_ref().map(|c| c.owner))
             .any(|b| core::ptr::eq(b, root))
@@ -148,7 +149,15 @@ impl Budget<'_> {
         }
         self.commit(next);
     }
+    pub(crate) fn close_admission(&self) {
+        self.closed.set(true);
+    }
     pub fn charge(&self, cost: Cost) -> Result<Charge<'_>, Error> {
+        if core::iter::successors(Some(self), |b| b.reservation.as_ref().map(|c| c.owner))
+            .any(|b| b.closed.get())
+        {
+            return Err(Error::Denied);
+        }
         self.debit(cost)?;
         Ok(Charge { owner: self, cost })
     }
@@ -169,6 +178,7 @@ impl Budget<'_> {
             depth: self.depth + 1,
             high: Cell::new(false),
             changed: Cell::new(false),
+            closed: Cell::new(false),
             stats: Default::default(),
         })
     }
@@ -405,4 +415,31 @@ impl<'b> Pool<'b> {
         drop(pages);
         Ok(())
     }
+}
+
+#[test]
+fn ipc_c4_closed_ancestor_refuses_even_guaranteed_capacity_but_retains_pins() {
+    let limit = Cost {
+        pinned: 8,
+        ..Cost::pages(8)
+    };
+    let root = Budget::new(limit, Cost::default()).unwrap();
+    let group = root.child_with_limits(Cost::default(), limit).unwrap();
+    let child = group.child_with_limits(Cost::pages(2), limit).unwrap();
+    let lease = child
+        .charge(Cost {
+            pinned: 1,
+            ..Cost::pages(1)
+        })
+        .unwrap();
+    group.close_admission();
+    group.close_admission();
+    assert!(child.under(&group));
+    assert!(matches!(child.charge(Cost::pages(1)), Err(Error::Denied)));
+    assert!(matches!(child.child(Cost::pages(1)), Err(Error::Denied)));
+    assert_eq!(root.used().pinned, 1);
+    drop(lease);
+    assert_eq!(root.used(), Cost::pages(2));
+    drop(child);
+    assert_eq!(root.used(), Cost::default());
 }

@@ -172,6 +172,17 @@ impl<'a, H: References, const C: usize, const S: usize, const MAX: u32> CSpaces<
     pub fn store_mut(&mut self) -> &mut H {
         &mut self.store
     }
+    /// Audit live handles in the selected guest only, including derived handles.
+    #[cfg(feature = "lab")]
+    pub fn holds_kind(&self, owner: usize, kind: Kind) -> bool {
+        self.range(owner).any(|i| {
+            self.pages[self.pages[i].order]
+                .rows
+                .iter()
+                .filter_map(|row| row.entry.as_ref())
+                .any(|entry| entry.cap.object.kind() == kind)
+        })
+    }
     /// Check a fresh process before publishing any startup grants.
     pub(crate) fn empty(&self, owner: usize) -> bool {
         self.range(owner).all(|i| {

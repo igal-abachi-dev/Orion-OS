@@ -435,3 +435,69 @@ pub(super) fn futex(h: u64, client: bool) -> ! {
     }
     exit(0x73)
 }
+
+pub(super) fn withdraw(t: Thread<'_>, issuer: bool) -> ! {
+    use quartz_abi::{Rights as R, task::MAP_START as A};
+    let [h, back, grant, ..] = t.boot.handles;
+    let read = R::READ | R::MAP;
+    let offer = read | R::GRANT;
+    let end = clock_read().unwrap_or_else(|_| exit(91)) + 3_000_000_000;
+    if issuer {
+        let branch = derive(grant, offer | R::DERIVE | R::REVOKE).unwrap_or_else(|_| exit(92));
+        let leaf = derive(branch, offer).unwrap_or_else(|_| exit(93));
+        let sibling = derive(grant, offer).unwrap_or_else(|_| exit(94));
+        let set = wait_set().unwrap_or_else(|_| exit(95));
+        let gen_id = attach(set, 1, back, 1).unwrap_or_else(|_| exit(96));
+        match Grant.transfer(h, end, &[], &mut [], &[(leaf, offer), (sibling, read)], 0) {
+            Ok([0, 0, 0, 0, 0, 0]) => (),
+            Err(orion_rt::CallError::Known(e)) => exit(110 + e as u64),
+            _ => exit(97),
+        }
+        if wait_many(set, 1, end) != Ok([1, gen_id | (1 << 32), 0, 0]) {
+            exit(98)
+        }
+        if revoke(branch) != Ok(0) {
+            exit(99)
+        }
+        if Call.short(h, end, [3; 4]) != Ok([4, 4, 4, 4, 0, 0]) {
+            exit(100)
+        }
+        exit(0x74)
+    }
+    let msg = Receive
+        .transfer(h, end, &[], &mut [], &[], 2)
+        .unwrap_or_else(|_| exit(101));
+    let [_, count, x, y, badge, token] = msg;
+    let b = A + 4096;
+    if count != 2 || badge != 0xbad6e || shared_page(grant, x, A, 3) != Err(Error::Denied.into()) {
+        exit(102)
+    }
+    if shared_page(grant, x, A, 1) != Ok(0)
+        || shared_page(grant, y, b, 1) != Ok(0)
+        || futex_wait(A, 0, 0) != Err(Error::Timeout.into())
+    {
+        exit(103)
+    }
+    if Reply.medium(token, 0, &[], &mut []) != Ok([0; 6]) {
+        exit(104)
+    }
+    if Grant.transfer(back, end, &[], &mut [], &[(x, read)], 0) != Err(Error::Cancelled.into()) {
+        exit(105)
+    }
+    if object_query(x) != Err(Error::Stale.into())
+        || futex_wait(A, 0, 0) != Err(Error::Invalid.into())
+        || shared_page(grant, x, A, 1) != Err(Error::Stale.into())
+        || futex_wait(b, 0, 0) != Err(Error::Timeout.into())
+        || shared_page(grant, y, b, 0) != Ok(0)
+    {
+        exit(106)
+    }
+    let end_msg = Receive.short(h, end, [0; 4]).unwrap_or_else(|_| exit(107));
+    if end_msg[..4] != [3; 4]
+        || Reply.short(end_msg[5], 0, [4; 4]) != Ok([0; 6])
+        || Receive.short(h, end, [0; 4]) != Err(Error::PeerGone.into())
+    {
+        exit(108)
+    }
+    exit(0x73)
+}

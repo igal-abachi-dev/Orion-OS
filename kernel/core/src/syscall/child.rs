@@ -35,6 +35,10 @@ pub const TOP: u64 = 0x6000_0000;
 pub struct Child<'a, H: Platform, E> {
     pub(super) parent: Space,
     target: Space,
+    pub(crate) owner: usize,
+    pub(crate) service: Option<(&'a Budget<'a>, &'a crate::sched::CpuQuota<'a>)>,
+    pub(super) named: bool,
+    pub(crate) sealed: bool,
     manifest: Option<[u64; 21]>,
     process: Option<ObjectId>,
     bound: Option<&'a Budget<'a>>,
@@ -55,6 +59,10 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         Self {
             parent: LAB,
             target: CHILD,
+            owner: 1,
+            service: None,
+            named: false,
+            sealed: false,
             manifest: None,
             process: None,
             bound: None,
@@ -79,10 +87,54 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
             ..Self::new(evidence)
         }
     }
+    /// Install a private child root and independently budgeted service slot.
+    /// The scheduler, never a user register, supplies the owner and budget.
+    pub fn service_slot(
+        &mut self,
+        owner: usize,
+        budget: &'a Budget<'a>,
+        quota: &'a crate::sched::CpuQuota<'a>,
+    ) -> Checked<()> {
+        if !(1..=2).contains(&owner)
+            || self.bound.is_some()
+            || self.service.is_some()
+            || self.parent != Space(3)
+        {
+            return Err(Error::Invalid);
+        }
+        self.target = Space(3 + owner as u64);
+        self.owner = owner;
+        self.service = Some((budget, quota));
+        Ok(())
+    }
+    pub(crate) fn addresses(&self, caps: &mut Caps<'a, H>, op: u64, args: [u64; 6]) -> bool {
+        let creating = op == Op::ProcCreateEmpty as u64;
+        let Ok(id) = CapId::try_from(args[usize::from(creating)]) else {
+            return false;
+        };
+        let Ok(cap) = caps.inspect(0, id) else {
+            return false;
+        };
+        if creating {
+            return self.service.is_some_and(|(b, _)| {
+                caps.store_mut()
+                    .budget
+                    .get(cap.object, Kind::Budget)
+                    .is_ok_and(|target| core::ptr::eq(*target, b))
+            });
+        }
+        self.process == Some(cap.object)
+            || self.thread == Some(cap.object)
+            || self.reserved_reply == Some(id)
+            || self.life.pending() == Some(id)
+    }
     /// Constrain the boot manager to the exact sealed layout, including
     /// handle generations. Compare the private snapshot before any effect.
     pub fn bind_manifest(&mut self, words: [u64; 21]) {
         self.manifest = Some(words);
+    }
+    pub fn inherit_manifest(&mut self, primary: &Self) {
+        self.manifest = primary.manifest;
     }
     // The process and thread each have exactly one management handle. The
     // child receives only a separate WAIT reference to its process.
@@ -132,9 +184,9 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         // slots in its own namespace after mapping invalidation.
         self.grant = None;
         if self.entry != 0 {
-            ipc::retire(caps, 1);
-            events::retire(caps, 1);
-            caps.close_owner(1);
+            ipc::retire(caps, self.owner);
+            events::retire(caps, self.owner);
+            caps.close_owner(self.owner);
         } else {
             caps.collect_lineage();
         }
@@ -218,6 +270,9 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         }
         match op {
             Op::ProcLoad => {
+                if (!self.named && args[3..] != [0; 3]) || args[5] != 0 {
+                    return Err(Error::Invalid);
+                }
                 let proc = caps.lookup(0, id, Kind::Process, Rights::MANAGE)?;
                 if self.bound.is_none() || Some(proc.object) != self.process {
                     return Err(Error::Denied);
@@ -225,8 +280,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
                 if self.entry != 0 || self.life.terminal() {
                     return Err(Error::Busy);
                 }
-                if args[3..] != [0; 3] || !(88..=quartz_abi::launch::MAX as u64).contains(&args[2])
-                {
+                if !(88..=quartz_abi::launch::MAX as u64).contains(&args[2]) {
                     return Err(Error::Invalid);
                 }
                 let mut buf = [0; quartz_abi::launch::MAX];
@@ -248,8 +302,23 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
                     self.evidence.event(Event::Denied);
                     return Err(Error::Denied);
                 }
-                self.grant =
-                    Construction::begin(caps, self.parent, self.target)?.load(b, proc, &image)?;
+                let offers = if self.named {
+                    let n = usize::try_from(args[4]).map_err(|_| Error::Invalid)?;
+                    if !(1..=4).contains(&n) {
+                        return Err(Error::Invalid);
+                    }
+                    let mut bytes = [0; 96];
+                    let rows = &mut bytes[..n * 24];
+                    caps.store_mut()
+                        .vm
+                        .copy(b, self.parent, args[3], Buffer::FromUser(rows))?;
+                    Some(quartz_abi::launch::Offers::decode(rows, n)?)
+                } else {
+                    None
+                };
+                let payer = self.service.map_or(b, |p| p.0);
+                self.grant = Construction::begin(caps, self.parent, self.target, self.owner)?
+                    .load(b, proc, &image, payer, offers)?;
                 self.entry = image.entry;
                 Ok(0)
             }
@@ -265,11 +334,19 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
                 let budget = caps.lookup(0, args[1].try_into()?, Kind::Budget, Rights::MANAGE)?;
                 if !core::ptr::eq(
                     *caps.store_mut().budget.get(budget.object, Kind::Budget)?,
-                    b,
+                    self.service.map_or(b, |p| p.0),
                 ) {
                     return Err(Error::Denied);
                 }
-                quartz_abi::launch::negotiate(args[2], args[3])?;
+                if self.sealed {
+                    return Err(Error::Denied);
+                }
+                let named = self.service.is_some()
+                    && args[2] == quartz_abi::launch::MAJOR
+                    && args[3] == quartz_abi::launch::NAMED;
+                if !named {
+                    quartz_abi::launch::negotiate(args[2], args[3])?;
+                }
                 if args[4..] != [0, 0] {
                     return Err(Error::Invalid);
                 }
@@ -279,6 +356,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
                 self.evidence.begin(caps, b);
                 let proc = caps.store_mut().processes.insert(b, false)?;
                 let parent = publish(caps, b, proc, Rights::MANAGE | Rights::WAIT)?;
+                self.named = named;
                 self.process = Some(proc);
                 self.bound = Some(b);
                 Ok(parent.raw())
@@ -301,7 +379,7 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
                 {
                     return Err(Error::Invalid);
                 }
-                let charge = b.charge(Cost {
+                let charge = self.service.map_or(b, |s| s.0).charge(Cost {
                     threads: 1,
                     ..Cost::default()
                 })?;
@@ -393,7 +471,9 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
             None
         };
         self.life.finish(death, reply)?;
-        if self.life.terminal() {
+        // The fault token lives in the supervisor namespace. Release
+        // dead receivers now, before the supervisor can wait on them.
+        if self.life.terminal() || self.service.is_some() {
             self.release(caps);
         }
         Ok(())
@@ -415,12 +495,12 @@ impl<'a, H: Platform, E: Observer<H>> Child<'a, H, E> {
         let Ok(id) = CapId::try_from(raw) else {
             return Error::Invalid;
         };
-        match caps.lookup(1, id, kind, Rights::MANAGE) {
+        match caps.lookup(self.owner, id, kind, Rights::MANAGE) {
             Err(e) => {
                 if e == Error::Denied
                     && self.grant == Some(id)
                     && caps
-                        .lookup(1, id, Kind::Process, Rights::WAIT)
+                        .lookup(self.owner, id, Kind::Process, Rights::WAIT)
                         .is_ok_and(|cap| {
                             Some(cap.object) == self.process && cap.rights == Rights::WAIT
                         })

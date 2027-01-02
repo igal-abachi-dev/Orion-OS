@@ -107,6 +107,9 @@ fn exact_trace(data: &str, e: &Expectation, build: &str) -> bool {
             || marker.starts_with("[QZ:GROUP]")
             || marker == "[QZ:INIT] restricted exit=0"
             || marker == "[QZ:HALT] unqualified CPU"
+            || marker.starts_with("[QZ:DENY]")
+            || marker == "[QZ:LOG] stardust online"
+            || marker.starts_with("[QZ:IPC] readonly")
             || marker == "[QZ:USER]";
         if isolation_record && line.strip_suffix(&suffix) != Some(marker.as_str()) {
             return false;
@@ -272,6 +275,132 @@ fn ipc_b5_validate_latency() {
         assert_eq!(handoff_sample(&row.replace(from, to)), None);
     }
 }
+#[test]
+fn ipc_c2_ring_counts_require_one_complete_sample() {
+    let row = "[QZ:RING] batch=64 bytes=1500 rounds=16 data=16 credit=15 p99=8 build=abc run=test";
+    assert_eq!(ring_sample(row, 52), Some(()));
+    assert_eq!(ring_sample(row, 51), None);
+    assert_eq!(ring_sample(&format!("{row}\n{row}"), 52), None);
+    for (old, new) in [
+        ("credit=15", "credit=16"),
+        ("data=16", "data=0"),
+        ("p99=8", "p99=0"),
+        ("bytes=1500", "bytes=64"),
+        ("rounds=16", "rounds=1"),
+    ] {
+        assert_eq!(ring_sample(&row.replace(old, new), 52), None);
+    }
+}
+fn add_recovery_markers(e: &mut Expectation) {
+    e.markers.extend(
+        [
+            "[QZ:LOG] stardust online",
+            "[QZ:DENY] vmo write",
+            "[QZ:DENY] disk control",
+            "[QZ:IPC] readonly revoked peer-gone reconnected reclaimed",
+        ]
+        .map(String::from),
+    );
+}
+#[test]
+fn ipc_c5_requires_both_denials_and_final_recovery() {
+    let mut e = quartz_expectation("lab", &[]);
+    add_recovery_markers(&mut e);
+    let expected = [
+        "[QZ:LOG] stardust online",
+        "[QZ:DENY] vmo write",
+        "[QZ:DENY] disk control",
+        "[QZ:IPC] readonly revoked peer-gone reconnected reclaimed",
+    ];
+    let check = |rows: &[&str]| {
+        exact_trace(
+            &rows
+                .iter()
+                .map(|s| format!("{s} build=aa run=lab\n"))
+                .collect::<String>(),
+            &e,
+            "aa",
+        )
+    };
+    assert!(check(&expected));
+    for i in 0..expected.len() {
+        let mut partial = expected.to_vec();
+        partial.remove(i);
+        assert!(!check(&partial));
+        let mut forged = expected;
+        forged[i] = match i {
+            1 => "[QZ:DENY] vmo write skipped",
+            2 => "[QZ:DENY] disk control skipped",
+            _ => "unexpected",
+        };
+        assert!(!check(&forged));
+    }
+}
+#[test]
+fn ipc_c6_reconnect_evidence_is_complete_and_bounded() {
+    let good = "[QZ:STRESS] seed=6c31 rounds=1000 unmapped=1000 balanced=1000 phases=333,328,339 us=1,2,3,4 build=b run=r";
+    assert!(stress_sample(good).is_some());
+    for bad in [
+        good.replace("333,328,339", "332,329,339"),
+        good.replace("1,2,3,4", "1,2,23189,23190"),
+        good.replace("1,2,3,4", "1,2,3,130609"),
+        good.replace("balanced=1000", "balanced=999"),
+        good.replace("1,2,3,4", "1,3,2,4"),
+        good.replace("1,2,3,4", "1,2,3,999999999"),
+        good.replace("unmapped=1000", "unmapped=999"),
+        format!("{good}\n{good}"),
+    ] {
+        assert!(stress_sample(&bad).is_none(), "{bad}");
+    }
+}
+fn stress_sample(serial: &str) -> Option<()> {
+    let mut lines = serial.lines().filter(|l| l.contains("[QZ:STRESS]"));
+    let row = lines
+        .next()?
+        .strip_prefix("[QZ:STRESS] seed=6c31 rounds=1000 unmapped=1000 balanced=1000 phases=")?;
+    let (phases, tail) = row.split_once(" us=")?;
+    let (times, _) = tail.split_once(" build=")?;
+    let parse = |s: &str| {
+        s.split(',')
+            .map(str::parse::<u32>)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()
+    };
+    let phases = parse(phases)?;
+    let times = parse(times)?;
+    (lines.next().is_none()
+        && phases == [333,328,339]
+        && times.len() == 4
+        && times.is_sorted()
+        && times[0] > 0
+        // Q35 baseline with scheduling margins in ipc-recovery.md.
+        && times[2] <= 4*5797 && times[3] <= 16*8163)
+        .then_some(())
+}
+fn ring_sample(serial: &str, variant: u8) -> Option<()> {
+    let mut rows = serial.lines().filter_map(|s| s.strip_prefix("[QZ:RING] "));
+    let mut fields = rows
+        .next()?
+        .split_once(" build=")?
+        .0
+        .split_ascii_whitespace();
+    let mut value = |key: &str| fields.next()?.strip_prefix(key)?.parse::<u64>().ok();
+    let batch = value("batch=")?;
+    let bytes = value("bytes=")?;
+    let rounds = value("rounds=")?;
+    let data = value("data=")?;
+    let credit = value("credit=")?;
+    let tail = value("p99=")?;
+    (matches!(
+        (variant, batch, bytes, credit),
+        (51, 1, 64, 0) | (52, 64, 1500, 0..=15)
+    ) && rounds == 16
+        && (1..=16).contains(&data)
+        && tail > 0
+        && fields.next().is_none()
+        && rows.next().is_none())
+    .then_some(())
+}
 fn handoff_sample(row: &str) -> Option<u8> {
     let mut fields = row
         .strip_prefix("[QZ:HANDOFF] ")?
@@ -359,7 +488,7 @@ fn check(
         root,
         !bare,
         !bare
-            && case.starts_with("USER-")
+            && (case.starts_with("USER-") || case == "IPC-C5")
             && case != "USER-F11"
             && case != "USER-B3"
             && !matches!(case, "USER-C1")
@@ -424,8 +553,8 @@ fn check(
             "MEM-C4" => 3,
             "USER-B3" => 4,
             "OPS-A5" | "USER-C1" | "IPC-A1" | "IPC-A2" | "IPC-A3" | "IPC-B1" | "IPC-B2"
-            | "IPC-B3" | "IPC-B4" | "IPC-B5" | "IPC-C1" | "IPC-C2" | "USER-G3" | "USER-G5"
-            | "USER-G9" => 5,
+            | "IPC-B3" | "IPC-B4" | "IPC-B5" | "IPC-C1" | "IPC-C2" | "IPC-C3" | "IPC-C4"
+            | "IPC-C5" | "IPC-C6" | "USER-G3" | "USER-G5" | "USER-G9" => 5,
             "USER-C2" => 6,
             "USER-E8" if variant == 18 => 7,
             "USER-C3" | "USER-E4" => 7,
@@ -482,6 +611,26 @@ fn check(
         }
         if case == "USER-E7" {
             e.markers.push("[QZ:CPU] tsd pce-off".into());
+        }
+        if case == "IPC-C5" {
+            add_recovery_markers(&mut e);
+        }
+        if case == "IPC-C6" {
+            e.deadline = Duration::from_secs(240);
+            e.progress_timeout = Duration::from_secs(210);
+            e.markers.push(
+                "[QZ:STRESS] seed=6c31 rounds=1000 unmapped=1000 balanced=1000 phases=".into(),
+            );
+        }
+        if case == "IPC-C4" {
+            e.markers.push(
+                "[QZ:RESTART] named siblings fault stale discarded=1 reconnected ceiling subtree"
+                    .into(),
+            );
+        }
+        if case == "IPC-C3" {
+            e.markers
+                .push("[QZ:REVOKE] alias gone queued cancelled sibling live".into());
         }
         if case == "IPC-C2" {
             let (batch, size) = if variant == 51 { (1, 64) } else { (64, 1500) };
@@ -776,6 +925,12 @@ fn check(
                         .ok_or_else(|| BootError::GuestEvent("invalid CPU sample".into()))?,
                 );
             }
+            if case=="IPC-C6" && stress_sample(&serial).is_none(){
+                return Err(BootError::GuestEvent("invalid restart distribution".into()));
+            }
+            if case=="IPC-C2" && ring_sample(&serial,variant).is_none(){
+                return Err(BootError::GuestEvent("invalid ring metrics".into()));
+            }
             if case=="IPC-B5" {
                 let mut modes=serial.lines().filter_map(handoff_sample);
                 let first=u8::from(variant==49);
@@ -868,7 +1023,7 @@ fn check(
         ]
         .map(String::from)
         .to_vec(),
-        seed: 1,
+        seed: if case == "IPC-C6" { 0x6c31 } else { 1 },
         target: "x86_64/q35".into(),
         mode: Mode::Qemu,
         assertions: vec![Assertion {
@@ -909,6 +1064,9 @@ fn check(
                     | "USER-C5",
                     true,
                 ) => "user-isolation-no-log",
+                ("IPC-C5", _) => "readonly-denials-revoke-reconnect",
+                ("IPC-C6", _) => "seeded-revoke-restart",
+                ("IPC-C4", _) => "supervised-restart",
                 ("MEM-C4", false) => "user-copy",
                 ("MEM-C3", false) => "shared-rollback",
                 ("MEM-C2", _) => match variant {
@@ -973,6 +1131,10 @@ pub fn quartz(root: &Path, case: &str) -> Outcome {
         "IPC-B5" => &[48, 49],
         "IPC-C1" => &[50],
         "IPC-C2" => &[51, 52],
+        "IPC-C3" => &[53],
+        "IPC-C4" => &[54],
+        "IPC-C6" => &[55],
+        "IPC-C5" => &[56],
         "IPC-A2" => &[23],
         "USER-G3" => &[24, 25, 26],
         "USER-G4" => &[27, 28, 29, 30],

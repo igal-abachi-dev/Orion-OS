@@ -109,7 +109,7 @@ or Other(raw) for an unrecognized nonzero u64. Neither implies retry.
 | VmoCreate / VmoSeal | Bound budget MANAGE / CodeFactory MANAGE and source rights listed below |
 | VmMap / VmProtect / VmUnmap | MAP on both objects, authorized access for map or protect, exact original extent for protect or unmap |
 | ProcCreateEmpty | Manager MANAGE and bound budget MANAGE |
-| ProcLoad | Process MANAGE and same-budget source VMOs with MAP and requested rights |
+| ProcLoad | Process MANAGE, authorized template VMOs with MAP and requested rights, GRANT and DERIVE for each named offer |
 | ThreadCreate / ThreadStart | Process MANAGE / thread MANAGE |
 | TaskStop / TaskWait / FaultReply | MANAGE / WAIT plus MANAGE to obtain a fault token / single-use CALL |
 | ThreadExit / DebugLog | Calling thread only / explicit WRITE in lab-log only |
@@ -414,10 +414,43 @@ and transfer policy. Neither extension accepts a raw space index.
   V1 gives the runtime a private zeroed heap page after TLS (0x802000),
   outside all supplied VMOs. No shared IPC page is implied.
 
+### Named service launch (IPC-C4)
+
+ProcCreateEmpty also accepts major 1 with features 3 (typed plus named)
+on a supervisor's configured service budget. ProcLoad words four and five
+then supply the pointer and count of one to four 24-byte rows. Word six
+remains zero. Each little-endian row contains a unique name (2 SERVICE,
+3 DATA, 4 AUX, 5 CONTROL), a source CapId and a nonempty rights mask.
+The source must permit GRANT, DERIVE and all requested rights. Endpoint offers
+allow CALL/RECEIVE, event offers WAIT/SIGNAL and VMO offers READ/MAP/WRITE.
+Sealed VMOs forbid WRITE. A failed batch rolls back every staged grant.
+
+IPC-C6 adds a local request in the named profile. A CONTROL row naming
+the exact process being loaded with MANAGE and requesting only MAP
+creates a fresh MAP handle for the child's own space. This uses the
+same explicit construction authority as SELF_WAIT. It transfers no
+supervisor address space. Dynamic VmMap charges the calling budget for
+region storage, alias rows and page tables, including shared VMOs.
+The image manifest stays at features 1. The startup page header becomes
+(1, 72, 3, tag, handle) followed by four u64 handles in name order, with
+zero for absence. The original v0 and 40-byte v1 forms remain distinct.
+Retired ProcCreate (16) remains unsupported.
+
+The two supervised slots use independent runtime budgets and CPU quotas.
+The supervisor pays for the sealed template and its own management records
+and handles. Shared template mappings follow the supervisor-owned VMO.
+Each service pays for its private data and mappings, grants and
+execution resources. TaskStop also accepts a supervisor's bound MANAGE
+budget handle. It closes subtree admission before stopping live members,
+cancels outstanding work and leaves siblings runnable. A repeated stop is
+idempotent. Existing pin charges remain until their leases actually drop.
+No physical device assignment is enabled in this profile.
+
 ## Task completion and fault supervision
 
 ABI v0 keeps the registered operation numbers. The initial supervision
-profile supports one child at a time. ThreadCreate word three is a
+profile supports one child at a time, with two independent records in
+the named service profile. ThreadCreate word three is a
 user-selected argument (initial child RDX) and word four is zero or
 SUPERVISE (1). Only the process manager with MANAGE may request supervision.
 ThreadExit ends the calling thread with the low 32 bits of its first word.

@@ -18,26 +18,35 @@ pub(super) struct Construction<'c, 'a, H: Platform> {
     parent: Space,
     target: Space,
     caps: &'c mut Caps<'a, H>,
+    owner: usize,
     grant: Option<CapId>,
+    committed: bool,
     switched: bool,
 }
 impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
-    pub(super) fn begin(caps: &'c mut Caps<'a, H>, parent: Space, target: Space) -> Checked<Self> {
-        if !caps.empty(1) || !caps.store_mut().vm.platform().active(parent) {
+    pub(super) fn begin(
+        caps: &'c mut Caps<'a, H>,
+        parent: Space,
+        target: Space,
+        owner: usize,
+    ) -> Checked<Self> {
+        if !caps.empty(owner) || !caps.store_mut().vm.platform().active(parent) {
             return Err(Error::Busy);
         }
         Ok(Self {
             parent,
             target,
             caps,
+            owner,
+            committed: false,
             grant: None,
             switched: false,
         })
     }
     fn self_wait(&mut self, b: &'a Budget<'a>, proc: ObjectId) -> Checked<CapId> {
-        let grant = self.caps.grant(1, b, proc, Rights::WAIT)?;
+        let grant = self.caps.grant(self.owner, b, proc, Rights::WAIT)?;
         self.grant = Some(grant);
-        let cap = self.caps.inspect(1, grant)?;
+        let cap = self.caps.inspect(self.owner, grant)?;
         if cap.object != proc || cap.rights != Rights::WAIT || cap.badge.is_some() {
             return Err(Error::Denied);
         }
@@ -50,6 +59,8 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         b: &'a Budget<'a>,
         proc: crate::cap::Resolved,
         image: &quartz_abi::launch::Image,
+        payer: &'a Budget<'a>,
+        offers: Option<quartz_abi::launch::Offers>,
     ) -> Checked<Option<CapId>> {
         if image.stack != TOP {
             return Err(Error::Invalid);
@@ -94,6 +105,48 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
         }
         if !executable {
             return Err(Error::Denied);
+        }
+        let b = payer;
+        let mut names = quartz_abi::launch::Names::default();
+        if let Some(ref offers) = offers {
+            for (tag, h, bits) in offers.iter() {
+                let object = self.caps.inspect(0, h)?.object;
+                let kind = object.kind();
+                // Explicit self-space request. Like SELF_WAIT this creates a
+                // local handle, never a reference to the supervisor's root.
+                if kind == Kind::Process {
+                    if tag != quartz_abi::launch::CONTROL
+                        || object != proc.object
+                        || bits != Rights::MAP.bits()
+                    {
+                        return Err(Error::Denied);
+                    }
+                    self.caps.lookup(0, h, Kind::Process, Rights::MANAGE)?;
+                    let space = self.caps.store_mut().space.insert(b, self.target)?;
+                    let new = self.caps.grant(self.owner, b, space, Rights::MAP);
+                    self.caps.store_mut().release(space);
+                    names.insert(tag, new?)?;
+                    continue;
+                }
+                if !matches!(kind, Kind::Endpoint | Kind::Vmo | Kind::Event) {
+                    return Err(Error::Denied);
+                }
+                let rights = Rights::decode(kind, bits)?;
+                let allowed = match kind {
+                    Kind::Endpoint => Rights::CALL | Rights::RECEIVE,
+                    Kind::Vmo => Rights::READ | Rights::MAP | Rights::WRITE,
+                    _ => Rights::WAIT | Rights::SIGNAL,
+                };
+                allowed.require(rights)?;
+                if kind == Kind::Vmo
+                    && bits & Rights::WRITE.bits() != 0
+                    && self.caps.store_mut().vm.query(object)?.1
+                {
+                    return Err(Error::Denied);
+                }
+                let new = self.caps.derive_to(0, self.owner, b, h, rights)?;
+                names.insert(tag, new)?;
+            }
         }
         if image.grant == quartz_abi::launch::SELF_WAIT {
             self.self_wait(b, proc.object)?;
@@ -152,7 +205,11 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
             )?;
         }
         load_into(vm, b, self.target, TLS + PAGE, PAGE, &[], Access::ReadWrite)?;
-        self.runtime(b, &quartz_abi::launch::startup(self.grant))?;
+        if offers.is_some() {
+            self.runtime(b, &names.encode(self.grant))?;
+        } else {
+            self.runtime(b, &quartz_abi::launch::startup(self.grant))?;
+        }
         #[cfg(feature = "lab")]
         {
             let mut page = [0; 4096];
@@ -160,11 +217,16 @@ impl<'c, 'a, H: Platform> Construction<'c, 'a, H> {
                 .store_mut()
                 .vm
                 .copy(b, self.target, BOOT, Buffer::FromUser(&mut page))?;
-            if quartz_abi::launch::decode_startup(&page)? != self.grant {
+            if offers.is_some() {
+                if quartz_abi::launch::Names::decode(&page)? != (self.grant, names) {
+                    return Err(Error::Invalid);
+                }
+            } else if quartz_abi::launch::decode_startup(&page)? != self.grant {
                 return Err(Error::Invalid);
             }
         }
         self.restore();
+        self.committed = true;
         Ok(self.grant.take())
     }
 
@@ -217,8 +279,9 @@ impl<H: Platform> Drop for Construction<'_, '_, H> {
             self.caps.store_mut().vm.retire_space(self.target);
             self.caps.collect_lineage();
         }
-        if let Some(id) = self.grant.take() {
-            self.caps.close(1, id).expect("reserved child slot");
+        // This namespace was empty on entry and cannot run until commit.
+        if !self.committed {
+            self.caps.close_owner(self.owner);
         }
     }
 }

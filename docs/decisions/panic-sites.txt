@@ -17,8 +17,18 @@ kernel/core/src/cap/mod.rs self.close(id).expect("slotownsreference")
 kernel/core/src/cap/tree.rs assert_eq!(ticket(&next),Err(Error::Quota));
 kernel/core/src/cap/tree.rs assert_eq!(ticket(&next),Ok(u64::MAX-1));
 kernel/core/src/mem/budget.rs .expect("monotonerefund");
+kernel/core/src/mem/budget.rs .unwrap();
+kernel/core/src/mem/budget.rs assert!(child.under(&group));
+kernel/core/src/mem/budget.rs assert!(matches!(child.charge(Cost::pages(1)),Err(Error::Denied)));
+kernel/core/src/mem/budget.rs assert!(matches!(child.child(Cost::pages(1)),Err(Error::Denied)));
+kernel/core/src/mem/budget.rs assert_eq!(root.used(),Cost::default());
+kernel/core/src/mem/budget.rs assert_eq!(root.used(),Cost::pages(2));
+kernel/core/src/mem/budget.rs assert_eq!(root.used().pinned,1);
 kernel/core/src/mem/budget.rs assert_eq!(self.owned[i]&mask,0);
+kernel/core/src/mem/budget.rs letchild=group.child_with_limits(Cost::pages(2),limit).unwrap();
+kernel/core/src/mem/budget.rs letgroup=root.child_with_limits(Cost::default(),limit).unwrap();
 kernel/core/src/mem/budget.rs letnext=self.used().subtract(cost).expect("livecharge");
+kernel/core/src/mem/budget.rs letroot=Budget::new(limit,Cost::default()).unwrap();
 kernel/core/src/mem/budget.rs map.free(frame).expect("exclusivelease");
 kernel/core/src/mem/budget.rs self.limit.subtract(self.used()).expect("budgetinvariant")
 kernel/core/src/mem/index.rs .expect("liveindexedrow")
@@ -58,7 +68,6 @@ kernel/core/src/sched/quota.rs letserver=parent.child(30,100).unwrap().with_comp
 kernel/core/src/syscall/calls.rs .expect("checkedexclusiveseal");
 kernel/core/src/syscall/child.rs caps.close(0,id).expect("exclusivereservedreply");
 kernel/core/src/syscall/child/build.rs .expect("restoreparentroot");
-kernel/core/src/syscall/child/build.rs self.caps.close(1,id).expect("reservedchildslot");
 kernel/core/src/syscall/ipc.rs assert!(
 kernel/core/src/syscall/ipc/inheritance.rs assert_eq!(connect(&chain,4,0),Err(Error::Busy));
 kernel/core/src/syscall/ipc/inheritance.rs assert_eq!(connect(&chain,4,5),Err(Error::Quota));

@@ -140,6 +140,22 @@ pub fn run_builtin(name: &str, arch: Option<&str>) -> Outcome {
         ("ipc-b5", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-B5"),
         ("ipc-c1", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-C1"),
         ("ipc-c2", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-C2"),
+        ("ipc-c3", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-C3"),
+        ("ipc-c4", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-C4"),
+        ("ipc-c6", Some("x86_64")) => {
+            match crate::cases::run_cargo_test(
+                &root,
+                "xtask",
+                "ipc_c6_detect_missing_unmap_and_generation",
+                true,
+                false,
+            ) {
+                Outcome::Pass { ran: 1 } => crate::qemu::boot::quartz(&root, "IPC-C6"),
+                Outcome::Pass { .. } => Outcome::Fail("expected one stress control".into()),
+                other => other,
+            }
+        }
+        ("ipc-c5", Some("x86_64")) => crate::qemu::boot::quartz(&root, "IPC-C5"),
         ("boot-c1", Some("x86_64")) => crate::qemu::boot::quartz(&root, "BOOT-C1"),
         ("lab-c5", Some(a)) => crate::qemu::boot::lab_c5(&root, a),
         ("rig-b2", _) => crate::trust::vm::rig_b2(&root),

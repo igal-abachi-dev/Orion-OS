@@ -109,7 +109,7 @@ pub(super) enum Profile {
 pub(super) fn start(setup: &mut Setup, pool: &Pool<'static>, archive: &[u8]) -> Checked<()> {
     #[cfg(feature = "lab")]
     let profile = match handoff::fault() {
-        40..=52 => Profile::Rendezvous,
+        40..=53 => Profile::Rendezvous,
         37..=39 => Profile::Events,
         33 => Profile::Workers,
         34 => Profile::Group,
@@ -149,9 +149,13 @@ pub(super) fn group(
     // depletion and cancellation with the normal 20 ms period.
     #[cfg(feature = "lab")]
     let period = match (profile, handoff::fault()) {
+        (Profile::Init, 54 | 56) => 200_000_000,
+        // Keep the full stress run in one accounting window. Completion
+        // reserves permit only replies, while this fixture kills mid-call.
+        (Profile::Init, 55) => 240_000_000_000,
         (Profile::Rendezvous, 40 | 41) => 2_000_000_000,
         (Profile::Rendezvous, 48 | 49) => 8_000_000_000,
-        (Profile::Rendezvous, 42..=46) => 200_000_000,
+        (Profile::Rendezvous, 42..=46 | 53) => 200_000_000,
         _ => 20_000_000,
     };
     #[cfg(not(feature = "lab"))]
@@ -254,9 +258,19 @@ fn launch_group<'a>(
     }
 
     if profile == Profile::Init {
+        #[cfg(feature = "lab")]
+        if matches!(handoff::fault(), 54..=56) {
+            user.attach(quartz_core::hal::Space(4), &banks[1])?;
+            user.attach(quartz_core::hal::Space(5), &banks[2])?;
+        } else {
+            user.attach(quartz_core::hal::Space(4), &banks[0])?;
+        }
+        #[cfg(not(feature = "lab"))]
         user.attach(quartz_core::hal::Space(4), &banks[0])?;
     }
-    let mut managed = Managed::in_registry(Default::default());
+    let managed = Managed::in_registry(Default::default());
+    #[cfg(feature = "lab")]
+    let mut managed = managed;
     let mut caps = Caps::for_owners(
         Inventory::new(Memory::new(pool, user)),
         supervisor,
@@ -289,7 +303,7 @@ fn launch_group<'a>(
         [0; 2]
     };
     #[cfg(feature = "lab")]
-    let reverse = if profile == Profile::Rendezvous && handoff::fault() == 46 {
+    let reverse = if profile == Profile::Rendezvous && matches!(handoff::fault(), 46 | 53) {
         let root = syscall::ipc::create(&mut caps, tasks.caller(ids[0].ok_or(Error::Invalid)?)?)?;
         let call = caps.derive(0, &banks[0], root, Rights::CALL, None)?;
         let recv = caps.derive_to(0, 1, &banks[1], root, Rights::RECEIVE)?;
@@ -344,6 +358,71 @@ fn launch_group<'a>(
                     &mut managed,
                     &mut context.frame,
                 )?;
+                if matches!(handoff::fault(), 54..=56) {
+                    for bank in &banks[1..=2] {
+                        let object = caps.store_mut().budget.insert(&banks[0], bank)?;
+                        boot.handles[boot.count as usize] =
+                            caps.grant(0, &banks[0], object, Rights::MANAGE)?.raw();
+                        boot.count += 1;
+                        caps.store_mut().release(object);
+                    }
+                    context.frame.rdx = 8;
+                    if matches!(handoff::fault(), 55 | 56) {
+                        // Fixture-only delegable data and a read-only view of
+                        // the sealed code template. No factory or EXECUTE grant.
+                        let b = &banks[0];
+                        let root = caps.store_mut().vm.create(b, Rights::MANAGE, PAGE)?;
+                        let rights = Rights::READ | Rights::MAP | Rights::DERIVE | Rights::GRANT;
+                        let data = caps.grant(0, b, root, rights | Rights::REVOKE)?;
+                        caps.store_mut().release(root);
+                        let n = boot.count as usize;
+                        boot.handles[n] = data.raw();
+                        if handoff::fault() == 55 {
+                            let code = caps.inspect(0, boot.handles[n - 6].try_into()?)?.object;
+                            boot.handles[n + 1] = caps.grant(0, b, code, rights)?.raw();
+                            context.frame.rdx = 9;
+                        } else {
+                            #[cfg(feature = "lab-log")]
+                            {
+                                let debug = caps.store_mut().debug.insert(b, None)?;
+                                boot.handles[n + 1] = caps.grant(0, b, debug, Rights::WRITE)?.raw();
+                                caps.store_mut().release(debug);
+                                context.frame.rdx = 10;
+                            }
+                            #[cfg(not(feature = "lab-log"))]
+                            return Err(Error::Denied);
+                        }
+                        boot.count += 2;
+                    }
+                }
+            }
+            Profile::Rendezvous if handoff::fault() == 53 => {
+                let (caller, context) = tasks.context(id)?;
+                let owner = caller.owner();
+                let b = caller.budget();
+                let (object, rights) = if owner == 0 {
+                    (
+                        caps.store_mut().space.insert(b, caller.space())?,
+                        Rights::MAP,
+                    )
+                } else {
+                    // Only this synthetic issuer may delegate the shared page.
+                    (
+                        caps.store_mut()
+                            .vm
+                            .create(&banks[0], Rights::MANAGE, PAGE)?,
+                        Rights::READ
+                            | Rights::MAP
+                            | Rights::GRANT
+                            | Rights::DERIVE
+                            | Rights::REVOKE,
+                    )
+                };
+                let grant = caps.grant(owner, b, object, rights)?;
+                caps.store_mut().release(object);
+                boot.count = 3;
+                boot.handles[..3].copy_from_slice(&[pair[owner], reverse[owner], grant.raw()]);
+                context.frame.rdx = 0x8b + owner as u64;
             }
             Profile::Rendezvous if matches!(handoff::fault(), 51 | 52) => {
                 let (caller, context) = tasks.context(id)?;
@@ -510,13 +589,28 @@ fn launch_group<'a>(
             corrupt: launch.corrupt,
             supervisor,
             other: &banks[1],
+            banks,
             inspection: None,
         },
     };
-    dispatch::drive(
+    let mut records = [managed, Managed::in_registry(Default::default())];
+    #[cfg(feature = "lab")]
+    let mut width = 1;
+    #[cfg(not(feature = "lab"))]
+    let width = 1;
+    #[cfg(feature = "lab")]
+    if profile == Profile::Init && matches!(handoff::fault(), 54..=56) {
+        width = 2;
+        let [first, second] = &mut records;
+        second.inherit_manifest(first);
+        for (i, record) in records.iter_mut().enumerate() {
+            record.service_slot(i + 1, &banks[i + 1], &quotas[i + 1])?;
+        }
+    }
+    dispatch::drive_group(
         &mut tasks,
         &mut caps,
-        &mut managed,
+        &mut records[..width],
         &mut cpu,
         (profile == Profile::Init).then_some(&quotas[1]),
         count,

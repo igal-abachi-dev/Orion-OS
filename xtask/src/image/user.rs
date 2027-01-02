@@ -35,6 +35,13 @@ pub(super) fn program(name: &str, lab: bool) -> Result<Vec<u8>, String> {
             "-Crelocation-model=static",
             "-Cno-redzone=yes",
             "-Cstrip=symbols",
+            // The isolation lab maps init and its containing archive from
+            // one 96-page budget alongside the child and rollback scratch.
+            if lab && name == "init" {
+                "-Copt-level=s"
+            } else {
+                "-Copt-level=3"
+            },
         ])
         .output()
         .map_err(|e| e.to_string())?;

@@ -103,6 +103,17 @@ pub fn derive(id: u64, rights: R) -> Reply {
 pub fn seal(factory: u64, source: u64) -> Reply {
     call(Op::VmoSeal as u64, [factory, source, 0, 0, 0, 0])
 }
+/// One page in the VM arena. The kernel rejects runtime mappings and
+/// requires matching space and VMO grants for both operations.
+#[cfg(feature = "lab")]
+pub fn shared_page(space: u64, object: u64, base: u64, access: u64) -> Reply {
+    let op = if access == 0 { Op::VmUnmap } else { Op::VmMap };
+    call(op as u64, [space, object, base, 0, 4096, access])
+}
+#[cfg(feature = "lab")]
+pub fn protect_page(space: u64, object: u64, base: u64, access: u64) -> Reply {
+    call(Op::VmProtect as u64, [space, object, base, 0, 4096, access])
+}
 pub fn create(budget: u64, bytes: u64) -> Reply {
     call(Op::VmoCreate as u64, [budget, bytes, 0, 0, 0, 0])
 }
@@ -170,6 +181,26 @@ pub fn check(boot: &Bootstrap, scenario: u64) -> Result<(), CallError> {
     Ok(())
 }
 
+pub fn service_process(manager: u64, budget: u64) -> Reply {
+    use quartz_abi::launch::{MAJOR, NAMED};
+    call(
+        Op::ProcCreateEmpty as u64,
+        [manager, budget, MAJOR, NAMED, 0, 0],
+    )
+}
+pub fn load_service(process: u64, manifest: &[u64], grants: &[[u64; 3]]) -> Reply {
+    call(
+        Op::ProcLoad as u64,
+        [
+            process,
+            manifest.as_ptr() as u64,
+            core::mem::size_of_val(manifest) as u64,
+            grants.as_ptr() as u64,
+            grants.len() as u64,
+            0,
+        ],
+    )
+}
 pub fn empty_process(manager: u64, budget: u64) -> Reply {
     call(
         Op::ProcCreateEmpty as u64,

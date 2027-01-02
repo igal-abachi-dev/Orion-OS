@@ -4,7 +4,7 @@ Quartz treats an untrusted argument, exhausted budget or invalid return frame as
 
 ## Review scope
 
-The [site inventory](panic-sites.txt) records normalized explicit fail-stop expressions in core, ABI and the x86 execution, return, user mapping and copy adapters. Run `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites`. On change it writes the observed list under `out/evidence/review/`. Review the affected invariant and its negative tests before updating the checked-in list. Host-only tests in separate files are excluded. The inline allocation and ticket tests and compile-time layout assertions do not run in the guest.
+The [site inventory](panic-sites.txt) records normalized explicit fail-stop expressions in core, ABI and the x86 execution, return, user mapping and copy adapters. Run `cargo test --locked --target-dir target/host-tests -p xtask --test panic_sites`. On change it writes the observed list under `out/evidence/review/`. Review the affected invariant and its negative tests before updating the checked-in list. Host-only tests in separate files are excluded. The inline allocation, stopped-budget and ticket tests and compile-time layout assertions do not run in the guest.
 
 | Code and sites | What enforces the invariant | Failure and test coverage |
 | --- | --- | --- |

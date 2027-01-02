@@ -115,7 +115,16 @@ impl Calls {
         }
         let mut outputs = [0; 4];
         let result = dispatch(op, 0, |tag| {
-            if let Err(error) = validate(tag, &args) {
+            let validation = if tag == Op::ProcLoad && task.named {
+                if args[5] == 0 {
+                    Ok(())
+                } else {
+                    Err(Error::Invalid)
+                }
+            } else {
+                validate(tag, &args)
+            };
+            if let Err(error) = validation {
                 return Some(Err(error));
             }
             Some(match tag {
@@ -282,7 +291,7 @@ impl Calls {
                 }
                 let vm = &mut caps.store_mut().vm;
                 if op == Op::VmMap {
-                    vm.map_with_authority(g, y, z, n, access()?, Some([space, object]))?;
+                    vm.map_billed(g, [y, z, n], access()?, Some([space, object]), b)?;
                 } else {
                     if z != 0 {
                         return Err(Error::Invalid);

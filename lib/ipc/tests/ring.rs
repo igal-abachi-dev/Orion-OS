@@ -24,13 +24,7 @@ fn ipc_c2_saturation_wrap_and_credits() {
         for i in 0..64 {
             let pkt = rx.receive().unwrap();
             assert_eq!(pkt.payload(), &[i; MAX][..n]);
-            assert_eq!(pkt.notify, i <= 1);
-            if i == 0 {
-                assert!(tx.arm(64).unwrap());
-            }
-            if i == 1 {
-                assert!(pkt.notify);
-            }
+            assert_eq!(pkt.notify, i == 63);
         }
         assert_eq!(rx.receive().err(), Some(Fault::Empty));
     }
@@ -150,8 +144,22 @@ fn ipc_c2_batches_signal_only_armed_peers() {
                 let p = rx.receive().unwrap();
                 assert_eq!(p.sequence, (round * batch + j) as u64);
                 assert_eq!(p.payload(), *expected);
-                assert_eq!(p.notify, batch == 64 && j == 0);
+                assert_eq!(p.notify, batch == 64 && j == 63);
             }
+        }
+    }
+}
+
+#[test]
+fn ipc_c2_one_notification_at_requested_capacity() {
+    for needed in 1..=64 {
+        let mem = memory();
+        let mut tx = Producer::new(&mem, 0).unwrap();
+        let mut rx = Consumer::new(&mem, 0).unwrap();
+        tx.publish(&[b"x".as_slice(); 64]).unwrap();
+        assert!(tx.arm(needed).unwrap());
+        for freed in 1..=64 {
+            assert_eq!(rx.receive().unwrap().notify, freed == needed);
         }
     }
 }

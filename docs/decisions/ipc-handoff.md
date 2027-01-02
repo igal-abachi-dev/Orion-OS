@@ -11,6 +11,8 @@ selection. The shortcut changes neither IPC authorization nor time accounting.
 Adding affinity or another CPU will require checking CPU eligibility before
 taking a hint. Until then every thread belongs to the BSP.
 
+See [rendezvous, ring and recovery timings](ipc-recovery.md) for the other measurement intervals.
+
 ## Guest baseline, 2026-12-31
 
 Run `cargo xtask test-boot --arch x86_64 --case IPC-B5`. Q35 x86_64, one
@@ -43,6 +45,15 @@ See `out/evidence/review/IPC-B5-host.txt` for Windows debug-build Instant
 percentiles in ns, in ABBA order. The model compares thread choices, slices,
 remaining credit, badges and payloads. Counts include eight warm-ups and 64
 samples. A restart after one tick models interruption.
+
+The following host debug timings use nanoseconds. Each cell gives p50 / p95 / p99 for one pass. The host model omits hardware privilege transitions.
+
+| Case | Reference A1 | Direct B1 | Direct B2 | Reference A2 |
+| --- | ---: | ---: | ---: | ---: |
+| same | 17100 / 23900 / 48000 | 17400 / 20800 / 157700 | 17400 / 18000 / 30000 | 17300 / 19600 / 30000 |
+| cross | 16500 / 17100 / 29500 | 16900 / 17300 / 27400 | 17000 / 17700 / 24100 | 16800 / 19600 / 29900 |
+| interrupted | 21700 / 22200 / 32700 | 22200 / 25200 / 125400 | 22300 / 22700 / 26300 | 22100 / 23300 / 26300 |
+| nested | 38000 / 43900 / 72800 | 38500 / 42600 / 49100 | 38400 / 41600 / 48300 | 37800 / 42200 / 50100 |
 
 | Case | Thread switches | Domain changes | Current IBPB if available | Hypothetical IBPB |
 | --- | ---: | ---: | ---: | ---: |
